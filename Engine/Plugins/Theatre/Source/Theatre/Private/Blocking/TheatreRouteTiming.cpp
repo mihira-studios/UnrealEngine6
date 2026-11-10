@@ -62,7 +62,8 @@ namespace TheatreRouteTiming
 
 		bool IsAnimationDriven(const FString& Kind)
 		{
-			return Kind == TEXT("lookAround") || Kind == TEXT("sitOn") || Kind == TEXT("standUp");
+			// Doc 108 s3.1 (stream C): `perform` - a clip played in place at the mark, timed and played exactly like lookAround (+ loop).
+			return Kind == TEXT("lookAround") || Kind == TEXT("perform") || Kind == TEXT("sitOn") || Kind == TEXT("standUp");
 		}
 
 		FString DescribePin(const FBeatInput& B)
@@ -233,7 +234,23 @@ namespace TheatreRouteTiming
 						: (Opt.ResolveAnimClip ? FString::Printf(TEXT("no animation clip could be identified%s"), *DescribePin(B)) : FString(TEXT("no clip resolver was given to the plan")));
 				}
 
-				if (B.Kind == TEXT("lookAround") && bClip)
+				if (B.Kind == TEXT("perform") && bClip && B.bLoop)
+				{
+					// Doc 108 s3.1 (stream C): a looped perform repeats its clip over the AUTHORED duration (the last repeat is cut), so the beat
+					// is exactly that duration. With none (elastic / untilShotEnd), the length is slack or open-ended - not baked yet: said, never
+					// guessed (theatre_py _route_bakeable's perform `loop` note mirrors this).
+					R.bLoop = true;
+					if (bHasDuration)
+					{
+						Timed(TEXT("modeled"), Authored, FString::Printf(TEXT("clip %s, looped %.3f times to fill the authored %.3f s"),
+							*Clip.Source, Authored / Clip.Seconds, Authored));
+					}
+					else
+					{
+						NotTimed(TEXT("not timed: a looped perform repeats its clip over durationSeconds, and this one has none (elastic / untilShotEnd looping is not baked yet)"), true);
+					}
+				}
+				else if ((B.Kind == TEXT("lookAround") || B.Kind == TEXT("perform")) && bClip)
 				{
 					// Doc 84 section 4 (two-way default): the beat lasts max(authored, clip). The clip plays first; authored slack is stood AFTER it
 					// (a turn stands its slack before - that is GenAnim parity, which an overlay has no reason to copy). A clip longer than the
@@ -736,17 +753,26 @@ namespace TheatreRouteTiming
 
 			// Doc 84: a look-around plays its clip as an in-place overlay while the character stands on the mark. Checked BEFORE the
 			// generic timing rule: without a clip an authored duration still makes it "timed", and holding still for it would be a fake.
-			if (B.Kind == TEXT("lookAround"))
+			// Doc 108 s3.1 (stream C): a `perform` is the same overlay (one resolver, the same in-place rule); looped, its montage repeats the
+			// clip to the beat's duration (FPlayStep::LoopCount), so the montage that plays lasts the whole beat.
+			if (B.Kind == TEXT("lookAround") || B.Kind == TEXT("perform"))
 			{
 				if (B.ClipPath.IsEmpty() || !B.ClipSeconds.IsSet())
 				{
 					return Refuse(I, FString::Printf(TEXT("no animation clip was resolved for this look-around (%s), so there is no montage to play. Refused rather than standing still for its length or skipping it"),
 						B.ClipWhyNot.IsEmpty() ? TEXT("no reason given") : *B.ClipWhyNot));
 				}
-				if (B.Timing != EBeatTiming::Timed || !B.DurationSeconds.IsSet() || *B.DurationSeconds + 1e-9 < *B.ClipSeconds)
+				if (B.bLoop)
 				{
-					return Refuse(I, FString::Printf(TEXT("internal: the look-around's plan (%s, %.3f s) does not cover its clip (%.3f s)"),
-						LexToString(B.Timing), B.DurationSeconds.Get(-1.0), *B.ClipSeconds));
+					if (B.Timing != EBeatTiming::Timed || !B.DurationSeconds.IsSet() || *B.DurationSeconds <= 0.0 || *B.ClipSeconds <= 0.0)
+					{
+						return Refuse(I, FString::Printf(TEXT("not playable - %s"), *B.Reason));
+					}
+				}
+				else if (B.Timing != EBeatTiming::Timed || !B.DurationSeconds.IsSet() || *B.DurationSeconds + 1e-9 < *B.ClipSeconds)
+				{
+					return Refuse(I, FString::Printf(TEXT("internal: the %s's plan (%s, %.3f s) does not cover its clip (%.3f s)"),
+						*B.Kind, LexToString(B.Timing), B.DurationSeconds.Get(-1.0), *B.ClipSeconds));
 				}
 				FPlayStep S;
 				S.Kind = EPlayStep::Montage;
@@ -755,7 +781,9 @@ namespace TheatreRouteTiming
 				S.BeatKind = B.Kind;
 				S.BudgetSeconds = *B.DurationSeconds;
 				S.ClipPath = B.ClipPath;
-				S.ClipSeconds = *B.ClipSeconds;
+				// A looped perform's montage IS the beat (the clip repeated to its duration); every other overlay plays the clip once.
+				S.ClipSeconds = B.bLoop ? *B.DurationSeconds : *B.ClipSeconds;
+				S.LoopCount = B.bLoop ? *B.DurationSeconds / *B.ClipSeconds : 1.0;
 				OutSteps.Add(MoveTemp(S));
 				continue;
 			}
@@ -1067,6 +1095,9 @@ namespace TheatreRouteTiming
 					Beat.bElastic = ReadBool(B, TEXT("elastic"));
 					Beat.bUntilShotEnd = ReadBool(B, TEXT("until_shot_end"));
 					Beat.bOnArrival = ReadBool(B, TEXT("on_arrival")); // doc 103: absent on every beat without it
+					// Doc 108 s3.1: a perform's loop (stream D: every beat view carries `loop`, true only when authored). Read on perform only,
+					// so no other kind's plan can change because of it.
+					Beat.bLoop = Beat.Kind == TEXT("perform") && ReadBool(B, TEXT("loop"));
 					if (ReadNumber(B, TEXT("turn_degrees"), D))
 					{
 						Beat.TurnDegrees = D;
@@ -1151,6 +1182,10 @@ namespace TheatreRouteTiming
 		if (Beat.bAfterGetUp)
 		{
 			O->SetBoolField(TEXT("after_get_up"), true); // additive, only on such a beat (every other beat's JSON is unchanged)
+		}
+		if (Beat.bLoop)
+		{
+			O->SetBoolField(TEXT("loop"), true); // doc 108 s3.1: additive, only on a looped perform
 		}
 		if (Beat.bOnArrival)
 		{

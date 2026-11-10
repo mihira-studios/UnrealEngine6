@@ -623,6 +623,9 @@ namespace
 				Hold.HolderName = RteStr(H, TEXT("holder_name"));
 				Hold.Joint = RteStr(H, TEXT("joint"));
 				H->TryGetBoolField(TEXT("grip_is_identity"), Hold.bGripIsIdentity);
+				Hold.Weapon = RteStr(H, TEXT("weapon"));
+				Hold.WeaponFromProp = RteStr(H, TEXT("weapon_from_prop"));
+				Hold.WeaponResolved = RteStr(H, TEXT("weapon_resolved"));
 				const TSharedPtr<FJsonObject>* GripField = nullptr;
 				if (H->TryGetObjectField(TEXT("grip"), GripField) && GripField && GripField->IsValid())
 				{

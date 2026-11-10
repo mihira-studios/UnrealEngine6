@@ -5100,6 +5100,34 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakePropTakeRow(const FTheatreRout
 			MakeMenuPill(FText::Format(LOCTEXT("JointPill", "at: {0}"), FText::FromString(TheatreRoutePropTray::JointWords(Hold->Joint))),
 				LOCTEXT("JointPillTip", "Where on the character the prop is held"), MoveTemp(JointItems))
 		];
+		// ---- Weapon (2026-11-10): what the prop is in this hold - only in a hand (a prop on the back is carried, not used) ----
+		if (Hold->Joint == TEXT("hand_r") || Hold->Joint == TEXT("hand_l"))
+		{
+			TArray<FMenuItem> WeaponItems;
+			auto AddWeapon = [this, &WeaponItems, &Hold](const FText& Label, const FText& Tip, const FString& Value)
+			{
+				FMenuItem Item;
+				Item.Label = Label;
+				Item.Tooltip = Tip;
+				Item.bChecked = Hold->Weapon == Value;
+				Item.Action = [this, Value]() { SetHoldWeapon(Value); };
+				WeaponItems.Add(MoveTemp(Item));
+			};
+			AddWeapon(Hold->WeaponFromProp.IsEmpty()
+					? LOCTEXT("WeaponFromPropNone", "Whatever the prop is (not a weapon)")
+					: FText::Format(LOCTEXT("WeaponFromProp", "Whatever the prop is ({0})"), FText::FromString(Hold->WeaponFromProp)),
+				LOCTEXT("WeaponFromPropTip", "Use the prop's own setting. A gun from the kit already knows it is a gun."), FString());
+			AddWeapon(LOCTEXT("WeaponRifle", "Rifle"), LOCTEXT("WeaponRifleTip", "Hold it like a rifle: two hands, rifle poses and rifle fire."), TEXT("rifle"));
+			AddWeapon(LOCTEXT("WeaponPistol", "Pistol"), LOCTEXT("WeaponPistolTip", "Hold it like a pistol."), TEXT("pistol"));
+			AddWeapon(LOCTEXT("WeaponShotgun", "Shotgun"), LOCTEXT("WeaponShotgunTip", "Hold it like a shotgun."), TEXT("shotgun"));
+			AddWeapon(LOCTEXT("WeaponNone", "Not a weapon"), LOCTEXT("WeaponNoneTip", "Just carry it, even if the prop is a gun."), TEXT("none"));
+			Row->AddSlot()
+			[
+				MakeMenuPill(FText::FromString(TheatreRoutePropTray::WeaponPillLabel(Hold->Weapon, Hold->WeaponFromProp)),
+					LOCTEXT("WeaponPillTip", "What the character holds this as. A weapon lets the character take aim and fire (arms on the character's tab)."),
+					MoveTemp(WeaponItems))
+			];
+		}
 		if (bHoldJointFieldOpen)
 		{
 			Row->AddSlot()
@@ -5196,6 +5224,17 @@ void STheatreBlockingActorTab::SetHolder(const FString& Holder, const FString& J
 		Kw->SetStringField(TEXT("joint"), J);
 	}
 	Submit(TEXT("animlib.set_route_hold"), Kw, Label);
+}
+
+void STheatreBlockingActorTab::SetHoldWeapon(const FString& Weapon)
+{
+	const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+	Kw->SetStringField(TEXT("weapon"), Weapon); // "" = unset (the prop decides)
+	const FString Name = FTheatreBlockingMode::GetPrimDisplayName(PrimPath);
+	Submit(TEXT("animlib.set_route_hold_weapon"), Kw,
+		Weapon.IsEmpty() ? FText::Format(LOCTEXT("HoldWeaponUnsetLabel", "{0}: use the prop's own setting"), FText::FromString(Name))
+		: Weapon == TEXT("none") ? FText::Format(LOCTEXT("HoldWeaponNoneLabel", "{0}: not a weapon"), FText::FromString(Name))
+		: FText::Format(LOCTEXT("HoldWeaponLabel", "{0}: hold as a {1}"), FText::FromString(Name), FText::FromString(Weapon)));
 }
 
 void STheatreBlockingActorTab::RemoveHold()

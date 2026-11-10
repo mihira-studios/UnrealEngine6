@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "notes": "Registry of directed-blocking kinds (doc 66 section 8; ADR 68/69). Single source for C++ and Python. Python enforces: the kind lists, enabled/disabledReason, timingOnly. roles/entries/providers are informational in v1 (not enforced by Python); providers are empty until the content stages define them (RULED 65-R5).",
+  "beats": [
+    {"kind": "idle", "enabled": true, "roles": [], "providers": []},
+    {"kind": "turn", "enabled": true, "roles": [], "providers": []},
+    {"kind": "lookAround", "enabled": true, "roles": [], "providers": []},
+    {"kind": "sitOn", "enabled": true, "roles": [], "providers": []},
+    {"kind": "standUp", "enabled": true, "roles": [], "providers": []},
+    {"kind": "moment", "enabled": true, "chip": true, "roles": [], "providers": []},
+    {"kind": "lookAt", "enabled": false, "disabledReason": "lookAt is disabled until spike S4 (ADR 69); the beat is stored but the planner will not bake it", "roles": [], "providers": []},
+    {"kind": "fall", "enabled": true, "roles": [], "providers": []},
+    {"kind": "paired", "enabled": true, "roles": ["victim", "attacker"], "providers": []},
+    {"kind": "perform", "enabled": true, "roles": [], "providers": []}
+  ],
+  "events": [
+    {"kind": "vault", "enabled": true, "roles": [], "providers": []},
+    {"kind": "hurdle", "enabled": true, "roles": [], "providers": []},
+    {"kind": "mantle", "enabled": true, "roles": [], "providers": []},
+    {"kind": "jump", "enabled": true, "roles": [], "providers": []}
+  ],
+  "moments": [
+    {"kind": "talk", "enabled": true, "timingOnly": true, "roles": ["speaker", "listener"], "providers": []},
+    {"kind": "faceEachOther", "enabled": true, "timingOnly": true, "roles": [], "providers": []},
+    {"kind": "shove", "enabled": true, "timingOnly": false, "entries": ["stand"], "roles": [], "providers": []},
+    {"kind": "takedown", "enabled": true, "timingOnly": false, "entries": ["stand", "walk", "run"], "roles": [], "providers": []},
+    {"kind": "tackle", "enabled": true, "timingOnly": false, "entries": ["run"], "roles": [], "providers": []},
+    {"kind": "fight", "enabled": true, "timingOnly": false, "roles": [], "providers": []}
+  ]
+}

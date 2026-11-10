@@ -113,6 +113,9 @@ namespace TheatreRouteTiming
 		TArray<FString> PairFollowerPrims;
 		/** Doc 103: the beat's onArrival (a `turn` that is the first beat of a mark after START turns while the character arrives). */
 		bool bOnArrival = false;
+		/** Doc 108 s3.1 (stream C): a `perform` beat's `loop` (get_route_take's beat `loop`, authored only as true): the clip repeats to fill
+		 *  the authored duration. False on every other beat. */
+		bool bLoop = false;
 	};
 
 	struct FMarkInput
@@ -249,6 +252,10 @@ namespace TheatreRouteTiming
 		bool bOnArrival = false;
 		double ArrivalLeadSeconds = 0.0;
 		double ArrivalLeadTurnDeg = 0.0;
+
+		/** Doc 108 s3.1 (stream C): a looped `perform` - ClipSeconds stays the ONE clip's play time; the beat (DurationSeconds) is the
+		 *  authored duration the clip is repeated over (fractionally: the last repeat is cut). False on every other beat. */
+		bool bLoop = false;
 	};
 
 	struct FMarkPlan
@@ -392,6 +399,9 @@ namespace TheatreRouteTiming
 		/** Montage: the clip (object path) and the play time the plan timed it with. */
 		FString ClipPath;
 		double ClipSeconds = 0.0;
+		/** Montage (doc 108 s3.1, a looped `perform`): how many times the clip plays (fractional: the last repeat is cut), so the montage
+		 *  that plays lasts ClipSeconds = the beat's duration. 1 = once (every other montage step - lookAround, an unlooped perform). */
+		double LoopCount = 1.0;
 		/** Doc 95, PinnedHold / PairedMontage: the role and the catalogue entry id. */
 		FString PairRole;
 		FString PairClipId;

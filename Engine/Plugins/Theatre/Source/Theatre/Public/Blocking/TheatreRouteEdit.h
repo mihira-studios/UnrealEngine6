@@ -324,6 +324,11 @@ struct THEATRE_API FTheatreRouteHoldView
 	FVector GripRight = FVector::RightVector;
 	FVector GripUp = FVector::UpVector;
 	bool bGripIsIdentity = true;
+	/** 2026-11-10 Weapon pill: this hold's own choice (rifle | pistol | shotgun | none; empty = unset, the prop's tag decides), the
+	 *  prop's own tag (empty = none), and what the bake uses (empty = not a weapon). */
+	FString Weapon;
+	FString WeaponFromProp;
+	FString WeaponResolved;
 	/** HOLD_* problems, their plain sentences. */
 	TArray<FString> Problems;
 };

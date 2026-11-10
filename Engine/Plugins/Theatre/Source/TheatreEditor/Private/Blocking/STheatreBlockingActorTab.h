@@ -170,6 +170,8 @@ private:
 	/** set_route_hold: Holder (a cast character's prim) at Joint (empty = keep the hold's joint, hand_r for a new hold). */
 	void SetHolder(const FString& Holder, const FString& Joint, const FText& Label);
 	void RemoveHold();
+	/** set_route_hold_weapon: rifle | pistol | shotgun | none; empty = the prop's own setting decides. */
+	void SetHoldWeapon(const FString& Weapon);
 	/** capture_route_hold_grip at the time the viewport shows (the stage actor's), one Ctrl+Z for the grip (the nudge is not undone). */
 	void CaptureGrip();
 	void DiscardNudge();

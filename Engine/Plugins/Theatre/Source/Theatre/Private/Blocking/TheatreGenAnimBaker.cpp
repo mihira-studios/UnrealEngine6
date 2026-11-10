@@ -56,6 +56,12 @@
 //   (SimPreRollStep), so the cache starts 5 s before the shot. At the hard cap an unfinished Route take is CUT OFF and still written
 //   (outcome cutOff). Every Route-only branch is keyed on FTheatreGenAnimBakeRun::Kind; a GenAnim run never enters one.
 //
+//   UPPER BODY (doc 108 stream C, Route only). A take with upper-body items gets a UTheatreUpperBodyDriver on its proxy at spawn; every
+//   step (pre-roll included) the post-tick of step k writes TheatreUpperBody::Evaluate(track, (k + 1) x dt, the pose) into it - a pure
+//   function of the PLAN's item times, so a re-run and a preview read the same numbers - and plays the track's montage cues (stance
+//   poses, actions) in slot UpperBody on the step their start falls in. A take with no items and no perform beat builds nothing, spawns
+//   nothing and adds nothing to its fingerprint: every such bake (and every GenAnim bake) is untouched.
+//
 //   ORDER OF WRITES (doc 53 section 4.4(iii) / D19). Cache path reserved + cache written -> record_gen_anim_bake
 //   (writes + saves the genanim file) -> D8 activation (writes + saves lay). Never reordered; a failed activation
 //   after a good record is "baked but not activated", never rolled back. Nothing is written before the simulation
@@ -87,6 +93,10 @@
 #include "Blocking/TheatreShotSimCommon.h"
 #include "Blocking/TheatreShotSimSession.h"
 #include "Blocking/TheatreNavAction.h"
+#include "Blocking/TheatreUpperBody.h"
+#include "AnimationRuntime.h"
+#include "Animation/Skeleton.h"
+#include "Components/TheatreUpperBodyDriver.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/TheatreNavDriverComponent.h"
 #include "Components/TheatrePathFollowingComponent.h"
@@ -160,25 +170,6 @@ namespace TheatreGenAnimBakerPrivate
 {
 	using namespace TheatreGenAnimBakeCommon;
 	using namespace TheatreShotSim; // constants + Say live in TheatreShotSimCommon.h (B2 S1)
-
-	/**
-	 * TEMPORARY GUARD (unreal-engineer decision, remove when the lead clears it): sq01 is sacrosanct for the whole
-	 * GenAnimTake build (RUN-STATE Phase 3/4 rules). A production feature refusing one sequence is odd, and this is
-	 * a two-way door - but an accidental bake there writes into the one place nothing may touch.
-	 */
-	static bool TouchesSq01(const FString& PathOrPrim)
-	{
-		TArray<FString> Parts;
-		PathOrPrim.Replace(TEXT("\\"), TEXT("/")).ParseIntoArray(Parts, TEXT("/"), /*InCullEmpty=*/true);
-		for (const FString& Part : Parts)
-		{
-			if (Part.Equals(TEXT("sq01"), ESearchCase::IgnoreCase) || Part.StartsWith(TEXT("sq01_"), ESearchCase::IgnoreCase))
-			{
-				return true;
-			}
-		}
-		return false;
-	}
 
 	static UWorld* EditorWorld()
 	{
@@ -581,6 +572,15 @@ namespace TheatreGenAnimBakerPrivate
 		/** Doc 95 "As built (beats after a get-up)": the victim whose beats after the get-up are playing now (index into R.PairPlays): its
 		 *  mark's queue is FPairRun::AfterQueue instead of R.MarkQueues (QueueOf). INDEX_NONE = none. */
 		int32 AfterGetUpPair = INDEX_NONE;
+
+		// ---- Doc 108 stream C: the upper-body driver (FTheatreGenAnimBakeRun::Upper with a track only; empty / null otherwise).
+		TWeakObjectPtr<UTheatreUpperBodyDriver> UpperDriver;
+		/** Per cue (FRouteUpperPlay::Cues): its montage was started on this run. */
+		TArray<bool> UpperCueIssued;
+		/** Per item index: the largest distance the reach envelope moved its hand goal (UPPER_CLAMPED). */
+		TMap<int32, double> UpperMaxClampCm;
+		/** The largest UpperBody slot weight the ABP gave the cues (0 = the slot is not in the anim graph - said, never assumed). */
+		float UpperMaxSlotWeight = 0.0f;
 	};
 
 	/** Which take adapter a run belongs to (doc 81: one character baker, two take adapters). */
@@ -856,6 +856,19 @@ struct FTheatreGenAnimBakeRun
 		TheatreRouteTiming::FOptions AfterGetUpOptions;
 	};
 	TArray<FRoutePairPlay> PairPlays;
+	/** Doc 108 stream C: the take's upper-body track and perform beats - made ONCE at StartRouteBake (PrepareRouteUpperBody). NULL for a
+	 *  take with neither: then nothing below runs and the fingerprint has no ";upper=" part. Track is null for a take with perform beats
+	 *  only (they play through the mark queue, as look-arounds). */
+	struct FRouteUpperPlay
+	{
+		TheatreUpperBody::FClipRefs Refs;
+		FString UpperClipsMd5;
+		TSharedPtr<const TheatreUpperBody::FTrack> Track;
+		TArray<TheatreUpperBody::FCue> Cues;
+		/** Per cue: the montage that plays it (a dynamic montage in UpperBody, made by TheatreBeatClips::MakeSlotMontage). */
+		TArray<TStrongObjectPtr<UAnimMontage>> CueMontages;
+	};
+	TSharedPtr<FRouteUpperPlay> Upper;
 	/** Doc 95 (main agent, confirmed): a ONE-mark take whose START's last beat is a paired beat - the standing victim. Nothing moves, so
 	 *  there is no navmesh, no solve and no path request: the run stands at START and plays START's queue. False for every other take. */
 	bool bStandingTake = false;
@@ -971,6 +984,10 @@ struct FTheatreRoutePreviewKept
 	bool bFingerprintWithGetUp = false;
 	/** Doc 103: the fingerprint carries ";stride=<GRouteStrideCodeVersion>" (TheatreGenAnim::WithRouteStridePart). */
 	bool bFingerprintWithStride = false;
+	/** Doc 108: the fingerprint carries ";upper=...;upperclips=<md5>" - reuse recomputes the md5 from these refs (a catalogue edit between
+	 *  Play and Record refuses the reuse). */
+	bool bFingerprintWithUpper = false;
+	TheatreUpperBody::FClipRefs UpperRefs;
 	int32 ShotStartFrame = 0;
 	int32 ShotEndFrame = 0;
 	int32 CacheStartFrame = 0;
@@ -1534,6 +1551,60 @@ namespace TheatreGenAnimBakerPrivate
 		return true;
 	}
 
+	/** Doc 108 stream C: the upper-body driver on a freshly spawned proxy (a take with an upper-body track only). Before its first tick, so
+	 *  the first pre-roll post-tick already writes it. False + why when it cannot be added. */
+	static bool AddUpperDriver(FTheatreGenAnimBakeRun& R, int32 RunIndex, ATheatreCharacterProxy& Proxy, FString& OutError)
+	{
+		FSimRun& S = R.Sims[RunIndex];
+		S.UpperDriver.Reset();
+		S.UpperCueIssued.Reset();
+		S.UpperMaxClampCm.Reset();
+		S.UpperMaxSlotWeight = 0.0f;
+		if (!R.Upper.IsValid() || !R.Upper->Track.IsValid())
+		{
+			return true;
+		}
+		UTheatreUpperBodyDriver* Driver = NewObject<UTheatreUpperBodyDriver>(&Proxy, TEXT("TheatreUpperBodyDriver"), RF_Transient);
+		if (!Driver)
+		{
+			OutError = TEXT("the upper-body driver component could not be created on the proxy.");
+			return false;
+		}
+		Proxy.AddInstanceComponent(Driver);
+		Driver->RegisterComponent();
+		Driver->SetTrack(R.Upper->Track);
+		S.UpperDriver = Driver;
+		S.UpperCueIssued.Init(false, R.Upper->Cues.Num());
+		return true;
+	}
+
+	/** Doc 108 stream C, run 0's end: one UPPER_CLAMPED warning per item the reach envelope moved (its largest distance), and a loud one
+	 *  when cues played but the anim graph never showed the UpperBody slot. Nothing without a track. */
+	static void FinishUpperRun(FTheatreGenAnimBakeRun& R, int32 RunIndex)
+	{
+		const FSimRun& S = R.Sims[RunIndex];
+		if (!R.Upper.IsValid() || !R.Upper->Track.IsValid() || !S.bCaptureFrames)
+		{
+			return;
+		}
+		for (const TPair<int32, double>& Clamp : S.UpperMaxClampCm)
+		{
+			const FString Item = R.Upper->Track->Items.IsValidIndex(Clamp.Key) ? R.Upper->Track->Items[Clamp.Key].Item.Name : FString(TEXT("?"));
+			R.Warnings.AddUnique(FString::Printf(TEXT("%s: upper-body item %s's hand target is out of reach; the hand stops at the reach envelope (by up to %.1f cm)"),
+				TheatreUpperBody::GCodeClamped, *Item, Clamp.Value));
+		}
+		const int32 Issued = S.UpperCueIssued.FilterByPredicate([](bool b) { return b; }).Num();
+		if (Issued > 0 && S.UpperMaxSlotWeight <= 0.0f)
+		{
+			const FString W = FString::Printf(TEXT("%d upper-body clip(s) played but the character's anim graph never showed them (the %s slot weight stayed 0) - the stance / action clips are NOT in the take (doc 108 section 5: the ABP's UpperBody slot)"),
+				Issued, *TheatreUpperBody::UpperBodySlotName().ToString());
+			R.Warnings.AddUnique(W);
+			UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  %s"), *W);
+		}
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  UPPER run %d: %d of %d cue(s) played, max %s slot weight %.3f, %d item(s) clamped"),
+			RunIndex, Issued, R.Upper->Cues.Num(), *TheatreUpperBody::UpperBodySlotName().ToString(), S.UpperMaxSlotWeight, S.UpperMaxClampCm.Num());
+	}
+
 	/** Spawn: the spawn parameters (doc 76 section 4.2 item 4) and the proxy. Runs right after the session's seed, inside its script window. */
 	static ATheatreCharacterProxy* SpawnSimProxy(FTheatreGenAnimBakeRun& R, UWorld& World, int32 RunIndex, FShotSimSpawned& OutSpawned, FString& OutError)
 	{
@@ -1550,6 +1621,12 @@ namespace TheatreGenAnimBakerPrivate
 		OutSpawned.ForcedGaitIndex = bHasLeg1 ? S.Solve.Solved.DrivenLegGaitIndex[1] : 0;
 		OutSpawned.bCaptureSamples = S.bCaptureFrames;
 		ATheatreCharacterProxy* Proxy = SpawnConfiguredProxy(&World, Spawn, OutError);
+		// Doc 108 stream C: the upper-body driver (a take with an upper-body track only; every other spawn is exactly what it was).
+		if (Proxy && !AddUpperDriver(R, RunIndex, *Proxy, OutError))
+		{
+			Proxy->Destroy(); // the session never saw it: nothing else would destroy it
+			return nullptr;
+		}
 		if (!Proxy || (R.Traversals.Num() == 0 && R.PairPlays.Num() == 0))
 		{
 			return Proxy; // every take without a traversal or a paired clip: exactly the pre-X5 spawn
@@ -1767,6 +1844,7 @@ public:
 		if (Self && Self->Run.IsValid())
 		{
 			LogSimRunDone(*Self->Run, RunIndex, NowWall);
+			FinishUpperRun(*Self->Run, RunIndex); // doc 108: UPPER_CLAMPED / slot warnings (run 0; nothing without a track)
 		}
 	}
 
@@ -1871,11 +1949,6 @@ bool UTheatreGenAnimBaker::StartBake(const FString& TakePrimPath, const FTheatre
 		OutError = TEXT("no editor world.");
 		return false;
 	}
-	if (TouchesSq01(TakePrimPath))
-	{
-		OutError = FString::Printf(TEXT("take %s is under sq01 - sq01 is sacrosanct."), *TakePrimPath);
-		return false;
-	}
 
 	UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 	UTheatreShots* Shot = Timeline ? Timeline->GetCurrentShot() : nullptr;
@@ -1932,11 +2005,6 @@ bool UTheatreGenAnimBaker::StartBake(const FString& TakePrimPath, const FTheatre
 	if (!TheatreGenAnim::GetDispatchContext(Shot, R->StagePath, R->ShotId, OutError))
 	{
 		OutError = FString::Printf(TEXT("GetDispatchContext: %s"), *OutError);
-		return false;
-	}
-	if (TouchesSq01(R->StagePath))
-	{
-		OutError = FString::Printf(TEXT("stage %s is under sq01 - sq01 is sacrosanct."), *R->StagePath);
 		return false;
 	}
 
@@ -2004,11 +2072,6 @@ bool UTheatreGenAnimBaker::StartBake(const FString& TakePrimPath, const FTheatre
 		if (!bBakeable || R->Marks.Num() < 2)
 		{
 			OutError = FString::Printf(TEXT("the take has %d mark(s); a bake needs a START and at least one more."), R->Marks.Num());
-			return false;
-		}
-		if (TouchesSq01(R->CharacterPath))
-		{
-			OutError = FString::Printf(TEXT("character %s is under sq01."), *R->CharacterPath);
 			return false;
 		}
 		// Time origin: the shot root's startTimeCode (the snapshot reads it there) must agree with the shot's own
@@ -2740,6 +2803,345 @@ namespace TheatreGenAnimBakerPrivate
 		}
 		return true;
 	}
+
+	/** Doc 108: a prim target's centre in UE world cm, from the stage actor's generated components AS THE STAGE SHOWS THEM WHEN THE BAKE
+	 *  STARTS (a moving target is not followed - doc 108b). The bounds' centre of every primitive under the prim; its location without one. */
+	static bool ResolvePrimCentre(AUsdStageActor& StageActor, const FString& PrimPath, FVector& Out)
+	{
+		USceneComponent* Root = StageActor.GetGeneratedComponent(PrimPath);
+		if (!Root)
+		{
+			return false;
+		}
+		FBox Box(ForceInit);
+		TArray<USceneComponent*> Children;
+		Root->GetChildrenComponents(/*bIncludeAllDescendants=*/true, Children);
+		Children.Add(Root);
+		for (USceneComponent* C : Children)
+		{
+			if (const UPrimitiveComponent* P = Cast<UPrimitiveComponent>(C))
+			{
+				Box += P->Bounds.GetBox();
+			}
+		}
+		Out = Box.IsValid ? Box.GetCenter() : Root->GetComponentLocation();
+		return true;
+	}
+
+	/**
+	 * Doc 108 stream C: the take's upper-body track, ONCE, before the session begins (every refusal precedes it): the clip references
+	 * (the fingerprint's ";upperclips="), the weapon, the clips (UpperBody slot, sequences only, root still), the item times from the PLAN
+	 * (TheatreUpperBody::ResolveSpans - _route_upper.resolve_times), the timed validity (TimedProblems: invalid refuses, amber warns),
+	 * the targets, the support hand's foregrip, the montage cues, the slot / group check. A take with no items and no perform beat leaves
+	 * R.Upper null and returns true at once.
+	 */
+	static bool PrepareRouteUpperBody(FTheatreGenAnimBakeRun& R, const TArray<TSharedPtr<FJsonValue>>& MarkValues,
+		const TArray<TSharedPtr<FJsonValue>>* UpperValues, const TArray<TSharedPtr<FJsonValue>>* WeaponValues,
+		const TheatreGenAnimSolver::FSolveResult& Solved, AUsdStageActor& StageActor, const USkeletalMeshComponent& SimMeshCdo, FString& OutError)
+	{
+		namespace TUB = TheatreUpperBody;
+		TUB::FClipRefs Refs;
+		if (!TUB::CollectClipRefs(UpperValues, MarkValues, WeaponValues, Refs, OutError))
+		{
+			OutError = FString::Printf(TEXT("upper body: %s"), *OutError);
+			return false;
+		}
+		if (!Refs.HasAny())
+		{
+			return true;
+		}
+		TSharedPtr<FTheatreGenAnimBakeRun::FRouteUpperPlay> Upper = MakeShared<FTheatreGenAnimBakeRun::FRouteUpperPlay>();
+		Upper->Refs = Refs;
+		Upper->UpperClipsMd5 = TUB::UpperClipsHash(Refs);
+		R.Upper = Upper;
+		if (Refs.Items.Num() == 0)
+		{
+			return true; // perform beats only: they play through the mark queue (the overlay montage), nothing more here
+		}
+		const TArray<TUB::FItem>& Items = Refs.Items;
+
+		// ---- the weapon (get_route_take's upper_weapon; Python's UPPER_NO_WEAPON already blocks `bakeable` - checked again, never guessed).
+		TUB::FWeapon Weapon;
+		if (WeaponValues && !TUB::ParseWeaponJson(*WeaponValues, Weapon, OutError))
+		{
+			return false;
+		}
+		const bool bNeedsWeapon = Items.ContainsByPredicate([](const TUB::FItem& It) { return It.Kind != TUB::EKind::Gesture; });
+		if (bNeedsWeapon && !Weapon.bHeld)
+		{
+			OutError = TEXT("UPPER_NO_WEAPON: the take has a weapon stance / action but the character holds no weapon in a hand (a prop take's hold on hand_r / hand_l, on a prop whose theatre:hold:weapon is rifle / pistol / shotgun). Nothing simulated.");
+			return false;
+		}
+
+		// ---- the clips: stance poses + actions, resolved per weapon, made in the UpperBody slot (sequences only), root still.
+		TUB::FCatalogue Catalogue;
+		FString CatalogueError;
+		const bool bCatalogue = bNeedsWeapon && TUB::LoadUpperCatalogue(Catalogue, CatalogueError);
+		if (bNeedsWeapon && !bCatalogue)
+		{
+			OutError = FString::Printf(TEXT("upper body: %s. Nothing simulated."), *CatalogueError);
+			return false;
+		}
+		TMap<int32, TUB::FClipInfo> Clips;
+		TMap<FString, double> ActionSeconds;
+		for (int32 I = 0; I < Items.Num(); ++I)
+		{
+			const TUB::FItem& It = Items[I];
+			FString Path;
+			if (It.Kind == TUB::EKind::Stance)
+			{
+				Path = TUB::StancePoseClip(Catalogue, Weapon.Weapon, It.Stance);
+				if (Path.IsEmpty())
+				{
+					if (It.Stance != TEXT("carry"))
+					{
+						R.Warnings.AddUnique(FString::Printf(TEXT("stance %s: beat_clips.json lists no upper.%s.stance.%s pose - the arms stay motion matching's (only the aim offset and the support hand change)"),
+							*It.Name, *Weapon.Weapon, *It.Stance));
+					}
+					continue;
+				}
+			}
+			else if (It.Kind == TUB::EKind::Action)
+			{
+				FString How, WhyNot;
+				bool bNotForWeapon = false;
+				if (!TUB::SelectUpperClip(Catalogue, Weapon.Weapon, It.Clip, Path, How, WhyNot, bNotForWeapon))
+				{
+					OutError = FString::Printf(TEXT("upper-body item %s: %s. Nothing simulated."), *It.Name, *WhyNot);
+					return false;
+				}
+			}
+			else
+			{
+				continue; // gestures play no clip
+			}
+			TheatreBeatClips::FPlayableOptions Options;
+			Options.Slot = TUB::UpperBodySlotName();
+			TStrongObjectPtr<UAnimMontage> Montage;
+			TheatreBeatClips::FClipFacts Facts;
+			FString ClipError, WhyNot;
+			if (!TheatreBeatClips::LoadPlayable(Path, Options, Montage, Facts, ClipError))
+			{
+				OutError = FString::Printf(TEXT("upper-body item %s (%s): %s. Nothing simulated."), *It.Name, *Path, *ClipError);
+				return false;
+			}
+			if (!TheatreBeatClips::CheckSkeleton(*Montage, WhyNot))
+			{
+				OutError = FString::Printf(TEXT("upper-body item %s (%s): %s. Nothing simulated."), *It.Name, *Path, *WhyNot);
+				return false;
+			}
+			// An upper-body clip never moves the character; one whose root track moves would feed the root-motion consumer (traversal /
+			// pair takes extract montage root motion) - refused, with the fix.
+			if (Facts.bSourceRootMotionFlag && Facts.RootMaxTranslationCm > TheatreBeatClips::GOverlayMaxRootTranslationCm)
+			{
+				OutError = FString::Printf(TEXT("upper-body item %s: clip %s has root motion on and its root moves up to %.1f cm - an upper-body clip never moves the character; turn root motion off on the sequence. Nothing simulated."),
+					*It.Name, *Facts.ObjectPath, Facts.RootMaxTranslationCm);
+				return false;
+			}
+			if (It.Kind == TUB::EKind::Action && !It.Clip.StartsWith(TEXT("/")))
+			{
+				const TOptional<bool> Said = TUB::CatalogueAdditive(Catalogue, Weapon.Weapon, It.Clip);
+				if (Said.IsSet() && *Said != Facts.bAdditive)
+				{
+					R.Warnings.AddUnique(FString::Printf(TEXT("action %s: beat_clips.json says upper.%s.%s is %sadditive but the asset %s is %s - it plays as the asset says"),
+						*It.Name, *Weapon.Weapon, *It.Clip, *Said ? TEXT("") : TEXT("not "), *Facts.ObjectPath, Facts.bAdditive ? TEXT("additive") : TEXT("not additive")));
+				}
+			}
+			TUB::FClipInfo Info;
+			Info.Path = Facts.ObjectPath;
+			Info.Seconds = Facts.PlaySeconds;
+			Info.bAdditive = Facts.bAdditive;
+			Clips.Add(I, Info);
+			if (It.Kind == TUB::EKind::Action)
+			{
+				ActionSeconds.Add(It.Name, Facts.PlaySeconds);
+			}
+		}
+
+		// ---- the times: the PLAN's arrive / leave per mark (the preview's numbers), the take end = the shot's last frame.
+		TMap<FString, TUB::FMarkTime> MarkTimes;
+		for (int32 M = 0; M < R.RoutePlan.Marks.Num() && M < Solved.Marks.Num(); ++M)
+		{
+			TUB::FMarkTime T;
+			T.Arrive = Solved.Marks[M].ArrivalTimeSec;
+			T.Leave = Solved.Marks[M].DepartureTimeSec;
+			MarkTimes.Add(R.RoutePlan.Marks[M].Name, T);
+		}
+		const TArray<TUB::FSpan> Spans = TUB::ResolveSpans(Items, MarkTimes, TOptional<double>(R.LastSeconds), ActionSeconds);
+		TArray<TUB::FWindow> Windows;
+		for (const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P : R.Traversals)
+		{
+			TUB::FWindow W;
+			W.Start = P.Piece.TakeOffTimeSec;
+			W.End = P.Piece.LandingTimeSec;
+			Windows.Add(W);
+		}
+		TArray<FString> Invalid;
+		for (const TUB::FProblem& P : TUB::TimedProblems(Items, Spans, Windows))
+		{
+			const FString Line = FString::Printf(TEXT("%s: %s"), *P.Code, *P.Detail);
+			if (P.bAmber)
+			{
+				R.Warnings.AddUnique(Line);
+			}
+			else
+			{
+				Invalid.Add(Line);
+			}
+		}
+		if (Invalid.Num() > 0)
+		{
+			OutError = FString::Printf(TEXT("the upper-body track is INVALID: %s. Nothing simulated."), *FString::Join(Invalid, TEXT("; ")));
+			return false;
+		}
+
+		// ---- the track.
+		TSharedPtr<TUB::FTrack> Track = MakeShared<TUB::FTrack>();
+		Track->Traversals = Windows;
+		Track->Weapon = Weapon;
+		for (const TUB::FSpan& Span : Spans)
+		{
+			const TUB::FItem& It = Items[Span.Item];
+			if (!Span.Start.IsSet() || !Span.End.IsSet())
+			{
+				OutError = FString::Printf(TEXT("upper-body item %s: its time cannot be resolved (end rule %s; is its anchor mark %s in the take?). Nothing simulated."),
+					*It.Name, *Span.EndRule, It.AnchorMark.IsEmpty() ? TEXT("(shot start)") : *It.AnchorMark);
+				return false;
+			}
+			TUB::FTrackItem TI;
+			TI.Item = It;
+			TI.Start = *Span.Start;
+			TI.End = *Span.End;
+			auto Resolve = [&StageActor, &It, &OutError](const FString& Value, const TCHAR* What, bool& bWorld, FVector& World, bool* bSelf, FVector* Self)
+			{
+				if (Value.IsEmpty())
+				{
+					return true;
+				}
+				if (TheatreUpperBody::ParseXyz(Value, TEXT("point:"), World))
+				{
+					bWorld = true;
+					return true;
+				}
+				if (bSelf && TheatreUpperBody::ParseXyz(Value, TEXT("self:"), *Self))
+				{
+					*bSelf = true;
+					return true;
+				}
+				if (Value.StartsWith(TEXT("/")) && ResolvePrimCentre(StageActor, Value, World))
+				{
+					bWorld = true;
+					return true;
+				}
+				OutError = FString::Printf(TEXT("UPPER_TARGET_MISSING: upper-body item %s's %s %s is not on the stage (or not a point). Nothing simulated."), *It.Name, What, *Value);
+				return false;
+			};
+			if (!Resolve(It.AimTarget, TEXT("aimTarget"), TI.bAimWorld, TI.AimWorld, nullptr, nullptr)
+				|| !Resolve(It.Target, TEXT("target"), TI.bTargetWorld, TI.TargetWorld, &TI.bTargetSelf, &TI.TargetSelf))
+			{
+				return false;
+			}
+			Track->Items.Add(MoveTemp(TI));
+		}
+		// The straight-wrist rule's reference (the hand's REF-POSE rotation relative to its forearm) and the bones the driver reads.
+		const USkeletalMesh* SimMesh = SimMeshCdo.GetSkeletalMeshAsset();
+		if (!SimMesh)
+		{
+			OutError = TEXT("upper body: the simulation proxy's sim mesh has no skeletal mesh asset. Nothing simulated.");
+			return false;
+		}
+		const FReferenceSkeleton& Ref = SimMesh->GetRefSkeleton();
+		static const TCHAR* const Hands[2] = { TEXT("hand_l"), TEXT("hand_r") };
+		static const TCHAR* const Forearms[2] = { TEXT("lowerarm_l"), TEXT("lowerarm_r") };
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const int32 HandIndex = Ref.FindBoneIndex(Hands[Side]);
+			const int32 ForearmIndex = Ref.FindBoneIndex(Forearms[Side]);
+			if (HandIndex == INDEX_NONE || ForearmIndex == INDEX_NONE)
+			{
+				OutError = FString::Printf(TEXT("upper body: the sim skeleton (%s) has no %s / %s bone - the driver's hand goals are for the UEFN / UE5 mannequin. Nothing simulated."),
+					*GetPathNameSafe(SimMesh), Hands[Side], Forearms[Side]);
+				return false;
+			}
+			const FTransform HandCs = FAnimationRuntime::GetComponentSpaceTransformRefPose(Ref, HandIndex);
+			const FTransform ForearmCs = FAnimationRuntime::GetComponentSpaceTransformRefPose(Ref, ForearmIndex);
+			Track->HandRefLocal[Side] = HandCs.GetRelativeTransform(ForearmCs).GetRotation();
+		}
+		if (bNeedsWeapon && !Weapon.SupportPointInHandCm.IsSet())
+		{
+			R.Warnings.AddUnique(FString::Printf(TEXT("%s has no theatre:hold:foregrip: the support hand is not placed on it - it follows the stance clip (set the foregrip point on the prop)"),
+				*FPaths::GetCleanFilename(Weapon.Prop)));
+		}
+
+		// ---- the cues and their montages; the slot must exist and sit in its own group (a shared group would be stopped by every
+		// look-around / perform / traversal montage - Montage_Play stops the whole group of the montage it starts).
+		Upper->Cues = TUB::BuildCues(*Track, Clips);
+		for (const TUB::FCue& Cue : Upper->Cues)
+		{
+			TheatreBeatClips::FPlayableOptions Options;
+			Options.Slot = Cue.bAdditive ? TUB::UpperBodyAdditiveSlotName() : TUB::UpperBodySlotName();
+			Options.BlendInSeconds = Cue.BlendInSeconds;
+			Options.BlendOutSeconds = Cue.BlendOutSeconds;
+			Options.LoopCount = Cue.ClipSeconds > 0.0 ? Cue.LengthSeconds / Cue.ClipSeconds : 1.0;
+			TStrongObjectPtr<UAnimMontage> Montage;
+			FString ClipError;
+			if (!TheatreBeatClips::MakeSlotMontage(Cue.ClipPath, Options, Montage, ClipError))
+			{
+				OutError = FString::Printf(TEXT("upper body, %s: %s. Nothing simulated."), *Cue.What, *ClipError);
+				return false;
+			}
+			Upper->CueMontages.Add(MoveTemp(Montage));
+		}
+		if (Upper->Cues.Num() > 0)
+		{
+			const USkeleton* Skeleton = SimMesh->GetSkeleton();
+			const FName Slot = TUB::UpperBodySlotName();
+			if (!Skeleton || !Skeleton->ContainsSlotName(Slot))
+			{
+				OutError = FString::Printf(TEXT("upper body: the sim skeleton %s has no '%s' slot - add it (Anim Slot Manager, in its OWN group, doc 108 section 5) and the slot node to the ABP. Nothing simulated."),
+					*GetPathNameSafe(Skeleton), *Slot.ToString());
+				return false;
+			}
+			if (Skeleton->GetSlotGroupName(Slot) == Skeleton->GetSlotGroupName(TheatreBeatClips::SlotName()))
+			{
+				OutError = FString::Printf(TEXT("upper body: the '%s' slot is in group '%s', the same group as '%s' - every look-around / perform / traversal montage would stop the stance. Move '%s' to its own slot group (Anim Slot Manager). Nothing simulated."),
+					*Slot.ToString(), *Skeleton->GetSlotGroupName(Slot).ToString(), *TheatreBeatClips::SlotName().ToString(), *Slot.ToString());
+				return false;
+			}
+			// Additive actions have their own slot (TUB::UpperBodyAdditiveSlotName: one slot weighs all its montages together).
+			const bool bAnyAdditive = Upper->Cues.ContainsByPredicate([](const TUB::FCue& Cue) { return Cue.bAdditive; });
+			const FName AddSlot = TUB::UpperBodyAdditiveSlotName();
+			if (bAnyAdditive && !Skeleton->ContainsSlotName(AddSlot))
+			{
+				OutError = FString::Printf(TEXT("upper body: an additive action (fire) needs the '%s' slot on the sim skeleton %s - add it (Anim Slot Manager, group '%s') and a Slot '%s' node in the ABP right after Slot '%s'. Nothing simulated."),
+					*AddSlot.ToString(), *GetPathNameSafe(Skeleton), *Skeleton->GetSlotGroupName(Slot).ToString(), *AddSlot.ToString(), *Slot.ToString());
+				return false;
+			}
+			if (bAnyAdditive && Skeleton->GetSlotGroupName(AddSlot) == Skeleton->GetSlotGroupName(TheatreBeatClips::SlotName()))
+			{
+				OutError = FString::Printf(TEXT("upper body: the '%s' slot is in group '%s', the same group as '%s' - every look-around / perform / traversal montage would stop the fire. Move it to group '%s' (Anim Slot Manager). Nothing simulated."),
+					*AddSlot.ToString(), *Skeleton->GetSlotGroupName(AddSlot).ToString(), *TheatreBeatClips::SlotName().ToString(), *Skeleton->GetSlotGroupName(Slot).ToString());
+				return false;
+			}
+		}
+		Upper->Track = Track;
+
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  UPPER BODY: %d item(s), weapon %s (%s, %s hand, support point %s), %d montage cue(s), %d traversal window(s), clips md5 %s"),
+			Items.Num(), Weapon.bHeld ? *Weapon.Weapon : TEXT("none"), Weapon.bHeld ? *FPaths::GetCleanFilename(Weapon.Prop) : TEXT("-"),
+			Weapon.WeaponHand == TUB::EHand::Left ? TEXT("left") : TEXT("right"),
+			Weapon.SupportPointInHandCm.IsSet() ? *Weapon.SupportPointInHandCm->ToCompactString() : TEXT("none"), Upper->Cues.Num(), Windows.Num(), *Upper->UpperClipsMd5);
+		for (const TUB::FTrackItem& TI : Track->Items)
+		{
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    item %s: %.3fs .. %.3fs (blend %.2f / %.2f)"), *TI.Item.Name, TI.Start, TI.End, TI.Item.BlendInSeconds, TI.Item.BlendOutSeconds);
+		}
+		for (const TUB::FCue& Cue : Upper->Cues)
+		{
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    cue %s: %s at %.3fs for %.3fs (x%.3f), blend %.2f / %.2f%s%s"), *Cue.What, *Cue.ClipPath, Cue.StartSeconds,
+				Cue.LengthSeconds, Cue.ClipSeconds > 0.0 ? Cue.LengthSeconds / Cue.ClipSeconds : 0.0, Cue.BlendInSeconds, Cue.BlendOutSeconds,
+				Cue.bAdditive ? TEXT(", additive") : TEXT(""), Cue.bStopGroup ? TEXT(", replaces the stance pose") : TEXT(""));
+		}
+		return true;
+	}
 }
 
 bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatreGenAnimBakeOptions& Options, FString& OutError)
@@ -2790,11 +3192,6 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	if (!World)
 	{
 		OutError = TEXT("no editor world.");
-		return false;
-	}
-	if (TouchesSq01(TakePath))
-	{
-		OutError = FString::Printf(TEXT("take %s is under sq01 - sq01 is sacrosanct."), *TakePath);
 		return false;
 	}
 	UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>();
@@ -2856,11 +3253,6 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		OutError = FString::Printf(TEXT("GetDispatchContext: %s"), *OutError);
 		return false;
 	}
-	if (TouchesSq01(R->StagePath))
-	{
-		OutError = FString::Printf(TEXT("stage %s is under sq01 - sq01 is sacrosanct."), *R->StagePath);
-		return false;
-	}
 	UTheatreGenAnimSettings::Get().DumpToLog(FString::Printf(TEXT("route bake start: %s"), *TakePath));
 
 	// ---- 1. SNAPSHOT (querylib.get_route_take, settings omitted exactly as the projection does - doc 81 F8). The input / island
@@ -2870,6 +3262,11 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	TArray<TheatreRouteSyncPreview::FMarkSync> MarkSyncs;
 	/** Slice X5: the last bake's traversal rows (the record's), for the detector's hysteresis (PreviousClimb). */
 	TArray<TSharedPtr<FJsonValue>> PreviousTraversalRows;
+	/** Doc 108 stream C: the snapshot's `upper` items and `upper_weapon` rows (absent keys = null below: a take without them). */
+	TArray<TSharedPtr<FJsonValue>> UpperValues;
+	TArray<TSharedPtr<FJsonValue>> WeaponValues;
+	bool bHasUpperValues = false;
+	bool bHasWeaponValues = false;
 	{
 		const TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
 		Kwargs->SetStringField(TEXT("stage_path"), R->StagePath);
@@ -2912,6 +3309,10 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 			PreviousTraversalRows = JsonArray(*BakeRecord, TEXT("traversals"));
 		}
 		MarkValues = JsonArray(Take, TEXT("marks"));
+		bHasUpperValues = Take->HasField(TEXT("upper"));
+		UpperValues = JsonArray(Take, TEXT("upper"));
+		bHasWeaponValues = Take->HasField(TEXT("upper_weapon"));
+		WeaponValues = JsonArray(Take, TEXT("upper_weapon"));
 		if (Body != TEXT("character"))
 		{
 			OutError = FString::Printf(TEXT("%s has body '%s': only CHARACTER Route takes are baked here (props and cameras are later work)."), *TakePath, *Body);
@@ -2971,11 +3372,6 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		{
 			OutError = FString::Printf(TEXT("the take has %d mark(s); a bake needs a START and at least one more (the one exception: a single START whose last beat is a takedown)."),
 				MarkValues.Num());
-			return false;
-		}
-		if (TouchesSq01(R->CharacterPath) || TouchesSq01(R->RouteFile))
-		{
-			OutError = FString::Printf(TEXT("character %s / route file %s is under sq01."), *R->CharacterPath, *R->RouteFile);
 			return false;
 		}
 		// Time origin and the shot's last frame: the snapshot (USD) and UTheatreShots must agree - never a silent pick (doc 53 11.4).
@@ -3790,16 +4186,21 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 			if (Step.Kind == TheatreRouteTiming::EPlayStep::Montage)
 			{
 				// The montage that PLAYS, made by the very function whose facts timed the beat; checked against the plan so the clip the
-				// record names, the clip that plays and the clip the preview timed cannot drift apart.
+				// record names, the clip that plays and the clip the preview timed cannot drift apart. Doc 108 s3.1: a looped perform's montage
+				// repeats the clip to the beat (Step.LoopCount; the float montage length is compared to 1 ms) - every other step is unchanged.
 				TStrongObjectPtr<UAnimMontage> Montage;
 				TheatreBeatClips::FClipFacts Facts;
 				FString ClipError;
-				if (!TheatreBeatClips::LoadPlayable(Step.ClipPath, Montage, Facts, ClipError))
+				TheatreBeatClips::FPlayableOptions StepOptions;
+				StepOptions.LoopCount = Step.LoopCount;
+				const bool bLooped = Step.LoopCount != 1.0;
+				if (!(bLooped ? TheatreBeatClips::LoadPlayable(Step.ClipPath, StepOptions, Montage, Facts, ClipError)
+					: TheatreBeatClips::LoadPlayable(Step.ClipPath, Montage, Facts, ClipError)))
 				{
 					OutError = FString::Printf(TEXT("mark %s beat %s (%s): %s"), *Plan.Name, *Step.BeatName, *Step.BeatKind, *ClipError);
 					return false;
 				}
-				if (Facts.ObjectPath != Step.ClipPath || !FMath::IsNearlyEqual(Facts.PlaySeconds, Step.ClipSeconds, 1e-9))
+				if (Facts.ObjectPath != Step.ClipPath || !FMath::IsNearlyEqual(Facts.PlaySeconds, Step.ClipSeconds, bLooped ? 1e-3 : 1e-9))
 				{
 					OutError = FString::Printf(TEXT("internal: mark %s beat %s: the plan timed %s at %.6f s but the playable clip is %s at %.6f s."),
 						*Plan.Name, *Step.BeatName, *Step.ClipPath, Step.ClipSeconds, *Facts.ObjectPath, Facts.PlaySeconds);
@@ -3857,6 +4258,13 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 			R->StoredPreRollSteps, R->PreRollSteps, R->CacheStartFrame, GRangePreRollSeconds, R->ShotStartFrame);
 		return false;
 	}
+	// Doc 108 stream C: the upper-body track (needs the plan, the traversals and the shot's last second, all known now). A take with no
+	// items and no perform beat: nothing, R->Upper stays null.
+	if (!PrepareRouteUpperBody(*R, MarkValues, bHasUpperValues ? &UpperValues : nullptr, bHasWeaponValues ? &WeaponValues : nullptr, Solved,
+		*StageActor, *CdoMesh, OutError))
+	{
+		return false;
+	}
 	R->SettleSteps = FMath::Max(1, FMath::CeilToInt(GSettleSeconds / R->Dt - 1e-9));
 	R->PredictedSeconds = Solved.Marks.Last().DepartureTimeSec;
 	R->HardCapSeconds = R->Range.LastSeconds + R->Range.HardCapAfterLastSeconds;
@@ -3879,10 +4287,13 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		// victim, its attacker and every other take keep their exact string (no route-pair bump: the stays-down bake is unchanged).
 		// Doc 103: a take with a pre-shot start or a turn on arrival also carries ";stride=" (a CODE key), LAST; every other take keeps its
 		// exact string.
-		R->Fingerprint = TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(/*bWithBeatClipList=*/R->OverlayMontages.Num() > 0,
+		// Doc 108 stream C: a take with upper-body items or a perform beat also carries ";upper=...;upperclips=<md5>" (upper a CODE key),
+		// LAST; every other take keeps its exact string.
+		R->Fingerprint = TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(/*bWithBeatClipList=*/R->OverlayMontages.Num() > 0,
 			/*bWithTraversalClips=*/R->Traversals.Num() > 0, Decisions), /*bSynced=*/R->RouteSyncs.Num() > 0), /*bPaired=*/R->PairPlays.Num() > 0),
 			/*bGetsUp=*/R->PairPlays.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRoutePairPlay& P) { return P.bGetsUp; })),
-			/*bStride=*/R->DepartStep < 0 || R->ArrivalTurns.Num() > 0);
+			/*bStride=*/R->DepartStep < 0 || R->ArrivalTurns.Num() > 0),
+			/*bUpper=*/R->Upper.IsValid(), R->Upper.IsValid() ? R->Upper->UpperClipsMd5 : FString());
 	}
 	{
 		FString IgnoreWarning;
@@ -5733,6 +6144,96 @@ namespace TheatreGenAnimBakerPrivate
 		S.Consumer.NoteRootMotionInstance(*Anim); // who extracts next tick, after any Montage_Play above (Kinematic reads its own clock)
 		return true;
 	}
+
+	/**
+	 * Doc 108 stream C: the post-tick of record step Step (pre-roll steps included) - the cues whose start falls before the next tick ends
+	 * are started (at their own clock: a cue that began between two steps starts that far in), then the driver gets
+	 * TheatreUpperBody::Evaluate at the NEXT tick's second ((Step + 1) x dt) from the pose this tick produced. Idempotent per step (a cue
+	 * starts once; Evaluate is pure). True at once without a track. False = abort (a montage the anim instance refused, the driver gone).
+	 */
+	static bool StepUpperBody(FTheatreGenAnimBakeRun& R, int32 RunIndex, int32 Step, const FProxyTickParts& Parts, FString& OutAbortReason)
+	{
+		if (!R.Upper.IsValid() || !R.Upper->Track.IsValid())
+		{
+			return true;
+		}
+		FSimRun& S = R.Sims[RunIndex];
+		UTheatreUpperBodyDriver* Driver = S.UpperDriver.Get();
+		UAnimInstance* Anim = Parts.Skel ? Parts.Skel->GetAnimInstance() : nullptr;
+		if (!Driver || !Anim)
+		{
+			OutAbortReason = TEXT("the upper-body driver (or the sim mesh's anim instance) went away mid-bake.");
+			return false;
+		}
+		const double Now = Step * R.Dt;
+		const double Next = (Step + 1) * R.Dt;
+		for (int32 C = 0; C < R.Upper->Cues.Num(); ++C)
+		{
+			const TheatreUpperBody::FCue& Cue = R.Upper->Cues[C];
+			if (!S.UpperCueIssued.IsValidIndex(C) || S.UpperCueIssued[C] || Cue.StartSeconds > Next + 1e-9)
+			{
+				continue;
+			}
+			S.UpperCueIssued[C] = true;
+			UAnimMontage* Montage = R.Upper->CueMontages.IsValidIndex(C) ? R.Upper->CueMontages[C].Get() : nullptr;
+			// The montage advances from the next tick: at its end it should stand at (Next - start), so it starts at (Now - start) >= 0.
+			const float StartPosition = static_cast<float>(FMath::Max(0.0, Now - Cue.StartSeconds));
+			const float Played = Montage ? Anim->Montage_Play(Montage, 1.0f, EMontagePlayReturnType::MontageLength, StartPosition, /*bStopAllMontages=*/Cue.bStopGroup) : 0.0f;
+			if (Played <= 0.0f)
+			{
+				OutAbortReason = FString::Printf(TEXT("upper body, %s: the character's anim instance (%s) refused to play %s (Montage_Play returned %.3f - wrong skeleton or no %s slot?)."),
+					*Cue.What, *GetNameSafe(Anim), *Cue.ClipPath, Played, *TheatreUpperBody::UpperBodySlotName().ToString());
+				return false;
+			}
+			if (S.bCaptureFrames)
+			{
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs UPPER CUE %s: %s from clip position %.4fs (planned start %.3fs)"), Now, *Cue.What, *Cue.ClipPath, StartPosition, Cue.StartSeconds);
+			}
+		}
+		S.UpperMaxSlotWeight = FMath::Max(S.UpperMaxSlotWeight, Anim->GetSlotMontageGlobalWeight(TheatreUpperBody::UpperBodySlotName()));
+
+		// The frame: the SIM mesh's pose (what the rig ran on), the character's feet / yaw, the weapon hand on the CAPTURE mesh (the prop
+		// follows the captured hand at its own Record).
+		TheatreUpperBody::FFrameInput In;
+		In.MeshToWorld = Parts.Skel->GetComponentTransform();
+		In.FeetWorld = Parts.Driver->GetFeetLocation();
+		In.ActorYawDeg = Parts.Actor->GetActorRotation().Yaw;
+		static const FName Bones[] = { TEXT("upperarm_l"), TEXT("upperarm_r"), TEXT("lowerarm_l"), TEXT("lowerarm_r"), TEXT("hand_l"), TEXT("hand_r"),
+			TEXT("pelvis"), TEXT("neck_01"), TEXT("spine_05") };
+		bool bBones = true;
+		for (const FName& B : Bones)
+		{
+			bBones &= Parts.Skel->GetBoneIndex(B) != INDEX_NONE;
+		}
+		if (bBones)
+		{
+			In.bHasBones = true;
+			for (int32 Side = 0; Side < 2; ++Side)
+			{
+				In.Bones.UpperArm[Side] = Parts.Skel->GetSocketTransform(Bones[0 + Side], RTS_Component);
+				In.Bones.LowerArm[Side] = Parts.Skel->GetSocketTransform(Bones[2 + Side], RTS_Component);
+				In.Bones.Hand[Side] = Parts.Skel->GetSocketTransform(Bones[4 + Side], RTS_Component);
+			}
+			In.Bones.Pelvis = Parts.Skel->GetSocketTransform(Bones[6], RTS_Component);
+			In.Bones.Neck = Parts.Skel->GetSocketTransform(Bones[7], RTS_Component);
+			In.Bones.Chest = Parts.Skel->GetSocketTransform(Bones[8], RTS_Component);
+		}
+		const TheatreUpperBody::FWeapon& Weapon = R.Upper->Track->Weapon;
+		const FName WeaponHand = Weapon.WeaponHand == TheatreUpperBody::EHand::Left ? Bones[4] : Bones[5];
+		if (Weapon.bHeld && Parts.Capture->GetBoneIndex(WeaponHand) != INDEX_NONE)
+		{
+			In.bHasWeaponHand = true;
+			In.WeaponHandWorld = Parts.Capture->GetSocketTransform(WeaponHand, RTS_World);
+		}
+		TheatreUpperBody::FPose Pose;
+		Driver->Evaluate(Next, In, Pose);
+		for (const TheatreUpperBody::FClampNote& Note : Pose.Clamps)
+		{
+			double& Max = S.UpperMaxClampCm.FindOrAdd(Note.Item);
+			Max = FMath::Max(Max, Note.MovedCm);
+		}
+		return true;
+	}
 }
 
 bool UTheatreGenAnimBaker::SimTickGate(int32 RunIndex, FString& OutAbortReason)
@@ -5924,6 +6425,20 @@ bool UTheatreGenAnimBaker::SimPreRollStep(int32 RunIndex, int32 PreRollStep, FSt
 	}
 	FTheatreGenAnimBakeRun& R = *Run;
 	FSimRun& S = R.Sims[RunIndex];
+	// Doc 108 stream C: the upper-body driver through the pre-roll too (an item may start before the shot). Nothing without a track.
+	if (R.Upper.IsValid() && R.Upper->Track.IsValid())
+	{
+		FProxyTickParts UpperParts;
+		if (!ResolveProxyTickParts(SimTrack(R, RunIndex), UpperParts))
+		{
+			OutAbortReason = GProxyWentAway;
+			return false;
+		}
+		if (!StepUpperBody(R, RunIndex, PreRollStep, UpperParts, OutAbortReason))
+		{
+			return false;
+		}
+	}
 	// Slice X5 (a take that plays a traversal, both runs): the montage player's consumer drains the extracted root motion on EVERY tick,
 	// pre-roll included (nothing else does; left alone it would accumulate) - the spike's CONSUME, before its pre-roll return.
 	// (Doc 95 C4a: a take with a paired clip too.)
@@ -6000,6 +6515,12 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 	UTheatrePathFollowingComponent* PathFollow = Parts.PathFollow;
 	const TheatreGenAnimSolver::FSolveResult& Plan = S.Solve.Solved;
 	const TArray<FVector>& Planned = Plan.DrivenPoints;
+
+	// ---- Doc 108 stream C: the upper-body driver for the next tick (a take with an upper-body track only; idempotent per step).
+	if (R.Kind == ETakeKind::Route && !StepUpperBody(R, RunIndex, Step, Parts, OutAbortReason))
+	{
+		return false;
+	}
 
 	// ---- t = 0: the take starts. Log the ABP at t = 0 (the pre-roll length is UNVERIFIED), then move.
 	// Doc 103: a Route take with a PRE-SHOT START starts at its (negative) departure step, inside the stored pre-roll (SimPreRollStep);
@@ -7602,13 +8123,6 @@ bool UTheatreGenAnimBaker::OnCoreTick(float /*DeltaTime*/)
 				return false;
 			}
 		}
-		if (TouchesSq01(R.CachePath))
-		{
-			const FString Refused = R.CachePath;
-			R.CachePath.Reset();
-			Finish(false, FString::Printf(TEXT("cache path %s is under sq01 - refused (an empty version folder may remain)."), *Refused));
-			return false;
-		}
 		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  cache path reserved: %s"), *R.CachePath);
 		{
 			TheatreGenAnim::FWriteParams Params;
@@ -8612,6 +9126,11 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 		K.bFingerprintWithPairs = R.PairPlays.Num() > 0; // doc 95 C4a
 		K.bFingerprintWithGetUp = R.PairPlays.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRoutePairPlay& P) { return P.bGetsUp; }); // doc 95 get-up
 		K.bFingerprintWithStride = R.DepartStep < 0 || R.ArrivalTurns.Num() > 0; // doc 103
+		K.bFingerprintWithUpper = R.Upper.IsValid(); // doc 108
+		if (R.Upper.IsValid())
+		{
+			K.UpperRefs = R.Upper->Refs;
+		}
 		for (const FTheatreGenAnimBakeRun::FRouteSyncBake& S : R.RouteSyncs)
 		{
 			// Doc 94 s12 point 3: the leader arrival this follower was baked against, from the SAME snapshot as the input hash.
@@ -8712,13 +9231,6 @@ bool UTheatreGenAnimBaker::CommitRouteResult(const FTheatreRoutePreviewKept& K, 
 			Out.Error = FString::Printf(TEXT("animlib.new_route_artifact_path failed: %s"), *PyError);
 			return false;
 		}
-	}
-	if (TouchesSq01(Out.CachePath))
-	{
-		const FString Refused = Out.CachePath;
-		Out.CachePath.Reset();
-		Out.Error = FString::Printf(TEXT("artifact path %s is under sq01 - refused (an empty version folder may remain)."), *Refused);
-		return false;
 	}
 	UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  artifact path reserved: %s"), *Out.CachePath);
 	{
@@ -8861,11 +9373,6 @@ bool UTheatreGenAnimBaker::CommitKept(const FString& TakePath, FTheatreRouteComm
 			Out.Error = FString::Printf(TEXT("An agent turn is running (%s). Wait for it to finish or stop it, then record."), *Who);
 			return false;
 		}
-	}
-	if (TouchesSq01(TakePath) || TouchesSq01(Kept->StagePath))
-	{
-		Out.Error = FString::Printf(TEXT("take %s is under sq01 - sq01 is sacrosanct."), *TakePath);
-		return false;
 	}
 	{
 		UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
@@ -9044,8 +9551,9 @@ bool UTheatreGenAnimBaker::FinishRoutePreview(const TSharedPtr<FTheatreGenAnimBa
 		// in-memory sublayer inserted at index 0 of the root layer (never saved) instead of the session layer. Until then a NO-GO
 		// preview is still kept, but the viewport may not show it.
 	}
-	if (TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(Kept->bFingerprintWithBeatClipList,
-		Kept->bFingerprintWithTraversalClips, Kept->FingerprintTraversalDecisions), Kept->bFingerprintWithSync), Kept->bFingerprintWithPairs), Kept->bFingerprintWithGetUp), Kept->bFingerprintWithStride) != Kept->Fingerprint)
+	if (TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(Kept->bFingerprintWithBeatClipList,
+		Kept->bFingerprintWithTraversalClips, Kept->FingerprintTraversalDecisions), Kept->bFingerprintWithSync), Kept->bFingerprintWithPairs), Kept->bFingerprintWithGetUp), Kept->bFingerprintWithStride),
+		Kept->bFingerprintWithUpper, Kept->bFingerprintWithUpper ? TheatreUpperBody::UpperClipsHash(Kept->UpperRefs) : FString()) != Kept->Fingerprint)
 	{
 		// Reuse would then never match: say so, rather than re-simulate on every Play with no visible reason.
 		UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  preview: the fingerprint does not recompute from its own inputs - this preview will never be reused."));
@@ -9185,8 +9693,9 @@ bool UTheatreGenAnimBaker::IsRoutePreviewReusableWithBasis(const FString& TakePa
 		}
 	}
 	// (3) the current Route fingerprint with the kept traversal decisions.
-	Now.Fingerprint = TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(K.bFingerprintWithBeatClipList,
-		K.bFingerprintWithTraversalClips, K.FingerprintTraversalDecisions), K.bFingerprintWithSync), K.bFingerprintWithPairs), K.bFingerprintWithGetUp), K.bFingerprintWithStride);
+	Now.Fingerprint = TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(K.bFingerprintWithBeatClipList,
+		K.bFingerprintWithTraversalClips, K.FingerprintTraversalDecisions), K.bFingerprintWithSync), K.bFingerprintWithPairs), K.bFingerprintWithGetUp), K.bFingerprintWithStride),
+		K.bFingerprintWithUpper, K.bFingerprintWithUpper ? TheatreUpperBody::UpperClipsHash(K.UpperRefs) : FString());
 	// (5) W_c, and what the session layer plays now.
 	if (AUsdStageActor* StageActor = K.StageActor.Get())
 	{

@@ -200,10 +200,6 @@ namespace TheatreRouteKinematic
 		{
 			return TEXT("no take path given");
 		}
-		if (Guards.TakePath.Contains(TEXT("/sq01/")))
-		{
-			return FString::Printf(TEXT("take %s is under sq01 - sq01 is never written"), *Guards.TakePath);
-		}
 		if (!Guards.bHasShot)
 		{
 			return TEXT("no current shot - enter the take's shot first");

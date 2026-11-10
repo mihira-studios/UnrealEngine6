@@ -108,6 +108,11 @@ bool FTheatreRouteEditHoldTextTest::RunTest(const FString& /*Parameters*/)
 	TestEqual(TEXT("unauthored joint reads the right hand"), HeldByLabel(TEXT("hero_1"), FString()), FString(TEXT("Held by hero_1 - right hand")));
 	TestEqual(TEXT("not held"), HeldByLabel(FString(), TEXT("hand_r")), FString(TEXT("Not held")));
 
+	TestEqual(TEXT("weapon: the hold's choice"), WeaponPillLabel(TEXT("pistol"), TEXT("rifle")), FString(TEXT("as: pistol")));
+	TestEqual(TEXT("weapon: unset reads the prop's"), WeaponPillLabel(FString(), TEXT("rifle")), FString(TEXT("as: rifle (the prop's)")));
+	TestEqual(TEXT("weapon: explicitly none"), WeaponPillLabel(TEXT("none"), TEXT("rifle")), FString(TEXT("as: not a weapon")));
+	TestEqual(TEXT("weapon: unset on an untagged prop"), WeaponPillLabel(FString(), FString()), FString(TEXT("as: not a weapon")));
+
 	TestEqual(TEXT("holds line"), HoldsLine({ PropTrayPair(TEXT("rifle_1"), TEXT("hand_r")), PropTrayPair(TEXT("radio_1"), TEXT("spine_05")) }),
 		FString(TEXT("Holds: rifle_1 (right hand), radio_1 (back)")));
 	TestEqual(TEXT("holds nothing -> empty (the line is hidden)"), HoldsLine(TArray<TPair<FString, FString>>()), FString());

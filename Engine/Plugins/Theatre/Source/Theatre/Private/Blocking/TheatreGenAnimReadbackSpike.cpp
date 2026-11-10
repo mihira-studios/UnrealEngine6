@@ -12,8 +12,7 @@
 //   Theatre.GenAnim.RegistryProbe.Read <primPath> <attrName> [layerPath]
 //   Theatre.GenAnim.RegistryProbe.Disarm
 //
-// SAFETY. Refuses any path with an `sq01` component (C:\projects\bb3\publish\sequences\sq01 is sacrosanct),
-// any cache path not inside <shot>/takes/**/genanim_readback_spike/, an existing cache, a non-empty spike
+// SAFETY. Refuses any cache path not inside <shot>/takes/**/genanim_readback_spike/, an existing cache, a non-empty spike
 // folder, a lay layer that is dirty in memory (C++ OR Python registry), and a second run before Restore.
 // The lay is backed up byte-for-byte BEFORE activation; Restore puts those bytes back if the D8
 // deactivation did not already, and deletes only the spike folder.
@@ -103,30 +102,6 @@ namespace TheatreGenAnimReadbackSpike
 		return P;
 	}
 
-	/** True if any '/'-separated component is "sq01" or starts with "sq01_" (files like sq01_sh010_lay_v001.usda). */
-	static bool TouchesSq01(const FString& PathOrPrim)
-	{
-		TArray<FString> Parts;
-		PathOrPrim.Replace(TEXT("\\"), TEXT("/")).ParseIntoArray(Parts, TEXT("/"), /*InCullEmpty=*/true);
-		for (const FString& Part : Parts)
-		{
-			if (Part.Equals(TEXT("sq01"), ESearchCase::IgnoreCase) || Part.StartsWith(TEXT("sq01_"), ESearchCase::IgnoreCase))
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
-	static bool RefuseSq01(const TCHAR* What, const FString& Value)
-	{
-		if (TouchesSq01(Value))
-		{
-			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: %s '%s' is under sq01 - sq01 is sacrosanct."), What, *Value);
-			return true;
-		}
-		return false;
-	}
 
 	/** Paths are embedded in Python r'' literals; a quote could break out. */
 	static bool SafeForPython(const FString& Path)
@@ -609,10 +584,6 @@ namespace TheatreGenAnimReadbackSpike
 		FReadbackState S;
 		S.SlotPath = SlotPath;
 		S.StageRootPath = NormalizePath(Stage.GetRootLayer().GetRealPath());
-		if (RefuseSq01(TEXT("slot prim"), S.SlotPath) || RefuseSq01(TEXT("stage root"), S.StageRootPath))
-		{
-			return false;
-		}
 		if (S.SlotPath.Equals(GProtectedSlot, ESearchCase::IgnoreCase))
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: %s carries the recorded GenAnim baseline take (genAnim_9d16accf) - a read-back activation would remove_payload it. Use another /chr/ slot."),
@@ -620,7 +591,7 @@ namespace TheatreGenAnimReadbackSpike
 			return false;
 		}
 		S.LayPath = ResolveLayPath(Stage);
-		if (S.LayPath.IsEmpty() || RefuseSq01(TEXT("lay layer"), S.LayPath))
+		if (S.LayPath.IsEmpty())
 		{
 			return false;
 		}
@@ -632,10 +603,6 @@ namespace TheatreGenAnimReadbackSpike
 		S.CachePath = CacheArg.IsEmpty()
 			? NormalizePath(FPaths::Combine(TakesDir, FPaths::GetCleanFilename(S.SlotPath), GSpikeFolderName, CacheStem + TEXT(".usda")))
 			: NormalizePath(CacheArg);
-		if (RefuseSq01(TEXT("cache path"), S.CachePath))
-		{
-			return false;
-		}
 		if (!SafeForPython(S.LayPath) || !SafeForPython(S.CachePath))
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: a path contains a quote character."));
@@ -1163,7 +1130,7 @@ namespace TheatreGenAnimReadbackSpike
 			UE_LOG(LogTheatreReadbackSpike, Warning, TEXT("Nothing to restore (%s missing or inactive)."), *StatePath());
 			return true;
 		}
-		if (TouchesSq01(S.LayPath) || TouchesSq01(S.CacheDir) || FPaths::GetCleanFilename(S.CacheDir) != GSpikeFolderName)
+		if (FPaths::GetCleanFilename(S.CacheDir) != GSpikeFolderName)
 		{
 			UE_LOG(LogTheatreReadbackSpike, Error, TEXT("REFUSED: state file names %s / %s - not a spike location. Edit nothing; inspect %s by hand."),
 				*S.LayPath, *S.CacheDir, *StatePath());

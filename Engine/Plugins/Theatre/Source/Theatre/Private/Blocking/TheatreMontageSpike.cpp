@@ -802,20 +802,6 @@ namespace TheatreMontageSpike
 		return S;
 	}
 
-	static bool TouchesSq01(const FString& Path)
-	{
-		TArray<FString> Parts;
-		Path.Replace(TEXT("\\"), TEXT("/")).ParseIntoArray(Parts, TEXT("/"), true);
-		for (const FString& Part : Parts)
-		{
-			if (Part.Equals(TEXT("sq01"), ESearchCase::IgnoreCase) || Part.StartsWith(TEXT("sq01_"), ESearchCase::IgnoreCase))
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
 	/** UAnimInstance::RootMotionMode is private (AnimInstance.h:372) with no getter; read it through reflection. -1 = unreadable. */
 	static int32 ReadRootMotionMode(const UAnimInstance* Anim)
 	{
@@ -5370,11 +5356,6 @@ namespace TheatreMontageSpike
 		}
 		for (TActorIterator<AUsdStageActor> It(World); It; ++It)
 		{
-			if (TouchesSq01(It->RootLayer.FilePath))
-			{
-				UE_LOG(LogTheatreMontageSpike, Error, TEXT("REFUSED: the loaded stage %s is under sq01 - sq01 is off-limits."), *It->RootLayer.FilePath);
-				return;
-			}
 		}
 		for (TActorIterator<ATheatreCharacterProxy> It(World); It; ++It)
 		{

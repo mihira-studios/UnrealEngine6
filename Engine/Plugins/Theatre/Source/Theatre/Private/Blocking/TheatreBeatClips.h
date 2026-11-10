@@ -44,8 +44,13 @@ namespace TheatreRouteTiming
 
 namespace TheatreBeatClips
 {
-	/** The montage slot every beat clip plays in: the GASP ABP's only slot (RUN-STATE SP-R). */
+	/** The montage slot every beat clip plays in: the GASP ABP's only slot (RUN-STATE SP-R). Doc 108 (stream C): the DEFAULT of
+	 *  FPlayableOptions::Slot - the upper-body driver makes its montages in TheatreUpperBody::UpperBodySlotName() through the same
+	 *  function (LoadPlayable / MakeSlotMontage with options). */
 	FName SlotName();
+
+	/** Doc 108 s3.1 (stream C): the beat kind that is timed and played exactly like lookAround (in place, one resolver) plus `loop`. */
+	inline const TCHAR* PerformKind() { return TEXT("perform"); }
 
 	/** A SEQUENCE plays as a dynamic montage with these blends - UAnimMontage::CreateSlotAnimationAsDynamicMontage's own defaults. */
 	constexpr float GSequenceBlendInSeconds = 0.25f;
@@ -78,6 +83,24 @@ namespace TheatreBeatClips
 		double RootMaxYawDeg = 0.0;
 		int32 NumSourceNotifies = 0;
 		int32 NumRootSamples = 0;
+		/** Doc 108 (stream C): the source asset is an ADDITIVE clip (UAnimSequenceBase::IsValidAdditive). A slot node plays an additive
+		 *  montage additively on its source pose (FAnimInstanceProxy::SlotEvaluatePose, its additive pass). */
+		bool bAdditive = false;
+		/** The slot the montage that plays is in (a dynamic montage: the slot it was made for; a montage asset: its first slot track). */
+		FName Slot;
+		/** A dynamic montage made with FPlayableOptions::LoopCount != 1 (the clip repeated; PlaySeconds is the whole repeat). */
+		double LoopCount = 1.0;
+	};
+
+	/** How LoadPlayable / MakeSlotMontage wrap a SEQUENCE (a montage asset is played as it is and refuses any non-default option). */
+	struct FPlayableOptions
+	{
+		/** NAME_None = SlotName() (the beat clips' DefaultSlot). */
+		FName Slot = NAME_None;
+		double BlendInSeconds = 0.25;   // == GSequenceBlendInSeconds (the engine's own default)
+		double BlendOutSeconds = 0.25;  // == GSequenceBlendOutSeconds
+		/** > 0. 1 = once. Anything else = UAnimMontage::CreateSlotAnimationAsDynamicMontage_WithFractionalLoops (the last repeat cut). */
+		double LoopCount = 1.0;
 	};
 
 	/** One line: every fact, for the logs. */
@@ -93,10 +116,23 @@ namespace TheatreBeatClips
 		TMap<FString, TArray<FString>> ClipsByKind;
 	};
 
+	/**
+	 * The text BeatClipListHash (TheatreShotSimCommon.cpp, the Route fingerprint's "beat_clips.json=") hashes: every kind EXCEPT `perform`
+	 * (sorted; each kind's clips in file order, '|'-joined, one "<kind>:<clips>" line per kind). Doc 108 main-agent ruling 2026-11-06:
+	 * `beats.perform` and the `upper` section are covered by ";upperclips=" on the takes that use them, so adding them to the file flips
+	 * no existing look-around take. Pure.
+	 */
+	FString CanonicalBeatClipListText(const FClipList& List);
+
 	/** Content/Direction/beat_clips.json of the Theatre plugin. Empty if the plugin cannot be found. */
 	FString ClipListPath();
 
-	/** Parses the list. False + OutError (naming PathForMessages) for anything malformed: never a partial list. */
+	/** Parses the list. False + OutError (naming PathForMessages) for anything malformed: never a partial list.
+	 *  Top-level keys: schemaVersion, notes, beats, events (ParseTraversalClips validates it), pairs (TheatreFightPairs), upper (doc 108:
+	 *  TheatreUpperBody::ParseUpperCatalogue validates it) and any key starting with '_' (a note, never read - stream A's "_proposal").
+	 *  Under beats.<kind> only "clips", except beats.perform, which may also carry "additiveClips" and "laterRootMotion" (stream A's
+	 *  proposal: lists of object paths, informational - the asset's own additive flag is what plays; laterRootMotion clips are NOT in
+	 *  "clips" and never play as a perform). */
 	bool ParseClipList(const FString& Json, const FString& PathForMessages, FClipList& Out, FString& OutError);
 
 	/** Reads + parses ClipListPath(). */
@@ -110,7 +146,16 @@ namespace TheatreBeatClips
 	/** Loads ObjectPath, makes the montage that plays it (the asset itself, or a dynamic montage in SlotName()) and reads its facts. */
 	bool LoadPlayable(const FString& ObjectPath, TStrongObjectPtr<UAnimMontage>& OutMontage, FClipFacts& OutFacts, FString& OutError);
 
-	/** True when Kind plays as the in-place overlay (lookAround). */
+	/** Doc 108 (stream C): the same, with the slot / blends / repeat as a parameter (the ONE montage maker - the slot is no longer fixed).
+	 *  A montage ASSET with a non-default slot or a LoopCount != 1 is refused (it carries its own slot and length). */
+	bool LoadPlayable(const FString& ObjectPath, const FPlayableOptions& Options, TStrongObjectPtr<UAnimMontage>& OutMontage, FClipFacts& OutFacts,
+		FString& OutError);
+
+	/** The montage only (no facts, no root sampling): what LoadPlayable(Options) plays, for callers that already read the clip's facts once
+	 *  and need several wrappings of it (the upper-body driver's cues). Same refusals as LoadPlayable(Options). */
+	bool MakeSlotMontage(const FString& ObjectPath, const FPlayableOptions& Options, TStrongObjectPtr<UAnimMontage>& OutMontage, FString& OutError);
+
+	/** True when Kind plays as the in-place overlay (lookAround; doc 108: perform). */
 	bool IsOverlayKind(const FString& Kind);
 
 	/** The overlay's playability rules (root still, auto blend-out on). False + one sentence. */

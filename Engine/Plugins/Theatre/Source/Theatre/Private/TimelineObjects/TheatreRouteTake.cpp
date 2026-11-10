@@ -17,6 +17,7 @@
 #include "Blocking/TheatreGenAnimDispatch.h"
 #include "Blocking/TheatreGenAnimEdit.h"
 #include "Blocking/TheatreRouteKinematic.h"
+#include "Blocking/TheatreUpperBody.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -679,11 +680,34 @@ namespace TheatreRoute
 						// a settings key) - compared against the current code version and catalogue hash. Unpaired: unchanged.
 						// Doc 95 "As built (get-up)": a victim that baked its get-up carries ";getup=" (a CODE key), last. Stays down: unchanged.
 						// Doc 103: a take that baked a pre-shot start / turn on arrival carries ";stride=" (a CODE key), last. Others: unchanged.
-						const FString CurrentFull = TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(CurrentWithTraversals,
+						FString CurrentFull = TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(CurrentWithTraversals,
 							TheatreGenAnim::RouteFingerprintHasSync(Take->GetBakeSolverFingerprint())),
 							TheatreGenAnim::RouteFingerprintHasPairs(Take->GetBakeSolverFingerprint())),
 							TheatreGenAnim::RouteFingerprintHasGetUp(Take->GetBakeSolverFingerprint())),
 							TheatreGenAnim::RouteFingerprintHasStride(Take->GetBakeSolverFingerprint()));
+						// Doc 108 stream C: ";upper=...;upperclips=<md5>" is appended when the TAKE has upper-body items or a perform beat
+						// (not only when the record carries it), so a record made by a build that ignored them (no "upper" code key) reads
+						// BAKE CODE CHANGED, and an edit of the clips it resolves reads SOLVER CHANGED (upperclips). Others: unchanged.
+						{
+							const TArray<TSharedPtr<FJsonValue>>* UpperValues = nullptr;
+							const TArray<TSharedPtr<FJsonValue>>* WeaponValues = nullptr;
+							const TArray<TSharedPtr<FJsonValue>>* MarkValues = nullptr;
+							(*TakeView)->TryGetArrayField(TEXT("upper"), UpperValues);
+							(*TakeView)->TryGetArrayField(TEXT("upper_weapon"), WeaponValues);
+							static const TArray<TSharedPtr<FJsonValue>> NoMarks;
+							TheatreUpperBody::FClipRefs UpperRefs;
+							FString UpperError;
+							if (!TheatreUpperBody::CollectClipRefs(UpperValues, (*TakeView)->TryGetArrayField(TEXT("marks"), MarkValues) && MarkValues ? *MarkValues : NoMarks,
+								WeaponValues, UpperRefs, UpperError))
+							{
+								UE_LOG(LogTheatreRouteTake, Warning, TEXT("route refresh: %s: the upper-body items cannot be read for the out-of-date check (%s)"), *Take->GetTakePath(), *UpperError);
+								CurrentFull = TheatreGenAnim::WithRouteUpperPart(CurrentFull, true, TEXT("unreadable"));
+							}
+							else if (UpperRefs.HasAny())
+							{
+								CurrentFull = TheatreGenAnim::WithRouteUpperPart(CurrentFull, true, TheatreUpperBody::UpperClipsHash(UpperRefs));
+							}
+						}
 						const TheatreGenAnim::FSolverDrift Drift = TheatreGenAnim::CompareSolverFingerprints(Take->GetBakeSolverFingerprint(), CurrentFull);
 						Take->ApplySolverDrift(Drift.bDrift, Drift.bBakeCodeChanged, Drift.Reason);
 						NumDrifted += Drift.bDrift ? 1 : 0;

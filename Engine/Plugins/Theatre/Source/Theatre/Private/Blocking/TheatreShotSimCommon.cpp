@@ -212,15 +212,9 @@ namespace TheatreGenAnim
 			{
 				return TEXT("unreadable"); // the bake refuses a clip beat then; a record made under a readable list reads changed
 			}
-			TArray<FString> Kinds;
-			List.ClipsByKind.GetKeys(Kinds);
-			Kinds.Sort();
-			FString Canonical;
-			for (const FString& Kind : Kinds)
-			{
-				Canonical += Kind + TEXT(":") + FString::Join(List.ClipsByKind.FindChecked(Kind), TEXT("|")) + TEXT("\n");
-			}
-			return FMD5::HashAnsiString(*Canonical);
+			// Doc 108 (2026-11-06): the same text as always, minus `perform` (TheatreBeatClips::CanonicalBeatClipListText) - so adding
+			// beats.perform / upper to the file flips no look-around take; the takes that use them carry ";upperclips=" instead.
+			return FMD5::HashAnsiString(*TheatreBeatClips::CanonicalBeatClipListText(List));
 		}
 	}
 
@@ -385,6 +379,24 @@ namespace TheatreGenAnim
 
 	namespace
 	{
+		/** Doc 108 (stream C): the upper-body driver's code key (CODE, CompareSolverFingerprints) and its resolved clip list (settings). */
+		const TCHAR* const RouteUpperFingerprintKey = TEXT("upper");
+		const TCHAR* const RouteUpperClipsFingerprintKey = TEXT("upperclips");
+	}
+
+	FString WithRouteUpperPart(const FString& Fingerprint, bool bUpper, const FString& UpperClipsMd5)
+	{
+		return bUpper ? FString::Printf(TEXT("%s;%s=%s;%s=%s"), *Fingerprint, RouteUpperFingerprintKey, TheatreShotSim::GRouteUpperCodeVersion,
+			RouteUpperClipsFingerprintKey, UpperClipsMd5.IsEmpty() ? TEXT("none") : *UpperClipsMd5) : Fingerprint;
+	}
+
+	bool RouteFingerprintHasUpper(const FString& Fingerprint)
+	{
+		return Fingerprint.Contains(FString::Printf(TEXT(";%s="), RouteUpperFingerprintKey));
+	}
+
+	namespace
+	{
 		/** "key=value;key=value;..." -> ordered keys + map. A part with no '=' is its own key with an empty value (e.g. "genanim-fp/1"). */
 		void SplitFingerprint(const FString& Fingerprint, TArray<FString>& OutKeys, TMap<FString, FString>& OutValues)
 		{
@@ -429,7 +441,8 @@ namespace TheatreGenAnim
 		static const TCHAR* const CodeKeys[] = { TEXT("code"), TEXT("route"), TEXT("engine"), TEXT("sync"), TEXT("pair"), TEXT("getup"),
 			TEXT("ground"), TEXT("hold"), TEXT("face"), TEXT("camfollow"), TEXT("convoy"), // convoy: doc 101 follower props only
 			TEXT("stride"), // stride: doc 103 pre-shot start / turn on arrival takes only
-			TEXT("clear"), TEXT("bank"), TEXT("tuck") }; // tuck: doc 101 hairpin tuck, every follower with a lateral offset (2026-11-05)
+			TEXT("clear"), TEXT("bank"), TEXT("tuck"), // tuck: doc 101 hairpin tuck, every follower with a lateral offset (2026-11-05)
+			TEXT("upper") }; // upper: doc 108 the upper-body driver, every take with upper-body items or a perform beat (2026-11-06)
 		auto IsCodeKey = [](const FString& Key)
 		{
 			for (const TCHAR* Code : CodeKeys)

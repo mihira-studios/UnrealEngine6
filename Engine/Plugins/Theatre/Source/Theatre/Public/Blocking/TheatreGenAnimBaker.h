@@ -130,6 +130,15 @@ namespace TheatreGenAnim
 	/** True when a recorded Route fingerprint carries the doc 103 part (";stride="). */
 	THEATRE_API bool RouteFingerprintHasStride(const FString& Fingerprint);
 
+	/** Doc 108 (stream C): Fingerprint + ";upper=<GRouteUpperCodeVersion>;upperclips=<UpperClipsMd5>" when bUpper (the take has upper-body
+	 *  items or a perform beat), else Fingerprint unchanged. Appended LAST (after the stride part). UpperClipsMd5 =
+	 *  TheatreUpperBody::UpperClipsHash of the take's clip references (empty prints "none"). The projection appends it whenever the TAKE
+	 *  has items / a perform beat (not only when the record carries it): a record without it reads BAKE CODE CHANGED. */
+	THEATRE_API FString WithRouteUpperPart(const FString& Fingerprint, bool bUpper, const FString& UpperClipsMd5);
+
+	/** True when a recorded Route fingerprint carries the doc 108 part (";upper="). */
+	THEATRE_API bool RouteFingerprintHasUpper(const FString& Fingerprint);
+
 	/** CompareSolverFingerprints' answer. */
 	struct FSolverDrift
 	{

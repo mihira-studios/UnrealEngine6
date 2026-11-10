@@ -270,7 +270,7 @@
     },
     {
       "name": "add_route_beat",
-      "description": "Add one beat to a Character mark. A beat is what a Character does while it waits at a mark; a\nCharacter's time at a mark is the sum of its beats (it has no holdSeconds). Beats may sit on the\nSTART mark (the character stands on it at the first frame and the run-up is empty).\n\nKinds (v1):\n  idle        needs duration_seconds unless elastic or until_shot_end.\n  turn        EXACTLY ONE of turn_degrees (relative, + = right), face_direction (absolute, a\n              HORIZONTAL UE direction [x, y, 0]) or target (prim path or 'place:<placeId>').\n  lookAround  optional duration_seconds.\n  sitOn       needs place_ref + place_slot (the seat slot).\n  standUp     optional duration_seconds.\n  lookAt      needs target. DISABLED until spike S4: it is stored, the take view lists it under\n              `disabled_beats` with the reason, and the planner will not bake it.\n  fall        the character falls and stays down to the end of the take: no duration_seconds,\n              elastic or until_shot_end (optional provider / variant only). It must be the LAST\n              beat of the LAST mark; anywhere else it is accepted and the take reads INVALID\n              (\"Fall must be the last beat: ...\") until fixed. Not bakeable yet.\n  paired      a two-character takedown (doc 95). Lasts as long as its clip: no duration_seconds,\n              elastic or until_shot_end. pair_role 'victim' = the takedown itself: needs pair_kind\n              ('takedown'), pair_direction (where the attacker comes FROM, relative to the\n              victim's facing: front | back | left | right) and pair_entry (stand | walk | run;\n              only stand bakes); optional variant = a catalogue entry id (Content/Direction/\n              beat_clips.json \"pairs\"; unset = the first entry for that direction and entry);\n              optional pair_after = what the victim does after a takedown that ends in a ragdoll:\n              'staysDown' (the default: it stays down to the end of the take; never stored) or\n              'getsUp' (it gets up once the body comes to rest - when is not directable - then\n              holds standing where it got up). Use 'getsUp' ONLY when the user says the victim\n              gets up; never by default. On a takedown that does not end in a ragdoll it reads\n              PAIR_AFTER_NOT_RAGDOLL (validity, not a refusal).\n              pair_role 'attacker' = the other character's half: it carries ONLY the tie to the\n              victim's beat, set with animlib.set_route_beat_pair (or use\n              animlib.place_route_pair_attacker, which also places the attacker's contact mark).\n              Must be the LAST beat of the LAST mark of both takes (PAIR_NOT_LAST otherwise) -\n              except that a victim set to 'getsUp' may be followed on its mark by turn / idle /\n              lookAround beats, played after it stands up (a relative turn from the facing it\n              stood up with). To make it face its attacker after the get-up, add a turn with\n              target = the ATTACKER's prim path (the one tied to this takedown; any other\n              target reads PAIR_AFTER_TARGET). Their start time is known only at bake.\n              Every cross-take rule reads as a PAIR_* problem on the take, never a refusal.\n              Bakes (standing takedowns; the victim is recorded first).\nA `moment` chip is NOT created here: the moment atomics own it (refused).\n\nelastic absorbs slack (any beat, any mark; slack is split in proportion to authored durations).\nuntil_shot_end (runs through the end of the SIM range, post-roll included) is valid ONLY on the\nfinal beat of the GOAL mark (the last mark, not START, not walkOn). They are mutually exclusive,\nand until_shot_end excludes duration_seconds. A beat added after an until_shot_end beat (or one placed anywhere else) is accepted and the take reads INVALID with the reason until fixed. provider / variant pin the montage provider; unauthored = resolved by\nselectors. Beats are refused on a Prop/Camera take, and on a last mark with endBehavior walkOn.\nThe whole take is validated before any byte changes. Writes ONLY the route file; with save=False\nnothing is written to disk.\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:        e.g. 'm002'.\n    kind:             idle | turn | lookAround | sitOn | standUp | lookAt | fall | paired.\n    duration_seconds: > 0; unauthored = the provider's natural length.\n    elastic:          True marks the beat elastic (False = not elastic).\n    until_shot_end:   True = through the end of the sim range.\n    turn_degrees:     turn only, relative degrees.\n    face_direction:   turn only, horizontal UE direction (normalised for you; never projected).\n    target:           turn / lookAt: a prim path under /world/{scope}/ or 'place:<placeId>'.\n    place_ref:        sitOn only: the seat's place id.\n    place_slot:       sitOn only: the seat's slot index.\n    provider:         Optional provider pin.\n    variant:          Optional variant pin.\n    index:            Position in the mark's beat order (0..count); default append.\n    pair_role:        paired only: 'victim' | 'attacker'.\n    pair_kind:        paired victim only: 'takedown'.\n    pair_direction:   paired victim only: front | back | left | right (the attacker's side).\n    pair_entry:       paired victim only: stand | walk | run.\n    pair_after:       paired victim only: 'staysDown' (default, not stored) | 'getsUp' (only when\n                      the user asked for it).\n    on_arrival:       turn only: True = TURN ON ARRIVAL - the character starts turning toward this\n                      turn's facing while it is still arriving (over min(turn time, the leg's\n                      time)), instead of stopping first and then turning in place. Only the FIRST\n                      beat of a mark after START (anywhere else the take reads INVALID,\n                      TURN_ON_ARRIVAL_PLACE). False / unset = a standing turn.\n    save:            True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view plus {\"beat_name\": <new beat>}.",
+      "description": "Add one beat to a Character mark. A beat is what a Character does while it waits at a mark; a\nCharacter's time at a mark is the sum of its beats (it has no holdSeconds). Beats may sit on the\nSTART mark (the character stands on it at the first frame and the run-up is empty).\n\nKinds (v1):\n  idle        needs duration_seconds unless elastic or until_shot_end.\n  turn        EXACTLY ONE of turn_degrees (relative, + = right), face_direction (absolute, a\n              HORIZONTAL UE direction [x, y, 0]) or target (prim path or 'place:<placeId>').\n  lookAround  optional duration_seconds.\n  sitOn       needs place_ref + place_slot (the seat slot).\n  standUp     optional duration_seconds.\n  lookAt      needs target. DISABLED until spike S4: it is stored, the take view lists it under\n              `disabled_beats` with the reason, and the planner will not bake it.\n  fall        the character falls and stays down to the end of the take: no duration_seconds,\n              elastic or until_shot_end (optional provider / variant only). It must be the LAST\n              beat of the LAST mark; anywhere else it is accepted and the take reads INVALID\n              (\"Fall must be the last beat: ...\") until fixed. Not bakeable yet.\n  paired      a two-character takedown (doc 95). Lasts as long as its clip: no duration_seconds,\n              elastic or until_shot_end. pair_role 'victim' = the takedown itself: needs pair_kind\n              ('takedown'), pair_direction (where the attacker comes FROM, relative to the\n              victim's facing: front | back | left | right) and pair_entry (stand | walk | run;\n              only stand bakes); optional variant = a catalogue entry id (Content/Direction/\n              beat_clips.json \"pairs\"; unset = the first entry for that direction and entry);\n              optional pair_after = what the victim does after a takedown that ends in a ragdoll:\n              'staysDown' (the default: it stays down to the end of the take; never stored) or\n              'getsUp' (it gets up once the body comes to rest - when is not directable - then\n              holds standing where it got up). Use 'getsUp' ONLY when the user says the victim\n              gets up; never by default. On a takedown that does not end in a ragdoll it reads\n              PAIR_AFTER_NOT_RAGDOLL (validity, not a refusal).\n              pair_role 'attacker' = the other character's half: it carries ONLY the tie to the\n              victim's beat, set with animlib.set_route_beat_pair (or use\n              animlib.place_route_pair_attacker, which also places the attacker's contact mark).\n              Must be the LAST beat of the LAST mark of both takes (PAIR_NOT_LAST otherwise) -\n              except that a victim set to 'getsUp' may be followed on its mark by turn / idle /\n              lookAround beats, played after it stands up (a relative turn from the facing it\n              stood up with). To make it face its attacker after the get-up, add a turn with\n              target = the ATTACKER's prim path (the one tied to this takedown; any other\n              target reads PAIR_AFTER_TARGET). Their start time is known only at bake.\n              Every cross-take rule reads as a PAIR_* problem on the take, never a refusal.\n              Bakes (standing takedowns; the victim is recorded first).\n  perform     a full-body clip played IN PLACE at the mark (doc 108): a death, a hit react, an\n              emote, a rifle reload standing still. variant = the clip (an object path, or a name\n              listed for `perform` in Content/Direction/beat_clips.json; unset = the first listed).\n              The beat lasts the clip, or duration_seconds if that is longer (it then stands\n              after the clip) - exactly like lookAround. loop=True repeats the clip to fill the\n              beat, so a looped perform needs duration_seconds, elastic or until_shot_end. Clips\n              whose root travels (deaths that fall, travelling hit reacts) are later work.\n              NOT BAKEABLE YET (the clip bake lands with the upper-body driver): it is stored and\n              shown; Record refuses it until then.\nA `moment` chip is NOT created here: the moment atomics own it (refused).\n\nelastic absorbs slack (any beat, any mark; slack is split in proportion to authored durations).\nuntil_shot_end (runs through the end of the SIM range, post-roll included) is valid ONLY on the\nfinal beat of the GOAL mark (the last mark, not START, not walkOn). They are mutually exclusive,\nand until_shot_end excludes duration_seconds. A beat added after an until_shot_end beat (or one placed anywhere else) is accepted and the take reads INVALID with the reason until fixed. provider / variant pin the montage provider; unauthored = resolved by\nselectors. Beats are refused on a Prop/Camera take, and on a last mark with endBehavior walkOn.\nThe whole take is validated before any byte changes. Writes ONLY the route file; with save=False\nnothing is written to disk.\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:        e.g. 'm002'.\n    kind:             idle | turn | lookAround | sitOn | standUp | lookAt | fall | paired | perform.\n    duration_seconds: > 0; unauthored = the provider's natural length.\n    elastic:          True marks the beat elastic (False = not elastic).\n    until_shot_end:   True = through the end of the sim range.\n    turn_degrees:     turn only, relative degrees.\n    face_direction:   turn only, horizontal UE direction (normalised for you; never projected).\n    target:           turn / lookAt: a prim path under /world/{scope}/ or 'place:<placeId>'.\n    place_ref:        sitOn only: the seat's place id.\n    place_slot:       sitOn only: the seat's slot index.\n    provider:         Optional provider pin.\n    variant:          Optional variant pin.\n    index:            Position in the mark's beat order (0..count); default append.\n    pair_role:        paired only: 'victim' | 'attacker'.\n    pair_kind:        paired victim only: 'takedown'.\n    pair_direction:   paired victim only: front | back | left | right (the attacker's side).\n    pair_entry:       paired victim only: stand | walk | run.\n    pair_after:       paired victim only: 'staysDown' (default, not stored) | 'getsUp' (only when\n                      the user asked for it).\n    on_arrival:       turn only: True = TURN ON ARRIVAL - the character starts turning toward this\n                      turn's facing while it is still arriving (over min(turn time, the leg's\n                      time)), instead of stopping first and then turning in place. Only the FIRST\n                      beat of a mark after START (anywhere else the take reads INVALID,\n                      TURN_ON_ARRIVAL_PLACE). False / unset = a standing turn.\n    loop:             perform only: True = repeat the clip to fill the beat (needs duration_seconds,\n                      elastic or until_shot_end). False / unset = the clip plays once.\n    save:            True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view plus {\"beat_name\": <new beat>}.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -411,6 +411,13 @@
             ],
             "default": null
           },
+          "loop": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
           "save": {
             "type": "boolean",
             "default": true
@@ -545,6 +552,135 @@
           "shot",
           "take_path",
           "location"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib",
+      "x-mutation-scope": "write-stage"
+    },
+    {
+      "name": "add_route_upper_item",
+      "description": "Add an upper-body item to a CHARACTER's take: what the arms and hands do OVER the route, while walking or standing. It\nnever changes the route's timing (the legs walk exactly as before); it is a time span timed FROM A MARK, so a re-timed\nroute keeps a fire burst or a wave on its mark.\n\nKinds (one channel each; items of the same channel may not overlap - UPPER_OVERLAP):\n  stance   weapon carry / hip / ads (`stance`, required), optionally aimed (`aim_target`). One at a time. With no\n           duration_seconds it lasts until the next stance item or the end of the shot. Needs the character to hold a\n           WEAPON in a hand (a prop take's hold on hand_r / hand_l, animlib.set_route_hold, on a prop whose\n           `theatre:hold:weapon` is rifle / pistol / shotgun - the weapon type comes from the prop) - UPPER_NO_WEAPON\n           otherwise.\n  action   one upper-body clip: fire, reload, dryFire, equip, toss, melee (`clip`, required: an object path or an action\n           name listed for the held weapon under `upper.<weapon>` in Content/Direction/beat_clips.json -\n           UPPER_ACTION_NOT_FOR_WEAPON when that weapon has none). Plays FROM a stance (UPPER_ACTION_NO_STANCE when\n           no stance covers its start). `loop`=True repeats it over duration_seconds (sustained fire; needs\n           duration_seconds). No duration_seconds = the clip's own length.\n  gesture  a hand pose (`gesture`: fist | raise | point | wave | palm | pose) on `hand` (left | right | both), for\n           duration_seconds (required). `target` = where the hand reaches / points: a prim path (point at it) or\n           'self:x,y,z' (UE cm in the CHARACTER's frame: +X forward, +Y right, +Z up). `fingers` = 10 curls 0..1\n           (thumb..pinky, left hand then right) for 'pose' only. A gesture on the hand holding a prop, or during a\n           stance (both hands are on the rifle), reads UPPER_HAND_BUSY.\n\nTiming: start = anchor + offset_seconds. anchor_mark None / '' = the shot's first frame; otherwise the mark's arrival\n(anchor 'arrive', the default) or departure (anchor 'depart'). offset_seconds may be negative (before the anchor).\nblend_in_seconds / blend_out_seconds (default 0.25 each) run INSIDE the span. querylib.preview_route_take_solve returns\neach item's resolved start / end.\n\nRefused (malformed input, nothing written): a non-character take; an unknown kind / stance / gesture / hand; a field\nthe kind does not take (e.g. clip on a stance, hand on a stance); a required field missing; anchor_mark not a mark of\nthis take; a prim path outside /world/{scope}/; a non-finite number; loop without duration_seconds; fingers on a\ngesture other than 'pose'. NOT refused (the take reads a problem and does not bake until fixed): no weapon held\n(UPPER_NO_WEAPON), an action the held weapon has no clip for (UPPER_ACTION_NOT_FOR_WEAPON), the anchor mark removed later (UPPER_ANCHOR_MISSING), a target prim removed later\n(UPPER_TARGET_MISSING), a gesture on the rifle hand (UPPER_HAND_BUSY); with times (the solve preview): overlaps,\ngestures inside a stance, an action outside a stance; amber only: an item over a vault / climb (UPPER_IN_TRAVERSAL,\nswitched off during the clip), a hand target out of reach (UPPER_CLAMPED, reported by the bake).\nThe Route bake plays the items (doc 108: the upper-body driver - hand IK, finger curls, the weapon aim offset and the\nstance / action clips). Writes ONLY the take's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path:        SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:              Shot id, e.g. 'sh001'.\n    take_path:         Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>' of a CHARACTER take.\n    kind:              stance | action | gesture.\n    anchor_mark:       The mark the item is timed from, e.g. 'm003'; None / '' = the shot start.\n    anchor:            'arrive' (default) | 'depart' - which moment of anchor_mark.\n    offset_seconds:    Seconds after the anchor (negative = before). Default 0.\n    duration_seconds:  > 0. Required for a gesture and a looped action. A stance with none (or 0) runs to the next\n                       stance or the shot end; an action with none lasts its clip.\n    stance:            stance only: carry | hip | ads.\n    aim_target:        stance / action: a prim path (character, prop, camera) to aim at, 'point:x,y,z' or [x, y, z]\n                       (a UE WORLD point, cm). None / '' = straight ahead.\n    clip:              action only: object path ('/Game/...Anim.Anim') or a beat_clips.json `upper` name.\n    loop:              action only: True = repeat the clip over duration_seconds.\n    gesture:           gesture only: fist | raise | point | wave | palm | pose.\n    hand:              gesture only: left | right | both.\n    target:            gesture only: a prim path, 'self:x,y,z' or [x, y, z] (CHARACTER frame, UE cm). None = the\n                       gesture's own default reach.\n    fingers:           gesture 'pose' only: 10 curls in 0..1 (0 open, 1 closed), thumb..pinky, left then right.\n    blend_in_seconds:  >= 0, default 0.25.\n    blend_out_seconds: >= 0, default 0.25.\n    save:              True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view plus {\"item_name\": <new item, e.g. 'u007'>}. The view's `upper` lists every item\n    {name, kind, anchor_mark, anchor, offset_seconds, duration_seconds, stance, aim_target, clip, loop, gesture, hand,\n    target, fingers, blend_in_seconds, blend_out_seconds} (defaults filled in); querylib.get_route_take adds the\n    UPPER_* problems.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "anchor_mark": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "anchor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "offset_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "stance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "aim_target": {
+            "nullable": true,
+            "default": null
+          },
+          "clip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "loop": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "gesture": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "hand": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "target": {
+            "nullable": true,
+            "default": null
+          },
+          "fingers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "blend_in_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "blend_out_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "kind"
         ],
         "additionalProperties": false
       },
@@ -1704,7 +1840,7 @@
     },
     {
       "name": "propose_add_route_beat",
-      "description": "PROPOSAL op -- records `animlib.add_route_beat` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.add_route_beat` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Every body: character, prop\nand camera takes (the lead lifted \"characters only\" 2026-11-05). There is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.add_route_beat (the real atomic; its `save` and its Returns do not apply here) --------\nAdd one beat to a Character mark. A beat is what a Character does while it waits at a mark; a\nCharacter's time at a mark is the sum of its beats (it has no holdSeconds). Beats may sit on the\nSTART mark (the character stands on it at the first frame and the run-up is empty).\n\nKinds (v1):\n  idle        needs duration_seconds unless elastic or until_shot_end.\n  turn        EXACTLY ONE of turn_degrees (relative, + = right), face_direction (absolute, a\n              HORIZONTAL UE direction [x, y, 0]) or target (prim path or 'place:<placeId>').\n  lookAround  optional duration_seconds.\n  sitOn       needs place_ref + place_slot (the seat slot).\n  standUp     optional duration_seconds.\n  lookAt      needs target. DISABLED until spike S4: it is stored, the take view lists it under\n              `disabled_beats` with the reason, and the planner will not bake it.\n  fall        the character falls and stays down to the end of the take: no duration_seconds,\n              elastic or until_shot_end (optional provider / variant only). It must be the LAST\n              beat of the LAST mark; anywhere else it is accepted and the take reads INVALID\n              (\"Fall must be the last beat: ...\") until fixed. Not bakeable yet.\n  paired      a two-character takedown (doc 95). Lasts as long as its clip: no duration_seconds,\n              elastic or until_shot_end. pair_role 'victim' = the takedown itself: needs pair_kind\n              ('takedown'), pair_direction (where the attacker comes FROM, relative to the\n              victim's facing: front | back | left | right) and pair_entry (stand | walk | run;\n              only stand bakes); optional variant = a catalogue entry id (Content/Direction/\n              beat_clips.json \"pairs\"; unset = the first entry for that direction and entry);\n              optional pair_after = what the victim does after a takedown that ends in a ragdoll:\n              'staysDown' (the default: it stays down to the end of the take; never stored) or\n              'getsUp' (it gets up once the body comes to rest - when is not directable - then\n              holds standing where it got up). Use 'getsUp' ONLY when the user says the victim\n              gets up; never by default. On a takedown that does not end in a ragdoll it reads\n              PAIR_AFTER_NOT_RAGDOLL (validity, not a refusal).\n              pair_role 'attacker' = the other character's half: it carries ONLY the tie to the\n              victim's beat, set with animlib.set_route_beat_pair (or use\n              animlib.place_route_pair_attacker, which also places the attacker's contact mark).\n              Must be the LAST beat of the LAST mark of both takes (PAIR_NOT_LAST otherwise) -\n              except that a victim set to 'getsUp' may be followed on its mark by turn / idle /\n              lookAround beats, played after it stands up (a relative turn from the facing it\n              stood up with). To make it face its attacker after the get-up, add a turn with\n              target = the ATTACKER's prim path (the one tied to this takedown; any other\n              target reads PAIR_AFTER_TARGET). Their start time is known only at bake.\n              Every cross-take rule reads as a PAIR_* problem on the take, never a refusal.\n              Bakes (standing takedowns; the victim is recorded first).\nA `moment` chip is NOT created here: the moment atomics own it (refused).\n\nelastic absorbs slack (any beat, any mark; slack is split in proportion to authored durations).\nuntil_shot_end (runs through the end of the SIM range, post-roll included) is valid ONLY on the\nfinal beat of the GOAL mark (the last mark, not START, not walkOn). They are mutually exclusive,\nand until_shot_end excludes duration_seconds. A beat added after an until_shot_end beat (or one placed anywhere else) is accepted and the take reads INVALID with the reason until fixed. provider / variant pin the montage provider; unauthored = resolved by\nselectors. Beats are refused on a Prop/Camera take, and on a last mark with endBehavior walkOn.\nThe whole take is validated before any byte changes. Writes ONLY the route file; with save=False\nnothing is written to disk.\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:        e.g. 'm002'.\n    kind:             idle | turn | lookAround | sitOn | standUp | lookAt | fall | paired.\n    duration_seconds: > 0; unauthored = the provider's natural length.\n    elastic:          True marks the beat elastic (False = not elastic).\n    until_shot_end:   True = through the end of the sim range.\n    turn_degrees:     turn only, relative degrees.\n    face_direction:   turn only, horizontal UE direction (normalised for you; never projected).\n    target:           turn / lookAt: a prim path under /world/{scope}/ or 'place:<placeId>'.\n    place_ref:        sitOn only: the seat's place id.\n    place_slot:       sitOn only: the seat's slot index.\n    provider:         Optional provider pin.\n    variant:          Optional variant pin.\n    index:            Position in the mark's beat order (0..count); default append.\n    pair_role:        paired only: 'victim' | 'attacker'.\n    pair_kind:        paired victim only: 'takedown'.\n    pair_direction:   paired victim only: front | back | left | right (the attacker's side).\n    pair_entry:       paired victim only: stand | walk | run.\n    pair_after:       paired victim only: 'staysDown' (default, not stored) | 'getsUp' (only when\n                      the user asked for it).\n    on_arrival:       turn only: True = TURN ON ARRIVAL - the character starts turning toward this\n                      turn's facing while it is still arriving (over min(turn time, the leg's\n                      time)), instead of stopping first and then turning in place. Only the FIRST\n                      beat of a mark after START (anywhere else the take reads INVALID,\n                      TURN_ON_ARRIVAL_PLACE). False / unset = a standing turn.\n    save:            True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view plus {\"beat_name\": <new beat>}.",
+      "description": "PROPOSAL op -- records `animlib.add_route_beat` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.add_route_beat` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Every body: character, prop\nand camera takes (the lead lifted \"characters only\" 2026-11-05). There is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.add_route_beat (the real atomic; its `save` and its Returns do not apply here) --------\nAdd one beat to a Character mark. A beat is what a Character does while it waits at a mark; a\nCharacter's time at a mark is the sum of its beats (it has no holdSeconds). Beats may sit on the\nSTART mark (the character stands on it at the first frame and the run-up is empty).\n\nKinds (v1):\n  idle        needs duration_seconds unless elastic or until_shot_end.\n  turn        EXACTLY ONE of turn_degrees (relative, + = right), face_direction (absolute, a\n              HORIZONTAL UE direction [x, y, 0]) or target (prim path or 'place:<placeId>').\n  lookAround  optional duration_seconds.\n  sitOn       needs place_ref + place_slot (the seat slot).\n  standUp     optional duration_seconds.\n  lookAt      needs target. DISABLED until spike S4: it is stored, the take view lists it under\n              `disabled_beats` with the reason, and the planner will not bake it.\n  fall        the character falls and stays down to the end of the take: no duration_seconds,\n              elastic or until_shot_end (optional provider / variant only). It must be the LAST\n              beat of the LAST mark; anywhere else it is accepted and the take reads INVALID\n              (\"Fall must be the last beat: ...\") until fixed. Not bakeable yet.\n  paired      a two-character takedown (doc 95). Lasts as long as its clip: no duration_seconds,\n              elastic or until_shot_end. pair_role 'victim' = the takedown itself: needs pair_kind\n              ('takedown'), pair_direction (where the attacker comes FROM, relative to the\n              victim's facing: front | back | left | right) and pair_entry (stand | walk | run;\n              only stand bakes); optional variant = a catalogue entry id (Content/Direction/\n              beat_clips.json \"pairs\"; unset = the first entry for that direction and entry);\n              optional pair_after = what the victim does after a takedown that ends in a ragdoll:\n              'staysDown' (the default: it stays down to the end of the take; never stored) or\n              'getsUp' (it gets up once the body comes to rest - when is not directable - then\n              holds standing where it got up). Use 'getsUp' ONLY when the user says the victim\n              gets up; never by default. On a takedown that does not end in a ragdoll it reads\n              PAIR_AFTER_NOT_RAGDOLL (validity, not a refusal).\n              pair_role 'attacker' = the other character's half: it carries ONLY the tie to the\n              victim's beat, set with animlib.set_route_beat_pair (or use\n              animlib.place_route_pair_attacker, which also places the attacker's contact mark).\n              Must be the LAST beat of the LAST mark of both takes (PAIR_NOT_LAST otherwise) -\n              except that a victim set to 'getsUp' may be followed on its mark by turn / idle /\n              lookAround beats, played after it stands up (a relative turn from the facing it\n              stood up with). To make it face its attacker after the get-up, add a turn with\n              target = the ATTACKER's prim path (the one tied to this takedown; any other\n              target reads PAIR_AFTER_TARGET). Their start time is known only at bake.\n              Every cross-take rule reads as a PAIR_* problem on the take, never a refusal.\n              Bakes (standing takedowns; the victim is recorded first).\n  perform     a full-body clip played IN PLACE at the mark (doc 108): a death, a hit react, an\n              emote, a rifle reload standing still. variant = the clip (an object path, or a name\n              listed for `perform` in Content/Direction/beat_clips.json; unset = the first listed).\n              The beat lasts the clip, or duration_seconds if that is longer (it then stands\n              after the clip) - exactly like lookAround. loop=True repeats the clip to fill the\n              beat, so a looped perform needs duration_seconds, elastic or until_shot_end. Clips\n              whose root travels (deaths that fall, travelling hit reacts) are later work.\n              NOT BAKEABLE YET (the clip bake lands with the upper-body driver): it is stored and\n              shown; Record refuses it until then.\nA `moment` chip is NOT created here: the moment atomics own it (refused).\n\nelastic absorbs slack (any beat, any mark; slack is split in proportion to authored durations).\nuntil_shot_end (runs through the end of the SIM range, post-roll included) is valid ONLY on the\nfinal beat of the GOAL mark (the last mark, not START, not walkOn). They are mutually exclusive,\nand until_shot_end excludes duration_seconds. A beat added after an until_shot_end beat (or one placed anywhere else) is accepted and the take reads INVALID with the reason until fixed. provider / variant pin the montage provider; unauthored = resolved by\nselectors. Beats are refused on a Prop/Camera take, and on a last mark with endBehavior walkOn.\nThe whole take is validated before any byte changes. Writes ONLY the route file; with save=False\nnothing is written to disk.\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:        e.g. 'm002'.\n    kind:             idle | turn | lookAround | sitOn | standUp | lookAt | fall | paired | perform.\n    duration_seconds: > 0; unauthored = the provider's natural length.\n    elastic:          True marks the beat elastic (False = not elastic).\n    until_shot_end:   True = through the end of the sim range.\n    turn_degrees:     turn only, relative degrees.\n    face_direction:   turn only, horizontal UE direction (normalised for you; never projected).\n    target:           turn / lookAt: a prim path under /world/{scope}/ or 'place:<placeId>'.\n    place_ref:        sitOn only: the seat's place id.\n    place_slot:       sitOn only: the seat's slot index.\n    provider:         Optional provider pin.\n    variant:          Optional variant pin.\n    index:            Position in the mark's beat order (0..count); default append.\n    pair_role:        paired only: 'victim' | 'attacker'.\n    pair_kind:        paired victim only: 'takedown'.\n    pair_direction:   paired victim only: front | back | left | right (the attacker's side).\n    pair_entry:       paired victim only: stand | walk | run.\n    pair_after:       paired victim only: 'staysDown' (default, not stored) | 'getsUp' (only when\n                      the user asked for it).\n    on_arrival:       turn only: True = TURN ON ARRIVAL - the character starts turning toward this\n                      turn's facing while it is still arriving (over min(turn time, the leg's\n                      time)), instead of stopping first and then turning in place. Only the FIRST\n                      beat of a mark after START (anywhere else the take reads INVALID,\n                      TURN_ON_ARRIVAL_PLACE). False / unset = a standing turn.\n    loop:             perform only: True = repeat the clip to fill the beat (needs duration_seconds,\n                      elastic or until_shot_end). False / unset = the clip plays once.\n    save:            True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view plus {\"beat_name\": <new beat>}.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1844,6 +1980,13 @@
               "null"
             ],
             "default": null
+          },
+          "loop": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [
@@ -1967,6 +2110,131 @@
           "shot",
           "take_path",
           "location"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib",
+      "x-mutation-scope": "proposal"
+    },
+    {
+      "name": "propose_add_route_upper_item",
+      "description": "PROPOSAL op -- records `animlib.add_route_upper_item` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.add_route_upper_item` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Every body: character, prop\nand camera takes (the lead lifted \"characters only\" 2026-11-05). There is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.add_route_upper_item (the real atomic; its `save` and its Returns do not apply here) --------\nAdd an upper-body item to a CHARACTER's take: what the arms and hands do OVER the route, while walking or standing. It\nnever changes the route's timing (the legs walk exactly as before); it is a time span timed FROM A MARK, so a re-timed\nroute keeps a fire burst or a wave on its mark.\n\nKinds (one channel each; items of the same channel may not overlap - UPPER_OVERLAP):\n  stance   weapon carry / hip / ads (`stance`, required), optionally aimed (`aim_target`). One at a time. With no\n           duration_seconds it lasts until the next stance item or the end of the shot. Needs the character to hold a\n           WEAPON in a hand (a prop take's hold on hand_r / hand_l, animlib.set_route_hold, on a prop whose\n           `theatre:hold:weapon` is rifle / pistol / shotgun - the weapon type comes from the prop) - UPPER_NO_WEAPON\n           otherwise.\n  action   one upper-body clip: fire, reload, dryFire, equip, toss, melee (`clip`, required: an object path or an action\n           name listed for the held weapon under `upper.<weapon>` in Content/Direction/beat_clips.json -\n           UPPER_ACTION_NOT_FOR_WEAPON when that weapon has none). Plays FROM a stance (UPPER_ACTION_NO_STANCE when\n           no stance covers its start). `loop`=True repeats it over duration_seconds (sustained fire; needs\n           duration_seconds). No duration_seconds = the clip's own length.\n  gesture  a hand pose (`gesture`: fist | raise | point | wave | palm | pose) on `hand` (left | right | both), for\n           duration_seconds (required). `target` = where the hand reaches / points: a prim path (point at it) or\n           'self:x,y,z' (UE cm in the CHARACTER's frame: +X forward, +Y right, +Z up). `fingers` = 10 curls 0..1\n           (thumb..pinky, left hand then right) for 'pose' only. A gesture on the hand holding a prop, or during a\n           stance (both hands are on the rifle), reads UPPER_HAND_BUSY.\n\nTiming: start = anchor + offset_seconds. anchor_mark None / '' = the shot's first frame; otherwise the mark's arrival\n(anchor 'arrive', the default) or departure (anchor 'depart'). offset_seconds may be negative (before the anchor).\nblend_in_seconds / blend_out_seconds (default 0.25 each) run INSIDE the span. querylib.preview_route_take_solve returns\neach item's resolved start / end.\n\nRefused (malformed input, nothing written): a non-character take; an unknown kind / stance / gesture / hand; a field\nthe kind does not take (e.g. clip on a stance, hand on a stance); a required field missing; anchor_mark not a mark of\nthis take; a prim path outside /world/{scope}/; a non-finite number; loop without duration_seconds; fingers on a\ngesture other than 'pose'. NOT refused (the take reads a problem and does not bake until fixed): no weapon held\n(UPPER_NO_WEAPON), an action the held weapon has no clip for (UPPER_ACTION_NOT_FOR_WEAPON), the anchor mark removed later (UPPER_ANCHOR_MISSING), a target prim removed later\n(UPPER_TARGET_MISSING), a gesture on the rifle hand (UPPER_HAND_BUSY); with times (the solve preview): overlaps,\ngestures inside a stance, an action outside a stance; amber only: an item over a vault / climb (UPPER_IN_TRAVERSAL,\nswitched off during the clip), a hand target out of reach (UPPER_CLAMPED, reported by the bake).\nThe Route bake plays the items (doc 108: the upper-body driver - hand IK, finger curls, the weapon aim offset and the\nstance / action clips). Writes ONLY the take's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path:        SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:              Shot id, e.g. 'sh001'.\n    take_path:         Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>' of a CHARACTER take.\n    kind:              stance | action | gesture.\n    anchor_mark:       The mark the item is timed from, e.g. 'm003'; None / '' = the shot start.\n    anchor:            'arrive' (default) | 'depart' - which moment of anchor_mark.\n    offset_seconds:    Seconds after the anchor (negative = before). Default 0.\n    duration_seconds:  > 0. Required for a gesture and a looped action. A stance with none (or 0) runs to the next\n                       stance or the shot end; an action with none lasts its clip.\n    stance:            stance only: carry | hip | ads.\n    aim_target:        stance / action: a prim path (character, prop, camera) to aim at, 'point:x,y,z' or [x, y, z]\n                       (a UE WORLD point, cm). None / '' = straight ahead.\n    clip:              action only: object path ('/Game/...Anim.Anim') or a beat_clips.json `upper` name.\n    loop:              action only: True = repeat the clip over duration_seconds.\n    gesture:           gesture only: fist | raise | point | wave | palm | pose.\n    hand:              gesture only: left | right | both.\n    target:            gesture only: a prim path, 'self:x,y,z' or [x, y, z] (CHARACTER frame, UE cm). None = the\n                       gesture's own default reach.\n    fingers:           gesture 'pose' only: 10 curls in 0..1 (0 open, 1 closed), thumb..pinky, left then right.\n    blend_in_seconds:  >= 0, default 0.25.\n    blend_out_seconds: >= 0, default 0.25.\n    save:              True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view plus {\"item_name\": <new item, e.g. 'u007'>}. The view's `upper` lists every item\n    {name, kind, anchor_mark, anchor, offset_seconds, duration_seconds, stance, aim_target, clip, loop, gesture, hand,\n    target, fingers, blend_in_seconds, blend_out_seconds} (defaults filled in); querylib.get_route_take adds the\n    UPPER_* problems.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "anchor_mark": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "anchor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "offset_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "stance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "aim_target": {
+            "nullable": true,
+            "default": null
+          },
+          "clip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "loop": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "gesture": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "hand": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "target": {
+            "nullable": true,
+            "default": null
+          },
+          "fingers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "blend_in_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "blend_out_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "kind"
         ],
         "additionalProperties": false
       },
@@ -2578,6 +2846,36 @@
       "x-mutation-scope": "proposal"
     },
     {
+      "name": "propose_remove_route_upper_item",
+      "description": "PROPOSAL op -- records `animlib.remove_route_upper_item` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.remove_route_upper_item` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Every body: character, prop\nand camera takes (the lead lifted \"characters only\" 2026-11-05). There is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.remove_route_upper_item (the real atomic; its `save` and its Returns do not apply here) --------\nRemove one upper-body item (a stance, an action or a gesture). Removing the last item leaves the take exactly as if it\nnever had one (same file content, same input hash). Never refused for what the removal does to other items: e.g.\nremoving the stance an action plays from reads UPPER_ACTION_NO_STANCE on the action (solve preview).\nWrites ONLY the take's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path of the CHARACTER take.\n    item_name:  The item, e.g. 'u007'.\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view plus {\"removed\": <the item that was removed, as the view lists it>}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "item_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "item_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib",
+      "x-mutation-scope": "proposal"
+    },
+    {
       "name": "propose_reorder_moment_exchanges",
       "description": "PROPOSAL op -- records `animlib.reorder_moment_exchanges` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.reorder_moment_exchanges` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Every body: character, prop\nand camera takes (the lead lifted \"characters only\" 2026-11-05). There is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.reorder_moment_exchanges (the real atomic; its `save` and its Returns do not apply here) --------\nSet the order of a moment's exchanges. `order` must be a permutation of the current exchange names\n(nothing is renamed). Writes ONLY the direction file.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    moment_id:  The moment's GUID.\n    order:      Every exchange name, in the new order, e.g. ['x002', 'x001'].\n    save:       True = write the direction file now. False = author in memory only.\n\nReturns:\n    The moment view (see create_moment).",
       "parameters": {
@@ -2897,7 +3195,7 @@
     },
     {
       "name": "propose_set_route_beat",
-      "description": "PROPOSAL op -- records `animlib.set_route_beat` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.set_route_beat` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Every body: character, prop\nand camera takes (the lead lifted \"characters only\" 2026-11-05). There is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.set_route_beat (the real atomic; its `save` and its Returns do not apply here) --------\nEdit one beat. Every None argument is left unchanged; `clear` names fields to remove. A beat's\nkind never changes (remove it and add another). `elastic=False` / `until_shot_end=False` clear the\nflag (there is one representation of \"off\": unauthored). The rules of add_route_beat apply to the\nRESULT: a turn beat must still have exactly one of turn_degrees / face_direction / target, so\nswitching a turn's mode is one call that sets the new field and clears the old one. A moment chip\nis not editable here (refused).\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:        e.g. 'm002'.\n    beat_name:        e.g. 'b004'.\n    duration_seconds: See add_route_beat.\n    elastic:          See add_route_beat.\n    until_shot_end:   See add_route_beat.\n    turn_degrees:     See add_route_beat.\n    face_direction:   See add_route_beat.\n    target:           See add_route_beat.\n    place_ref:        See add_route_beat.\n    place_slot:       See add_route_beat.\n    provider:         See add_route_beat.\n    variant:          See add_route_beat.\n    clear:            Field names to clear, from: duration_seconds, elastic, until_shot_end,\n                      turn_degrees, face_direction, target, place_ref, place_slot, provider,\n                      variant, pair_kind, pair_direction, pair_entry, pair_after, on_arrival. Not combinable\n                      with setting the same field.\n    pair_role:        paired only (see add_route_beat). Switching a victim to an attacker is one\n                      call that also clears pair_kind / pair_direction / pair_entry / variant /\n                      pair_after; an\n                      attacker's tie is set / cleared with animlib.set_route_beat_pair only.\n    pair_kind:        paired victim only (see add_route_beat).\n    pair_direction:   paired victim only (see add_route_beat).\n    pair_entry:       paired victim only (see add_route_beat).\n    pair_after:       paired victim only (see add_route_beat): 'staysDown' (the default; writing it\n                      clears the field) | 'getsUp'. Set 'getsUp' ONLY when the user asked for the\n                      victim to get up; never on your own. Setting it back to 'staysDown' makes\n                      any turn / idle / lookAround beats after the takedown read PAIR_NOT_LAST.\n    on_arrival:       turn only (see add_route_beat): True = turn while arriving; False clears it.\n    save:            True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "description": "PROPOSAL op -- records `animlib.set_route_beat` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.set_route_beat` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Every body: character, prop\nand camera takes (the lead lifted \"characters only\" 2026-11-05). There is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.set_route_beat (the real atomic; its `save` and its Returns do not apply here) --------\nEdit one beat. Every None argument is left unchanged; `clear` names fields to remove. A beat's\nkind never changes (remove it and add another). `elastic=False` / `until_shot_end=False` clear the\nflag (there is one representation of \"off\": unauthored). The rules of add_route_beat apply to the\nRESULT: a turn beat must still have exactly one of turn_degrees / face_direction / target, so\nswitching a turn's mode is one call that sets the new field and clears the old one. A moment chip\nis not editable here (refused).\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:        e.g. 'm002'.\n    beat_name:        e.g. 'b004'.\n    duration_seconds: See add_route_beat.\n    elastic:          See add_route_beat.\n    until_shot_end:   See add_route_beat.\n    turn_degrees:     See add_route_beat.\n    face_direction:   See add_route_beat.\n    target:           See add_route_beat.\n    place_ref:        See add_route_beat.\n    place_slot:       See add_route_beat.\n    provider:         See add_route_beat.\n    variant:          See add_route_beat.\n    clear:            Field names to clear, from: duration_seconds, elastic, until_shot_end,\n                      turn_degrees, face_direction, target, place_ref, place_slot, provider,\n                      variant, pair_kind, pair_direction, pair_entry, pair_after, on_arrival, loop. Not combinable\n                      with setting the same field.\n    pair_role:        paired only (see add_route_beat). Switching a victim to an attacker is one\n                      call that also clears pair_kind / pair_direction / pair_entry / variant /\n                      pair_after; an\n                      attacker's tie is set / cleared with animlib.set_route_beat_pair only.\n    pair_kind:        paired victim only (see add_route_beat).\n    pair_direction:   paired victim only (see add_route_beat).\n    pair_entry:       paired victim only (see add_route_beat).\n    pair_after:       paired victim only (see add_route_beat): 'staysDown' (the default; writing it\n                      clears the field) | 'getsUp'. Set 'getsUp' ONLY when the user asked for the\n                      victim to get up; never on your own. Setting it back to 'staysDown' makes\n                      any turn / idle / lookAround beats after the takedown read PAIR_NOT_LAST.\n    on_arrival:       turn only (see add_route_beat): True = turn while arriving; False clears it.\n    loop:             perform only (see add_route_beat): True = repeat the clip to fill the beat; False clears it.\n    save:            True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3035,6 +3333,13 @@
             "default": null
           },
           "on_arrival": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "loop": {
             "type": [
               "boolean",
               "null"
@@ -3582,8 +3887,143 @@
       "x-mutation-scope": "proposal"
     },
     {
+      "name": "propose_set_route_upper_item",
+      "description": "PROPOSAL op -- records `animlib.set_route_upper_item` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.set_route_upper_item` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Every body: character, prop\nand camera takes (the lead lifted \"characters only\" 2026-11-05). There is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.set_route_upper_item (the real atomic; its `save` and its Returns do not apply here) --------\nEdit one upper-body item (see animlib.add_route_upper_item for what each field means). Every None argument is left\nunchanged; `clear` names optional fields to reset to their default (anchor_mark -> the shot start, anchor -> arrive,\noffset 0, duration -> none, aim_target -> straight ahead, loop off, target / fingers -> none, blends 0.25). The item's\nkind never changes (remove it and add another). The rules of add_route_upper_item apply to the RESULT, and the same\nthings are refused (nothing written) or read as problems.\n\nArgs:\n    stage_path:        SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:              Shot id, e.g. 'sh001'.\n    take_path:         Composed take path of the CHARACTER take.\n    item_name:         The item, e.g. 'u007' (from add_route_upper_item's `item_name` or the take view's `upper`).\n    anchor_mark:       See add_route_upper_item ('' = the shot start).\n    anchor:            See add_route_upper_item.\n    offset_seconds:    See add_route_upper_item.\n    duration_seconds:  See add_route_upper_item (0 on a stance = to the next stance / shot end).\n    stance:            See add_route_upper_item.\n    aim_target:        See add_route_upper_item ('' = straight ahead).\n    clip:              See add_route_upper_item.\n    loop:              See add_route_upper_item (False clears it).\n    gesture:           See add_route_upper_item.\n    hand:              See add_route_upper_item.\n    target:            See add_route_upper_item ('' clears it).\n    fingers:           See add_route_upper_item.\n    blend_in_seconds:  See add_route_upper_item.\n    blend_out_seconds: See add_route_upper_item.\n    clear:             Field names to reset, from: anchor_mark, anchor, offset_seconds, duration_seconds, aim_target,\n                       loop, target, fingers, blend_in_seconds, blend_out_seconds. Not combinable with setting the\n                       same field.\n    save:              True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view (its `upper` lists every item).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "item_name": {
+            "type": "string"
+          },
+          "anchor_mark": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "anchor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "offset_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "stance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "aim_target": {
+            "nullable": true,
+            "default": null
+          },
+          "clip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "loop": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "gesture": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "hand": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "target": {
+            "nullable": true,
+            "default": null
+          },
+          "fingers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "blend_in_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "blend_out_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "clear": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "item_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib",
+      "x-mutation-scope": "proposal"
+    },
+    {
       "name": "prune_gen_anim_caches",
-      "description": "Prune bake-cache version folders (`{shot}/takes/{slot}/genanim_<8hex>/\ngenanim_<8hex>_v{NNN}/`) that nothing on disk or in this process still\nneeds.\n\nA version folder is KEPT if ANY of the following holds, checked in this\norder (first match wins):\n  1. `keep:referenced` -- some scanned layer names an asset path\n     (composition arc, sublayer, asset-valued attribute, or `clips`\n     metadata) that resolves inside the folder.\n  2. `keep:latest` -- it is the highest-numbered version folder of its\n     take (deleting the highest would re-issue that version number on\n     the next bake -- doc 55 F-4 -- so the highest is NEVER a candidate\n     for deletion, referenced or not).\n  3. `keep:open` -- a file inside it is currently open as an `Sdf.Layer`\n     in this process (e.g. a ghost trajectory read it).\n  4. `refuse:unexpected-content` -- the folder holds something other\n     than the canonical cache file (any of `.usd`/`.usda`/`.usdc`) or an\n     orphaned `Sdf` save-temp sibling (`<stem>.<random>`,\n     `animlib._gen_anim` module docstring); such a folder is reported,\n     never deleted.\n  5. Otherwise `delete` (dry run) / `deleted` (applied) / `error:<msg>`\n     (the actual `shutil.rmtree` raised). An EMPTY folder (a version\n     directory reserved by `new_gen_anim_cache_path` whose bake never\n     wrote a cache into it) reaches this case unless it is the latest.\n\nScanned files (union; each opened for reading only):\n  * the slot's genanim file, for every slot in scope (its takes' own\n    `theatre:genAnim:bake:cache` attributes, tagged kind `bake:cache`;\n    everything else on it, tagged generically);\n  * every `{shot}/lay/layout/*/*_lay_*.usda` layer AND its `_edits`\n    sublayer, for EVERY layout version on disk -- not only the current\n    one (an old layout version can still be the one a stale in-memory\n    session has open, and its payload arc is exactly the kind of\n    reference this function must never silently miss);\n  * `{shot}/clip/{seq}_{shot}_clip.usda`, if present (a flattened clip\n    inlines the whole `takes` subtree, cache-path attribute included --\n    doc 55 F-5).\nA layer already open in this process (`Sdf.Layer.Find`) is scanned BOTH\nas that live in-memory object AND as a fresh, independent read of the\ndisk file (`Sdf.Layer.OpenAsAnonymous`) -- never `Reload` (that would\ndiscard an artist's unsaved edits just to run a census). Relative asset\npaths in the disk-read copy are resolved against the FILE's own real\ndirectory (an anonymous layer has no `realPath` of its own to resolve\nagainst).\n\nsq01 IS SACROSANCT: refuses if `stage_path` or the resolved shot\ndirectory has any path segment equal to `sq01` or starting `sq01_`\n(mirrors the C++ baker's `TouchesSq01`). This check runs before anything\nis opened for writing and before any directory listing that could ever\nlead to a delete.\n\n`dry_run` defaults to True. A dry run performs every scan and\nclassification step and reports what WOULD happen; it deletes nothing.\nAn apply (`dry_run=False`) deletes only `shutil.rmtree`-safe folders --\neach one's realpath is re-asserted, right before the delete, to be a\ndirect child of `{shot}/takes/{slot}/genanim_<8hex>/` and to match that\ntake's version-folder name pattern -- and never touches a genanim file,\na lay/edits layer, or anything outside a version folder.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    slot:       A single slot (character) name to restrict the scan to, e.g.\n                'hero1_1'. None (default) scans every slot under `{shot}/takes/`.\n    dry_run:    True (default): report only, delete nothing. False: apply.\n\nReturns:\n    {\n      \"stage_path\", \"shot\", \"dry_run\",\n      \"scanned\": [{\"path\", \"source\": \"disk\"|\"memory+disk\", \"dirty\": bool}],\n      \"versions\": [{\"path\", \"slot\", \"take_hex\", \"take_path\": str | None,\n                    \"version\": int, \"referenced_by\": [{\"file\", \"kind\"}],\n                    \"action\"}],\n      \"deleted\": int,   # folders actually removed by THIS call\n      \"kept\": int,      # folders classified keep:referenced/keep:latest/keep:open\n    }\n    `kind` in a `referenced_by` entry is one of\n    `bake:cache | payload | reference | sublayer | asset-attr | clips`.",
+      "description": "Prune bake-cache version folders (`{shot}/takes/{slot}/genanim_<8hex>/\ngenanim_<8hex>_v{NNN}/`) that nothing on disk or in this process still\nneeds.\n\nA version folder is KEPT if ANY of the following holds, checked in this\norder (first match wins):\n  1. `keep:referenced` -- some scanned layer names an asset path\n     (composition arc, sublayer, asset-valued attribute, or `clips`\n     metadata) that resolves inside the folder.\n  2. `keep:latest` -- it is the highest-numbered version folder of its\n     take (deleting the highest would re-issue that version number on\n     the next bake -- doc 55 F-4 -- so the highest is NEVER a candidate\n     for deletion, referenced or not).\n  3. `keep:open` -- a file inside it is currently open as an `Sdf.Layer`\n     in this process (e.g. a ghost trajectory read it).\n  4. `refuse:unexpected-content` -- the folder holds something other\n     than the canonical cache file (any of `.usd`/`.usda`/`.usdc`) or an\n     orphaned `Sdf` save-temp sibling (`<stem>.<random>`,\n     `animlib._gen_anim` module docstring); such a folder is reported,\n     never deleted.\n  5. Otherwise `delete` (dry run) / `deleted` (applied) / `error:<msg>`\n     (the actual `shutil.rmtree` raised). An EMPTY folder (a version\n     directory reserved by `new_gen_anim_cache_path` whose bake never\n     wrote a cache into it) reaches this case unless it is the latest.\n\nScanned files (union; each opened for reading only):\n  * the slot's genanim file, for every slot in scope (its takes' own\n    `theatre:genAnim:bake:cache` attributes, tagged kind `bake:cache`;\n    everything else on it, tagged generically);\n  * every `{shot}/lay/layout/*/*_lay_*.usda` layer AND its `_edits`\n    sublayer, for EVERY layout version on disk -- not only the current\n    one (an old layout version can still be the one a stale in-memory\n    session has open, and its payload arc is exactly the kind of\n    reference this function must never silently miss);\n  * `{shot}/clip/{seq}_{shot}_clip.usda`, if present (a flattened clip\n    inlines the whole `takes` subtree, cache-path attribute included --\n    doc 55 F-5).\nA layer already open in this process (`Sdf.Layer.Find`) is scanned BOTH\nas that live in-memory object AND as a fresh, independent read of the\ndisk file (`Sdf.Layer.OpenAsAnonymous`) -- never `Reload` (that would\ndiscard an artist's unsaved edits just to run a census). Relative asset\npaths in the disk-read copy are resolved against the FILE's own real\ndirectory (an anonymous layer has no `realPath` of its own to resolve\nagainst).\n\n`dry_run` defaults to True. A dry run performs every scan and\nclassification step and reports what WOULD happen; it deletes nothing.\nAn apply (`dry_run=False`) deletes only `shutil.rmtree`-safe folders --\neach one's realpath is re-asserted, right before the delete, to be a\ndirect child of `{shot}/takes/{slot}/genanim_<8hex>/` and to match that\ntake's version-folder name pattern -- and never touches a genanim file,\na lay/edits layer, or anything outside a version folder.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    slot:       A single slot (character) name to restrict the scan to, e.g.\n                'hero1_1'. None (default) scans every slot under `{shot}/takes/`.\n    dry_run:    True (default): report only, delete nothing. False: apply.\n\nReturns:\n    {\n      \"stage_path\", \"shot\", \"dry_run\",\n      \"scanned\": [{\"path\", \"source\": \"disk\"|\"memory+disk\", \"dirty\": bool}],\n      \"versions\": [{\"path\", \"slot\", \"take_hex\", \"take_path\": str | None,\n                    \"version\": int, \"referenced_by\": [{\"file\", \"kind\"}],\n                    \"action\"}],\n      \"deleted\": int,   # folders actually removed by THIS call\n      \"kept\": int,      # folders classified keep:referenced/keep:latest/keep:open\n    }\n    `kind` in a `referenced_by` entry is one of\n    `bake:cache | payload | reference | sublayer | asset-attr | clips`.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4036,6 +4476,40 @@
           "shot",
           "take_path",
           "mark_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib",
+      "x-mutation-scope": "write-stage"
+    },
+    {
+      "name": "remove_route_upper_item",
+      "description": "Remove one upper-body item (a stance, an action or a gesture). Removing the last item leaves the take exactly as if it\nnever had one (same file content, same input hash). Never refused for what the removal does to other items: e.g.\nremoving the stance an action plays from reads UPPER_ACTION_NO_STANCE on the action (solve preview).\nWrites ONLY the take's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path of the CHARACTER take.\n    item_name:  The item, e.g. 'u007'.\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view plus {\"removed\": <the item that was removed, as the view lists it>}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "item_name": {
+            "type": "string"
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "item_name"
         ],
         "additionalProperties": false
       },
@@ -4646,7 +5120,7 @@
     },
     {
       "name": "set_route_beat",
-      "description": "Edit one beat. Every None argument is left unchanged; `clear` names fields to remove. A beat's\nkind never changes (remove it and add another). `elastic=False` / `until_shot_end=False` clear the\nflag (there is one representation of \"off\": unauthored). The rules of add_route_beat apply to the\nRESULT: a turn beat must still have exactly one of turn_degrees / face_direction / target, so\nswitching a turn's mode is one call that sets the new field and clears the old one. A moment chip\nis not editable here (refused).\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:        e.g. 'm002'.\n    beat_name:        e.g. 'b004'.\n    duration_seconds: See add_route_beat.\n    elastic:          See add_route_beat.\n    until_shot_end:   See add_route_beat.\n    turn_degrees:     See add_route_beat.\n    face_direction:   See add_route_beat.\n    target:           See add_route_beat.\n    place_ref:        See add_route_beat.\n    place_slot:       See add_route_beat.\n    provider:         See add_route_beat.\n    variant:          See add_route_beat.\n    clear:            Field names to clear, from: duration_seconds, elastic, until_shot_end,\n                      turn_degrees, face_direction, target, place_ref, place_slot, provider,\n                      variant, pair_kind, pair_direction, pair_entry, pair_after, on_arrival. Not combinable\n                      with setting the same field.\n    pair_role:        paired only (see add_route_beat). Switching a victim to an attacker is one\n                      call that also clears pair_kind / pair_direction / pair_entry / variant /\n                      pair_after; an\n                      attacker's tie is set / cleared with animlib.set_route_beat_pair only.\n    pair_kind:        paired victim only (see add_route_beat).\n    pair_direction:   paired victim only (see add_route_beat).\n    pair_entry:       paired victim only (see add_route_beat).\n    pair_after:       paired victim only (see add_route_beat): 'staysDown' (the default; writing it\n                      clears the field) | 'getsUp'. Set 'getsUp' ONLY when the user asked for the\n                      victim to get up; never on your own. Setting it back to 'staysDown' makes\n                      any turn / idle / lookAround beats after the takedown read PAIR_NOT_LAST.\n    on_arrival:       turn only (see add_route_beat): True = turn while arriving; False clears it.\n    save:            True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
+      "description": "Edit one beat. Every None argument is left unchanged; `clear` names fields to remove. A beat's\nkind never changes (remove it and add another). `elastic=False` / `until_shot_end=False` clear the\nflag (there is one representation of \"off\": unauthored). The rules of add_route_beat apply to the\nRESULT: a turn beat must still have exactly one of turn_degrees / face_direction / target, so\nswitching a turn's mode is one call that sets the new field and clears the old one. A moment chip\nis not editable here (refused).\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_path:        Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:        e.g. 'm002'.\n    beat_name:        e.g. 'b004'.\n    duration_seconds: See add_route_beat.\n    elastic:          See add_route_beat.\n    until_shot_end:   See add_route_beat.\n    turn_degrees:     See add_route_beat.\n    face_direction:   See add_route_beat.\n    target:           See add_route_beat.\n    place_ref:        See add_route_beat.\n    place_slot:       See add_route_beat.\n    provider:         See add_route_beat.\n    variant:          See add_route_beat.\n    clear:            Field names to clear, from: duration_seconds, elastic, until_shot_end,\n                      turn_degrees, face_direction, target, place_ref, place_slot, provider,\n                      variant, pair_kind, pair_direction, pair_entry, pair_after, on_arrival, loop. Not combinable\n                      with setting the same field.\n    pair_role:        paired only (see add_route_beat). Switching a victim to an attacker is one\n                      call that also clears pair_kind / pair_direction / pair_entry / variant /\n                      pair_after; an\n                      attacker's tie is set / cleared with animlib.set_route_beat_pair only.\n    pair_kind:        paired victim only (see add_route_beat).\n    pair_direction:   paired victim only (see add_route_beat).\n    pair_entry:       paired victim only (see add_route_beat).\n    pair_after:       paired victim only (see add_route_beat): 'staysDown' (the default; writing it\n                      clears the field) | 'getsUp'. Set 'getsUp' ONLY when the user asked for the\n                      victim to get up; never on your own. Setting it back to 'staysDown' makes\n                      any turn / idle / lookAround beats after the takedown read PAIR_NOT_LAST.\n    on_arrival:       turn only (see add_route_beat): True = turn while arriving; False clears it.\n    loop:             perform only (see add_route_beat): True = repeat the clip to fill the beat; False clears it.\n    save:            True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4784,6 +5258,13 @@
             "default": null
           },
           "on_arrival": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "loop": {
             "type": [
               "boolean",
               "null"
@@ -5246,6 +5727,43 @@
       "x-mutation-scope": "write-stage"
     },
     {
+      "name": "set_route_hold_weapon",
+      "description": "Set the weapon a HELD prop is, on its hold: the character holding it then plays that weapon's stance and action clips\n(beat_clips.json `upper.<weapon>`) and puts the support hand on the prop's foregrip. Writes ONLY the prop take's route\nfile (the hold), so it is one Ctrl+Z in the tray and never touches master or the prop's asset.\n\nweapon:\n  'rifle' | 'pistol' | 'shotgun'  this hold makes the prop that weapon\n  'none'                           this hold makes the prop NOT a weapon, even if the prop's asset says it is one\n  None / ''                        unset: the prop's own `theatre:hold:weapon` decides (a gun asset carries its tag)\n\nChanging it makes the HOLDER's take out of date when that take has a stance or an action (the weapon is in its input\nhash), never the prop's. Refused (nothing written): not a PROP take; the take has no hold yet (set Held by first); an\nunknown weapon.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>' of a held PROP take.\n    weapon:     'rifle' | 'pistol' | 'shotgun' | 'none', or None / '' to unset (the prop's own tag decides).\n    save:       True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view; each hold carries `weapon` (this hold's choice, None = unset), `weapon_from_prop` (the\n    prop's own tag) and `weapon_resolved` (what the bake uses; None = not a weapon).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "weapon": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib",
+      "x-mutation-scope": "write-stage"
+    },
+    {
       "name": "set_route_mark",
       "description": "Edit one mark of a Route take. Every None argument is left unchanged; `clear`\nnames fields to remove (back to their default). The whole take is validated\nper BODY before anything is written; a field the body does not allow is an\nerror, never ignored.\n\nFields (leg fields describe the leg INTO this mark, so none applies to START):\n  height_mode     'ground' | 'free'. Character: 'ground' only. Prop/Camera default 'free'.\n  leg_path        'navmesh' | 'direct'. Character default 'navmesh'; Prop/Camera: 'direct' only.\n  travel_seconds  > 0, seconds for the leg; cleared = natural pace.\n  gait            Character only: 'auto' | 'walk' | 'run' | 'sprint'. 'auto' with no travel_seconds walks after START\n                  or a mark with beats, and keeps the gait the character arrives with after a pass-through mark.\n  ease            Prop/Camera only: 'none' (default) | 'easeIn' | 'easeOut' | 'easeInOut'.\n  orient          Prop only: 'faceTravel' | 'fixed'.\n  hold_seconds    Prop/Camera only, >= 0 (a Character waits through beats instead).\n  end_behavior    LAST mark (elsewhere: accepted, the take reads INVALID until fixed), Character/Prop: 'stop' (default) | 'walkOn'. walkOn is\n                  refused when the last mark has beats or a hold.\n  start_seconds   START mark of a Character take only: a PRE-SHOT START - the shot second START is LEFT at, < 0 and\n                  >= -2.0 (e.g. -0.5 = leaves half a second before the shot's first frame, so the character is already in\n                  stride at the first frame). Clear it to leave at the first frame (0 is never stored). A START with beats,\n                  an \"Arrive with\" or a takedown in the same take reads INVALID (PRESHOT_*); the solve preview refuses a\n                  start so early that mark 2 would be reached before the shot (PRESHOT_PAST_MARK).\nA mark's kind (START/PASS/STOP/GOAL/GOAL_PASS) is derived, never stored.\nWrites ONLY the take's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path:     SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:           Shot id, e.g. 'sh001'.\n    take_path:      Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:      e.g. 'm003'.\n    location:       [x, y, z] UE world cm, Z-up.\n    height_mode:    See above.\n    leg_path:       See above.\n    travel_seconds: See above.\n    gait:           See above.\n    ease:           See above.\n    orient:         See above.\n    hold_seconds:   See above.\n    end_behavior:   See above.\n    start_seconds:  See above.\n    clear:          Field names to clear, from: height_mode, leg_path, travel_seconds, gait,\n                    ease, orient, hold_seconds, end_behavior, start_seconds. Not combinable with setting the same field.\n    save:           True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
       "parameters": {
@@ -5408,6 +5926,145 @@
           "shot",
           "take_path",
           "mark_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib",
+      "x-mutation-scope": "write-stage"
+    },
+    {
+      "name": "set_route_upper_item",
+      "description": "Edit one upper-body item (see animlib.add_route_upper_item for what each field means). Every None argument is left\nunchanged; `clear` names optional fields to reset to their default (anchor_mark -> the shot start, anchor -> arrive,\noffset 0, duration -> none, aim_target -> straight ahead, loop off, target / fingers -> none, blends 0.25). The item's\nkind never changes (remove it and add another). The rules of add_route_upper_item apply to the RESULT, and the same\nthings are refused (nothing written) or read as problems.\n\nArgs:\n    stage_path:        SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:              Shot id, e.g. 'sh001'.\n    take_path:         Composed take path of the CHARACTER take.\n    item_name:         The item, e.g. 'u007' (from add_route_upper_item's `item_name` or the take view's `upper`).\n    anchor_mark:       See add_route_upper_item ('' = the shot start).\n    anchor:            See add_route_upper_item.\n    offset_seconds:    See add_route_upper_item.\n    duration_seconds:  See add_route_upper_item (0 on a stance = to the next stance / shot end).\n    stance:            See add_route_upper_item.\n    aim_target:        See add_route_upper_item ('' = straight ahead).\n    clip:              See add_route_upper_item.\n    loop:              See add_route_upper_item (False clears it).\n    gesture:           See add_route_upper_item.\n    hand:              See add_route_upper_item.\n    target:            See add_route_upper_item ('' clears it).\n    fingers:           See add_route_upper_item.\n    blend_in_seconds:  See add_route_upper_item.\n    blend_out_seconds: See add_route_upper_item.\n    clear:             Field names to reset, from: anchor_mark, anchor, offset_seconds, duration_seconds, aim_target,\n                       loop, target, fingers, blend_in_seconds, blend_out_seconds. Not combinable with setting the\n                       same field.\n    save:              True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view (its `upper` lists every item).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "item_name": {
+            "type": "string"
+          },
+          "anchor_mark": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "anchor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "offset_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "duration_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "stance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "aim_target": {
+            "nullable": true,
+            "default": null
+          },
+          "clip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "loop": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "gesture": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "hand": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "target": {
+            "nullable": true,
+            "default": null
+          },
+          "fingers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "default": null
+          },
+          "blend_in_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "blend_out_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "clear": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path",
+          "item_name"
         ],
         "additionalProperties": false
       },
@@ -7602,7 +8259,7 @@
     },
     {
       "name": "get_route_take",
-      "description": "Read a Route take in UE conventions, with its derived bake state.\n\nRefuses (raises) a take in a hard state (ORPHANED, SHADOWED, UNREFERENCED, BODY_CHANGED, DUPLICATE_SLOT,\nor malformed marks); querylib.list_route_takes reports those without raising.\n\nA take that breaks an ordering / posture rule (e.g. a character seated when it leaves its mark) is NOT refused: it is\nreturned with state INVALID, `reason` / `invalid_reason` = the rule's plain sentence and bakeable False, so it can be\nshown and fixed (lead ruling 2026-10-13, \"validity, not edit blocks\"). The Route bake refuses it on that state.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    probed:     {place_id: {slot: seat_height_cm}} (see querylib.list_route_takes).\n    settings:   Solver settings hashed into the islandHash (see querylib.list_route_takes).\n    sync_basis: \"What if the leader were recorded with these arrivals\" (doc 94 s6.3 point 3, the Play batch):\n                {leader_take_id: {leader_mark: arrive_seconds}}, seconds from the shot's first frame. Every sync\n                token naming that leader mark hashes this number instead of the leader's playing recording, so\n                input_hash and island.island_hash are the take's WOULD-BE hashes once the leader is recorded with\n                it (Record activates); state / stale_reasons are judged against them too. Each sync it touched\n                carries leader_arrive_source \"sync_basis\" (and leader_recorded_arrive_seconds = the basis number).\n                Refused (ValueError): a takeId that is not a readable take of this shot, or a mark not in it.\n                None (default) = today's read, byte-identical.\n\nReturns:\n    The take view (take_path, slot_key, take_id, display_name, route_file, prim_path, body, marks[...],\n    disabled_beats, next_serial, layout_version, shot_start_frame, fps, prim_location, invalid_reason) plus\n    \"shot_end_frame\" (the shot root's endTimeCode, None when unauthored: the frame an extended-range bake is cut\n    for - the baker cross-checks it against UTheatreShots before simulating) plus\n    {\"state\", \"reason\", \"readable\", \"stale_reasons\", \"stale_details\", \"input_hash\", \"input_hash_complete\", \"missing_probes\", \"is_active\",\n     \"active_artifact\", \"depends_on\", \"problems\", \"bakeable\",\n     \"island\": {island_id, members, moment_ids, group_ids, island_hash, freshness, coherence, problems, ...},\n     \"bake\": {artifact, authored_artifacts, input_hash, island_bake_id, solver_fingerprint, start_frame,\n              end_frame, substeps, warnings, baked_at, layout_version, shot_end_frame, outcome, cut_off_seconds,\n              \"timings\": [{mark, beat, arrive_seconds, leave_seconds}],\n              \"unreached\": [{mark, beat}],\n              \"traversals\": [{mark, source, kind, class, obstacle_path, clip, rise_cm, height_cm,\n                              hand_off_seconds, hand_back_seconds, cross_point, cross_direction, take_off,\n                              landing, decision}]} | None}\n\n    Bake frames: start_frame / end_frame are the first / last frame the cache STORES, pre-roll included (start_frame\n    is 5 s before the shot's first frame for an extended-range bake). Every `*_seconds` is seconds from the SHOT's\n    first frame (`shot_start_frame`), never from start_frame.\n    outcome is \"complete\" | \"cutOff\" (None on a record that predates it); cut_off_seconds only when cut off. A mark\n    / beat that was not reached has NO timings row and is listed in `unreached`; a row that was reached but not\n    left has arrive_seconds and leave_seconds None. Absent is \"not reached\", never 0.\n    traversals: one row per vault / hurdle / mantle / climb / jump / drop the bake PLAYED (doc 89 lead D3), [] for a\n    record that played none or predates them; a value that was not written (rise_cm of a stored event,\n    hand_back_seconds of a take cut off inside a clip) is None. A jump row (kind \"jump\", class \"jump\" | \"drop\",\n    doc 91) reads obstacle_path / clip None and also carries gap_cm, drop_cm, flight_steps, flight_seconds,\n    apex_cm, take_off_speed_cm_s, hand_off_speed_cm_s, touchdown_vz_cm_s, landing_error_cm, contact_steps (None\n    when unwritten); no other row carries those keys.\n    shot_end_frame is the shot's last frame at bake time; a changed shot length reads STALE with reason\n    SHOT_LENGTH_CHANGED (`stale_details` carries the sentence).\n    \"Arrive with\" (doc 94): every mark carries `sync` = None, or {leader_take_id, leader_mark, offset_seconds\n    (+ = this mark after the leader's, - = before), leader_take_path, leader_prim_path, leader_character (the\n    leader prim's name - what the tray shows), leader_display_name, leader_state, leader_playing (the named take is\n    the one playing for its character), leader_recorded_arrive_seconds (that PLAYING recording's arrival at\n    leader_mark, seconds from the shot's first frame; None when nothing of that take plays or the mark was not\n    reached), problems: [{code, mark, detail}]} with codes SYNC_BROKEN, SYNC_SAME_CHARACTER, SYNC_NOT_CHARACTER,\n    SYNC_ON_START, SYNC_IN_ISLAND. Every mark also carries `followed_by`: [{take_id, take_path, prim_path,\n    character, display_name, follower_mark}] - the other takes' marks that arrive with THIS mark; the top-level\n    `followed_by` lists them all with `mark` (a follower of a mark that no longer exists appears only there).\n    Top-level `syncs` = the resolved rows. A synced take bakes (re-timed to the leader's playing, up-to-date\n    recording; Record refuses without one); a moved leader recording reads STALE with reason\n    LEADER_CHANGED (stale_details says which mark moved, old -> new seconds) once the follower has an arrive-with\n    bake to compare against.\n    Directed contact (doc 95): every beat carries `pair` = None, or for a `paired` beat {role ('victim' |\n    'attacker'), kind, direction, entry, after (the victim's authored intent; None on an attacker; `after` is\n    'getsUp' or None = the default, stays down), leader_take_id,\n    leader_mark, leader_beat (the attacker's authored tie; None on a victim), takedown ({kind, direction, entry,\n    variant, after ('staysDown' | 'getsUp', the default spelled out)} - the victim's, also on its attacker; None\n    while an attacker's tie does not resolve), leader (attacker:\n    {take_id, mark, beat, take_path, prim_path, character, display_name, state, playing}; take_path etc. None when\n    that take is gone; None when untied), followed_by (victim: [{take_id, take_path, prim_path, character,\n    display_name, mark, beat}] - the attackers tied to it), clip (the catalogue entry from\n    Content/Direction/beat_clips.json \"pairs\": {id, label, strike, psia, direction, entry, contact_seconds\n    (attacker-CLIP seconds), victim_ends, attacker_ends, attacker, victim, offset_override, notes}, or None),\n    derived_pose (always None from this read: the derived attacker pose is the C++ preview's), status (\"ok\" or the\n    first problem's code), problems: [{code, mark, beat, detail}]} with codes PAIR_BROKEN, PAIR_LEADER_NOT_VICTIM,\n    PAIR_SAME_CHARACTER, PAIR_NOT_CHARACTER, PAIR_TWICE, PAIR_NOT_LAST, PAIR_ENTRY_NOT_STAND, PAIR_NO_CLIP,\n    PAIR_IN_ISLAND, PAIR_AFTER_NOT_RAGDOLL, PAIR_AFTER_TARGET (paired beats bake since 2026-10-25; the derived attacker pose and PAIR_MARK_STALE are the C++\n    solve preview's `pair` block, not this read's). Top-level `pairs` = the\n    same rows with `mark` / `beat`. A tied attacker depends on the victim take (`depends_on` kind \"pairBeat\").\n    PROP / CAMERA takes (recorded kinematically, doc 93) also carry \"kinematic_fingerprint\" (what their record's\n    solver_fingerprint is compared with for out-of-date) and \"kinematic_reason\" (why it will not record, or None;\n    `bakeable` is False when it is set).",
+      "description": "Read a Route take in UE conventions, with its derived bake state.\n\nRefuses (raises) a take in a hard state (ORPHANED, SHADOWED, UNREFERENCED, BODY_CHANGED, DUPLICATE_SLOT,\nor malformed marks); querylib.list_route_takes reports those without raising.\n\nA take that breaks an ordering / posture rule (e.g. a character seated when it leaves its mark) is NOT refused: it is\nreturned with state INVALID, `reason` / `invalid_reason` = the rule's plain sentence and bakeable False, so it can be\nshown and fixed (lead ruling 2026-10-13, \"validity, not edit blocks\"). The Route bake refuses it on that state.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    probed:     {place_id: {slot: seat_height_cm}} (see querylib.list_route_takes).\n    settings:   Solver settings hashed into the islandHash (see querylib.list_route_takes).\n    sync_basis: \"What if the leader were recorded with these arrivals\" (doc 94 s6.3 point 3, the Play batch):\n                {leader_take_id: {leader_mark: arrive_seconds}}, seconds from the shot's first frame. Every sync\n                token naming that leader mark hashes this number instead of the leader's playing recording, so\n                input_hash and island.island_hash are the take's WOULD-BE hashes once the leader is recorded with\n                it (Record activates); state / stale_reasons are judged against them too. Each sync it touched\n                carries leader_arrive_source \"sync_basis\" (and leader_recorded_arrive_seconds = the basis number).\n                Refused (ValueError): a takeId that is not a readable take of this shot, or a mark not in it.\n                None (default) = today's read, byte-identical.\n\nReturns:\n    The take view (take_path, slot_key, take_id, display_name, route_file, prim_path, body, marks[...],\n    disabled_beats, next_serial, layout_version, shot_start_frame, fps, prim_location, invalid_reason; a CHARACTER take\n    also \"upper\": its upper-body items, doc 108 - see animlib.add_route_upper_item; their UPPER_* problems are in\n    \"problems\" with {code, item, detail, severity}; with a stance / action also \"upper_weapon\": [{prop, hold, joint, hand,\n    weapon (rifle | pistol | shotgun | None), grip {location, forward, right, up}, foregrip [x, y, z] UE cm in the prop's frame\n    | None}] - the held props in a hand, the C++ bake's weapon input) plus\n    \"shot_end_frame\" (the shot root's endTimeCode, None when unauthored: the frame an extended-range bake is cut\n    for - the baker cross-checks it against UTheatreShots before simulating) plus\n    {\"state\", \"reason\", \"readable\", \"stale_reasons\", \"stale_details\", \"input_hash\", \"input_hash_complete\", \"missing_probes\", \"is_active\",\n     \"active_artifact\", \"depends_on\", \"problems\", \"bakeable\",\n     \"island\": {island_id, members, moment_ids, group_ids, island_hash, freshness, coherence, problems, ...},\n     \"bake\": {artifact, authored_artifacts, input_hash, island_bake_id, solver_fingerprint, start_frame,\n              end_frame, substeps, warnings, baked_at, layout_version, shot_end_frame, outcome, cut_off_seconds,\n              \"timings\": [{mark, beat, arrive_seconds, leave_seconds}],\n              \"unreached\": [{mark, beat}],\n              \"traversals\": [{mark, source, kind, class, obstacle_path, clip, rise_cm, height_cm,\n                              hand_off_seconds, hand_back_seconds, cross_point, cross_direction, take_off,\n                              landing, decision}]} | None}\n\n    Bake frames: start_frame / end_frame are the first / last frame the cache STORES, pre-roll included (start_frame\n    is 5 s before the shot's first frame for an extended-range bake). Every `*_seconds` is seconds from the SHOT's\n    first frame (`shot_start_frame`), never from start_frame.\n    outcome is \"complete\" | \"cutOff\" (None on a record that predates it); cut_off_seconds only when cut off. A mark\n    / beat that was not reached has NO timings row and is listed in `unreached`; a row that was reached but not\n    left has arrive_seconds and leave_seconds None. Absent is \"not reached\", never 0.\n    traversals: one row per vault / hurdle / mantle / climb / jump / drop the bake PLAYED (doc 89 lead D3), [] for a\n    record that played none or predates them; a value that was not written (rise_cm of a stored event,\n    hand_back_seconds of a take cut off inside a clip) is None. A jump row (kind \"jump\", class \"jump\" | \"drop\",\n    doc 91) reads obstacle_path / clip None and also carries gap_cm, drop_cm, flight_steps, flight_seconds,\n    apex_cm, take_off_speed_cm_s, hand_off_speed_cm_s, touchdown_vz_cm_s, landing_error_cm, contact_steps (None\n    when unwritten); no other row carries those keys.\n    shot_end_frame is the shot's last frame at bake time; a changed shot length reads STALE with reason\n    SHOT_LENGTH_CHANGED (`stale_details` carries the sentence).\n    \"Arrive with\" (doc 94): every mark carries `sync` = None, or {leader_take_id, leader_mark, offset_seconds\n    (+ = this mark after the leader's, - = before), leader_take_path, leader_prim_path, leader_character (the\n    leader prim's name - what the tray shows), leader_display_name, leader_state, leader_playing (the named take is\n    the one playing for its character), leader_recorded_arrive_seconds (that PLAYING recording's arrival at\n    leader_mark, seconds from the shot's first frame; None when nothing of that take plays or the mark was not\n    reached), problems: [{code, mark, detail}]} with codes SYNC_BROKEN, SYNC_SAME_CHARACTER, SYNC_NOT_CHARACTER,\n    SYNC_ON_START, SYNC_IN_ISLAND. Every mark also carries `followed_by`: [{take_id, take_path, prim_path,\n    character, display_name, follower_mark}] - the other takes' marks that arrive with THIS mark; the top-level\n    `followed_by` lists them all with `mark` (a follower of a mark that no longer exists appears only there).\n    Top-level `syncs` = the resolved rows. A synced take bakes (re-timed to the leader's playing, up-to-date\n    recording; Record refuses without one); a moved leader recording reads STALE with reason\n    LEADER_CHANGED (stale_details says which mark moved, old -> new seconds) once the follower has an arrive-with\n    bake to compare against.\n    Directed contact (doc 95): every beat carries `pair` = None, or for a `paired` beat {role ('victim' |\n    'attacker'), kind, direction, entry, after (the victim's authored intent; None on an attacker; `after` is\n    'getsUp' or None = the default, stays down), leader_take_id,\n    leader_mark, leader_beat (the attacker's authored tie; None on a victim), takedown ({kind, direction, entry,\n    variant, after ('staysDown' | 'getsUp', the default spelled out)} - the victim's, also on its attacker; None\n    while an attacker's tie does not resolve), leader (attacker:\n    {take_id, mark, beat, take_path, prim_path, character, display_name, state, playing}; take_path etc. None when\n    that take is gone; None when untied), followed_by (victim: [{take_id, take_path, prim_path, character,\n    display_name, mark, beat}] - the attackers tied to it), clip (the catalogue entry from\n    Content/Direction/beat_clips.json \"pairs\": {id, label, strike, psia, direction, entry, contact_seconds\n    (attacker-CLIP seconds), victim_ends, attacker_ends, attacker, victim, offset_override, notes}, or None),\n    derived_pose (always None from this read: the derived attacker pose is the C++ preview's), status (\"ok\" or the\n    first problem's code), problems: [{code, mark, beat, detail}]} with codes PAIR_BROKEN, PAIR_LEADER_NOT_VICTIM,\n    PAIR_SAME_CHARACTER, PAIR_NOT_CHARACTER, PAIR_TWICE, PAIR_NOT_LAST, PAIR_ENTRY_NOT_STAND, PAIR_NO_CLIP,\n    PAIR_IN_ISLAND, PAIR_AFTER_NOT_RAGDOLL, PAIR_AFTER_TARGET (paired beats bake since 2026-10-25; the derived attacker pose and PAIR_MARK_STALE are the C++\n    solve preview's `pair` block, not this read's). Top-level `pairs` = the\n    same rows with `mark` / `beat`. A tied attacker depends on the victim take (`depends_on` kind \"pairBeat\").\n    PROP / CAMERA takes (recorded kinematically, doc 93) also carry \"kinematic_fingerprint\" (what their record's\n    solver_fingerprint is compared with for out-of-date) and \"kinematic_reason\" (why it will not record, or None;\n    `bakeable` is False when it is set).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -8292,7 +8949,7 @@
     },
     {
       "name": "preview_route_solve",
-      "description": "Predict how a character would walk a list of Route marks, WITHOUT saving them or baking anything.\n\nRuns the navmesh solver the GenAnim baker runs before it simulates (editor-only; goes through\nutils.ue_bridge -> UTheatreRouteSolvePreviewLibrary). No proxy, no fixed-step clock, no file write, no undo step.\nThe marks are DATA in the Route mark schema (UE world cm), so unsaved / in-memory marks (a proposal) preview\nexactly like a saved take. For a saved take use querylib.preview_route_take_solve.\n\nTHE TIMES ARE PREDICTIONS, not measurements: on the GenAnim gate take the bake measured arrivals within ~0.3\nframes of them, and that agreement exists only for hold/turn marks. See `prediction_note`.\n\nWhat it models: leg path (navmesh), gait, authored travel_seconds, corner rounding, `idle` beats with a\nduration, `turn` beats with `turn_degrees` (time = max(duration, |deg| / turn rate)). What it does NOT model it\nREPORTS (never silently): every beat with `status` modeled | partial | ignored + reason, `ignored` (flat list),\nand per-mark `arrive_caveats` / `leave_caveats` in {lower_bound, unsynchronised, leg_event_unmodeled}.\nA moment chip does not synchronise participants here: times after it carry `unsynchronised`.\nRefused: legPath 'direct' (not expressible), a mark with no `location` (place-ref marks must be resolved by the\ncaller), and any non-Character prim.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered. The open stage actor must show it.\n    shot:       Shot id, e.g. 'sh001'.\n    prim_path:  The character prim the marks drive, e.g. '/world/sc_02/chr/paler_1' (body must derive 'character').\n    marks:      [{name?, location: [x,y,z] UE cm, leg_path?, travel_seconds?, gait?, end_behavior?, place_ref?,\n                  beats?: [{name?, kind, duration_seconds?, elastic?, until_shot_end?, turn_degrees?,\n                  face_direction?, target?}], events?: [{name?, kind, obstacle_path, variant?, pinned?,\n                  cross_point?, cross_direction?}]}], index 0 = START, last = GOAL. This is\n                the mark shape querylib.get_route_take returns. height_mode is accepted ('ground'); hold_seconds /\n                ease / orient are Prop/Camera-only and are refused, exactly as a write would.\n\nReturns:\n    {\"ok\", \"failed_stage\", \"message\", \"prediction_note\", \"predicted_total_seconds\", \"turn_rate_deg_s\",\n     \"start_yaw_deg_assumed\", \"legs\": [{from_mark, to_mark, gait, gait_auto, gait_carried, cruise_cm_s,\n     rounded_length_cm, travel_seconds, travel_source, outside_gait_band, infeasible, warnings}],\n     \"marks\": [{index, name, route_kind, solver_kind, location, predicted_arrive_seconds,\n     predicted_leave_seconds, predicted_arrive_frame, predicted_leave_frame, hold_seconds, hold_is_epsilon,\n     turn_degrees, turn_duration_seconds, held_until_shot_end, arrive_caveats, leave_caveats,\n     beats: [{name, kind, status, seconds, reason}]}],\n     \"ignored\": [str], \"warnings\": [str], \"corner_log\": [str],\n     \"driven_polyline\": [[x,y,z] UE cm], \"driven_leg_speed_cm_s\": [float], \"driven_leg_gait\": [str],\n     \"stage_path\", \"shot\", \"prim_path\", \"shot_start_frame\", \"fps\", \"invalid_reason\"}\n    legs[].gait_carried: an 'auto' leg out of a pass-through mark (no beats) with no travel_seconds keeps the gait\n    of the leg it arrives from (`gait` is then that carried gait: it does not slow down unless a gait is set\n    explicitly); an 'auto' leg after START or a mark with beats walks, one with travel_seconds is staged to fit it.\n    A take with traversal events (vault / hurdle / mantle; doc 89a X4) also gets \"traversals\": [{event,\n    mark_index, kind, obstacle_path, valid, used, code, reason, warnings, class, height_cm, depth_cm,\n    straddles_mark, cross_point, cross_direction, pin_point, pin_direction, clip, chosen_for_gait,\n    gait_reselected, seconds_to_ledge, seconds_to_hand_back, entry_speed_cm_s, exit_speed_cm_s, take_off,\n    landing, take_off_seconds, crossing_seconds, landing_seconds, *_frame}], \"traversal_notes\",\n    \"traversal_gait_reselected\", \"navmesh_builds\", \"traversal_note\"; legs a traversal touches get a \"traversal\"\n    breakdown. An INVALID traversal is used: False with its code + reason, and its leg is solved without it.\n    Every take (doc 89 \"DETECT AND SUGGEST\" / \"CLIMB IS AUTOMATIC\"; doc 91 jumps): marks[].traversal = {source:\n    auto | stored | none, kind, class, obstacle_path, rise_cm, used, code, reason, detection: {class, needed,\n    hysteresis_held, reason, face_normal, warnings, fingerprint}, suggestion: {kind: vault, text, obstacle_path,\n    height_cm, depth_cm, straight_cm, detour_cm, accept?} | None, decision, arrival, jump, jump_decision,\n    straight_on_top}, all describing the leg INTO that mark. A mark up on an obstacle is climbed / mantled\n    AUTOMATICALLY (source auto, kind mantle, class mantle | climb by the rise from the surface under the take-off,\n    so a climb from one box's top onto a taller one is automatic too; nothing stored). Leaving a top is automatic\n    as well, when no walk joins the two marks: a lower mark = a drop, another top at about the same height\n    across a gap = a jump (kind jump, class drop | jump, source auto; a jump UP across a gap is INVALID\n    JUMP_UP_NOT_OFFERED). `jump` = null, or {class, gap_cm,\n    drop_cm, entry_speed_cm_s, launch_speed_cm_s, needed_speed_cm_s, flight, carried_past_cm, flight_seconds,\n    steps, step_seconds, apex_cm, touchdown_vz_cm_s, take_off, landing, landing_is_arrival, landing_past_mark_cm,\n    fingerprint, decision_reason, used, code, reason, warnings, arc, run_up}: the flight is set by a ~40 cm apex.\n    A slower approach than the gap needs gets a RUN-UP (flight \"runup\"): the leg into the take-off speeds up at\n    sprint to the launch speed (capped at sprint; the leg's gait is not changed) - run_up = {approach_speed_cm_s,\n    take_off_speed_cm_s, length_cm, start, from_leg_start, gait, accel_cm_s2, short, run_off_decel_cm_s2,\n    run_off_cm}, null without one - and after the landing RUNS OFF that speed at sprint's stop decel back to the\n    leg's cruise. When even a sprint cannot reach it within the run-up (flight \"runupshort\"), an amber warning\n    and a taller arc at the speed it does reach. A faster approach carries the landing past the mark\n    (carried_past_cm; when that would be off the far top, an exact landing on a flatter arc instead - `flight`\n    names the branch). entry_speed_cm_s is the take-off speed (the run-up's, when there is one). Drops are\n    step-offs. A vault is only SUGGESTED (the leg walks\n    around; \"suggestions\" lists them). When the editor build provides it, suggestion.accept =\n    {insert_before_mark, mark_location, event: {kind: vault, obstacle_path, cross_point, cross_direction,\n    pinned: true}}: exactly what the tray's\n    Accept writes (a new mark at mark_location, inserted before insert_before_mark, carrying that pinned event);\n    older builds omit `accept`. \"traversal_decision\" is the per-mark decision string the bake records. Every key\n    the C++ preview emits is returned as is: this handler adds keys, it never drops one.\n    \"Arrive with\" (doc 94 S4, section 14): a mark whose `sync` is set (get_route_take's resolved view, or the raw\n    {leader_take_id, leader_mark, offset_seconds}) is RE-TIMED in memory - nothing is written - so it is reached at\n    target = the leader's arrival at leader_mark + offset_seconds. The leader's number: its PLAYING and FRESH\n    recording (basis \"recorded\"), else the leader take's own preview (basis \"plan\"; a leader that follows someone is\n    re-timed first, so chains follow re-timed times; cached per leader input hash). Only legs with no travel_seconds\n    flex, inside their gaits (auto: up to a natural sprint, down to a natural walk; an explicit gait inside its own\n    band); an early mark first waits in an elastic idle on the window's anchor. One verify on the real planner, one\n    correction if a clip switched, then the residual is reported. Such a mark gets marks[].sync = {status: met | late\n    | early | refused | not_playing | broken, retime_status: met | late | early | None, message (the card's sentence),\n    target_seconds | None, target_frame | None, basis: recorded | plan | None, late_seconds, early_seconds (> 0 only\n    for an amber shortfall over one frame), arrive_seconds (the re-timed arrival), own_pace_arrive_seconds (before\n    the re-time), elastic_wait_seconds, leader_character, leader_take_path, leader_mark, offset_seconds,\n    leader_arrive_seconds | None, problem_code | None}. `broken`: a SYNC_* problem (problem_code; no re-time).\n    `refused`: no leader number (its plan failed; no re-time). `not_playing`: ANOTHER take of the leader's\n    character is the one playing - re-timed against the named take's times anyway, retime_status says how it went.\n    The legs and times of the whole result are the RE-TIMED take: legs[].travel_source \"sync\" and legs[].sync_retimed\n    mark a flexed leg (gait_auto stays what is authored). Top level: \"sync\" = {synced_marks, planner_calls (after the\n    plain solve: 0-2), pure_solve_calls, corrected, retime_ms, leader_preview_ms, leader_previews, leader_cache_hits,\n    leader_resolve_ms, notes} and \"sync_note\". A take with no synced mark gets none of these keys.\n    invalid_reason: None, or the plain sentence of the ordering / posture rule the marks break (e.g. a character\n    still seated when it leaves its mark). It is not a refusal: the solve still runs; a take saved like this reads\n    INVALID and is not bakeable until fixed (lead ruling 2026-10-13).\n    Times are seconds from the shot start (frame = shot_start_frame + seconds * fps). On ok=False only\n    failed_stage / message / warnings / prediction_note and the echo fields are meaningful\n    (failed_stage in input | driver | world | stage | agent | gather | recast | detour | route | solve).\n\nRaises:\n    RouteError / ValueError for a refusal (non-character body, invalid marks); RuntimeError when the editor\n    library is unavailable.",
+      "description": "Predict how a character would walk a list of Route marks, WITHOUT saving them or baking anything.\n\nRuns the navmesh solver the GenAnim baker runs before it simulates (editor-only; goes through\nutils.ue_bridge -> UTheatreRouteSolvePreviewLibrary). No proxy, no fixed-step clock, no file write, no undo step.\nThe marks are DATA in the Route mark schema (UE world cm), so unsaved / in-memory marks (a proposal) preview\nexactly like a saved take. For a saved take use querylib.preview_route_take_solve.\n\nTHE TIMES ARE PREDICTIONS, not measurements: on the GenAnim gate take the bake measured arrivals within ~0.3\nframes of them, and that agreement exists only for hold/turn marks. See `prediction_note`.\n\nWhat it models: leg path (navmesh), gait, authored travel_seconds, corner rounding, `idle` beats with a\nduration, `turn` beats with `turn_degrees` (time = max(duration, |deg| / turn rate)). What it does NOT model it\nREPORTS (never silently): every beat with `status` modeled | partial | ignored + reason, `ignored` (flat list),\nand per-mark `arrive_caveats` / `leave_caveats` in {lower_bound, unsynchronised, leg_event_unmodeled}.\nA moment chip does not synchronise participants here: times after it carry `unsynchronised`.\nRefused: legPath 'direct' (not expressible), a mark with no `location` (place-ref marks must be resolved by the\ncaller), and any non-Character prim.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered. The open stage actor must show it.\n    shot:       Shot id, e.g. 'sh001'.\n    prim_path:  The character prim the marks drive, e.g. '/world/sc_02/chr/paler_1' (body must derive 'character').\n    marks:      [{name?, location: [x,y,z] UE cm, leg_path?, travel_seconds?, gait?, end_behavior?, place_ref?,\n                  beats?: [{name?, kind, duration_seconds?, elastic?, until_shot_end?, turn_degrees?,\n                  face_direction?, target?}], events?: [{name?, kind, obstacle_path, variant?, pinned?,\n                  cross_point?, cross_direction?}]}], index 0 = START, last = GOAL. This is\n                the mark shape querylib.get_route_take returns. height_mode is accepted ('ground'); hold_seconds /\n                ease / orient are Prop/Camera-only and are refused, exactly as a write would.\n    upper:      Optional upper-body items (doc 108), in get_route_take's `upper` shape. They NEVER change the solve's\n                times; the result then carries \"upper\": [{name, kind, start_seconds, end_seconds, start_frame,\n                end_frame, end_rule (duration | next_stance | take_end | clip | unresolved), problems}] and\n                \"upper_problems\": [{code, item, detail, severity}] - the rules that need times: UPPER_OVERLAP,\n                UPPER_HAND_BUSY (a gesture during a stance), UPPER_ACTION_NO_STANCE, amber UPPER_IN_TRAVERSAL.\n                start = the anchor mark's predicted arrive / leave (or the shot start) + offset_seconds; a stance with\n                no duration ends at the next stance or the shot end; an action with no duration ends with its clip\n                (end None here). Seconds from the shot start.\n\nReturns:\n    {\"ok\", \"failed_stage\", \"message\", \"prediction_note\", \"predicted_total_seconds\", \"turn_rate_deg_s\",\n     \"start_yaw_deg_assumed\", \"legs\": [{from_mark, to_mark, gait, gait_auto, gait_carried, cruise_cm_s,\n     rounded_length_cm, travel_seconds, travel_source, outside_gait_band, infeasible, warnings}],\n     \"marks\": [{index, name, route_kind, solver_kind, location, predicted_arrive_seconds,\n     predicted_leave_seconds, predicted_arrive_frame, predicted_leave_frame, hold_seconds, hold_is_epsilon,\n     turn_degrees, turn_duration_seconds, held_until_shot_end, arrive_caveats, leave_caveats,\n     beats: [{name, kind, status, seconds, reason}]}],\n     \"ignored\": [str], \"warnings\": [str], \"corner_log\": [str],\n     \"driven_polyline\": [[x,y,z] UE cm], \"driven_leg_speed_cm_s\": [float], \"driven_leg_gait\": [str],\n     \"stage_path\", \"shot\", \"prim_path\", \"shot_start_frame\", \"fps\", \"invalid_reason\"}\n    legs[].gait_carried: an 'auto' leg out of a pass-through mark (no beats) with no travel_seconds keeps the gait\n    of the leg it arrives from (`gait` is then that carried gait: it does not slow down unless a gait is set\n    explicitly); an 'auto' leg after START or a mark with beats walks, one with travel_seconds is staged to fit it.\n    A take with traversal events (vault / hurdle / mantle; doc 89a X4) also gets \"traversals\": [{event,\n    mark_index, kind, obstacle_path, valid, used, code, reason, warnings, class, height_cm, depth_cm,\n    straddles_mark, cross_point, cross_direction, pin_point, pin_direction, clip, chosen_for_gait,\n    gait_reselected, seconds_to_ledge, seconds_to_hand_back, entry_speed_cm_s, exit_speed_cm_s, take_off,\n    landing, take_off_seconds, crossing_seconds, landing_seconds, *_frame}], \"traversal_notes\",\n    \"traversal_gait_reselected\", \"navmesh_builds\", \"traversal_note\"; legs a traversal touches get a \"traversal\"\n    breakdown. An INVALID traversal is used: False with its code + reason, and its leg is solved without it.\n    Every take (doc 89 \"DETECT AND SUGGEST\" / \"CLIMB IS AUTOMATIC\"; doc 91 jumps): marks[].traversal = {source:\n    auto | stored | none, kind, class, obstacle_path, rise_cm, used, code, reason, detection: {class, needed,\n    hysteresis_held, reason, face_normal, warnings, fingerprint}, suggestion: {kind: vault, text, obstacle_path,\n    height_cm, depth_cm, straight_cm, detour_cm, accept?} | None, decision, arrival, jump, jump_decision,\n    straight_on_top}, all describing the leg INTO that mark. A mark up on an obstacle is climbed / mantled\n    AUTOMATICALLY (source auto, kind mantle, class mantle | climb by the rise from the surface under the take-off,\n    so a climb from one box's top onto a taller one is automatic too; nothing stored). Leaving a top is automatic\n    as well, when no walk joins the two marks: a lower mark = a drop, another top at about the same height\n    across a gap = a jump (kind jump, class drop | jump, source auto; a jump UP across a gap is INVALID\n    JUMP_UP_NOT_OFFERED). `jump` = null, or {class, gap_cm,\n    drop_cm, entry_speed_cm_s, launch_speed_cm_s, needed_speed_cm_s, flight, carried_past_cm, flight_seconds,\n    steps, step_seconds, apex_cm, touchdown_vz_cm_s, take_off, landing, landing_is_arrival, landing_past_mark_cm,\n    fingerprint, decision_reason, used, code, reason, warnings, arc, run_up}: the flight is set by a ~40 cm apex.\n    A slower approach than the gap needs gets a RUN-UP (flight \"runup\"): the leg into the take-off speeds up at\n    sprint to the launch speed (capped at sprint; the leg's gait is not changed) - run_up = {approach_speed_cm_s,\n    take_off_speed_cm_s, length_cm, start, from_leg_start, gait, accel_cm_s2, short, run_off_decel_cm_s2,\n    run_off_cm}, null without one - and after the landing RUNS OFF that speed at sprint's stop decel back to the\n    leg's cruise. When even a sprint cannot reach it within the run-up (flight \"runupshort\"), an amber warning\n    and a taller arc at the speed it does reach. A faster approach carries the landing past the mark\n    (carried_past_cm; when that would be off the far top, an exact landing on a flatter arc instead - `flight`\n    names the branch). entry_speed_cm_s is the take-off speed (the run-up's, when there is one). Drops are\n    step-offs. A vault is only SUGGESTED (the leg walks\n    around; \"suggestions\" lists them). When the editor build provides it, suggestion.accept =\n    {insert_before_mark, mark_location, event: {kind: vault, obstacle_path, cross_point, cross_direction,\n    pinned: true}}: exactly what the tray's\n    Accept writes (a new mark at mark_location, inserted before insert_before_mark, carrying that pinned event);\n    older builds omit `accept`. \"traversal_decision\" is the per-mark decision string the bake records. Every key\n    the C++ preview emits is returned as is: this handler adds keys, it never drops one.\n    \"Arrive with\" (doc 94 S4, section 14): a mark whose `sync` is set (get_route_take's resolved view, or the raw\n    {leader_take_id, leader_mark, offset_seconds}) is RE-TIMED in memory - nothing is written - so it is reached at\n    target = the leader's arrival at leader_mark + offset_seconds. The leader's number: its PLAYING and FRESH\n    recording (basis \"recorded\"), else the leader take's own preview (basis \"plan\"; a leader that follows someone is\n    re-timed first, so chains follow re-timed times; cached per leader input hash). Only legs with no travel_seconds\n    flex, inside their gaits (auto: up to a natural sprint, down to a natural walk; an explicit gait inside its own\n    band); an early mark first waits in an elastic idle on the window's anchor. One verify on the real planner, one\n    correction if a clip switched, then the residual is reported. Such a mark gets marks[].sync = {status: met | late\n    | early | refused | not_playing | broken, retime_status: met | late | early | None, message (the card's sentence),\n    target_seconds | None, target_frame | None, basis: recorded | plan | None, late_seconds, early_seconds (> 0 only\n    for an amber shortfall over one frame), arrive_seconds (the re-timed arrival), own_pace_arrive_seconds (before\n    the re-time), elastic_wait_seconds, leader_character, leader_take_path, leader_mark, offset_seconds,\n    leader_arrive_seconds | None, problem_code | None}. `broken`: a SYNC_* problem (problem_code; no re-time).\n    `refused`: no leader number (its plan failed; no re-time). `not_playing`: ANOTHER take of the leader's\n    character is the one playing - re-timed against the named take's times anyway, retime_status says how it went.\n    The legs and times of the whole result are the RE-TIMED take: legs[].travel_source \"sync\" and legs[].sync_retimed\n    mark a flexed leg (gait_auto stays what is authored). Top level: \"sync\" = {synced_marks, planner_calls (after the\n    plain solve: 0-2), pure_solve_calls, corrected, retime_ms, leader_preview_ms, leader_previews, leader_cache_hits,\n    leader_resolve_ms, notes} and \"sync_note\". A take with no synced mark gets none of these keys.\n    invalid_reason: None, or the plain sentence of the ordering / posture rule the marks break (e.g. a character\n    still seated when it leaves its mark). It is not a refusal: the solve still runs; a take saved like this reads\n    INVALID and is not bakeable until fixed (lead ruling 2026-10-13).\n    Times are seconds from the shot start (frame = shot_start_frame + seconds * fps). On ok=False only\n    failed_stage / message / warnings / prediction_note and the echo fields are meaningful\n    (failed_stage in input | driver | world | stage | agent | gather | recast | detour | route | solve).\n\nRaises:\n    RouteError / ValueError for a refusal (non-character body, invalid marks); RuntimeError when the editor\n    library is unavailable.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -8307,6 +8964,13 @@
           },
           "marks": {
             "type": "array"
+          },
+          "upper": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [
@@ -8322,7 +8986,7 @@
     },
     {
       "name": "preview_route_take_solve",
-      "description": "Predict how a saved CHARACTER Route take would walk, without baking it. Reads the take through\nquerylib.get_route_take (so every hard state - ORPHANED, SHADOWED, BODY_CHANGED, ... - refuses exactly as it does\nthere) and hands its marks to the same solve as querylib.preview_route_solve. Same result shape, plus\n{\"take_path\", \"take_state\"}. READ-ONLY; times are PREDICTIONS (see `prediction_note` in the result).\n\nTo preview marks that are not saved (a proposal), use querylib.preview_route_solve with the marks as data.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'. Must be a Character take\n                (a prop or camera take is refused - R4).\n\nReturns:\n    See querylib.preview_route_solve.",
+      "description": "Predict how a saved CHARACTER Route take would walk, without baking it. Reads the take through\nquerylib.get_route_take (so every hard state - ORPHANED, SHADOWED, BODY_CHANGED, ... - refuses exactly as it does\nthere) and hands its marks to the same solve as querylib.preview_route_solve. Same result shape, plus\n{\"take_path\", \"take_state\"}. READ-ONLY; times are PREDICTIONS (see `prediction_note` in the result).\n\nTo preview marks that are not saved (a proposal), use querylib.preview_route_solve with the marks as data.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_path:  Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'. Must be a Character take\n                (a prop or camera take is refused - R4).\n\nReturns:\n    See querylib.preview_route_solve. The take's upper-body items (doc 108) are passed along, so \"upper\" /\n    \"upper_problems\" are there whenever the take has items.",
       "parameters": {
         "type": "object",
         "properties": {
