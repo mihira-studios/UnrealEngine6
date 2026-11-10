@@ -1,0 +1,25 @@
+#usda 1.0
+(
+    defaultPrim = "rifle"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "rifle" (
+    kind = "component"
+    variants = {
+        string prpType = "base"
+    }
+    variantSets = "prpType"
+)
+{
+    custom uniform token theatre:hold:weapon = "rifle"
+    variantSet "prpType" = {
+        "base" (
+            payload = @luk/rifle_luk.usda@</rifle>
+        ) {
+
+        }
+    }
+}
+

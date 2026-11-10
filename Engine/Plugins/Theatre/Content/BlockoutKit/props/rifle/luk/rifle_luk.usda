@@ -1,0 +1,10 @@
+#usda 1.0
+(
+    metersPerUnit = 1
+    subLayers = [
+        @../geo/rifle_gpl.usda@,
+        @../mat/rifle_mat.usda@
+    ]
+    upAxis = "Y"
+)
+

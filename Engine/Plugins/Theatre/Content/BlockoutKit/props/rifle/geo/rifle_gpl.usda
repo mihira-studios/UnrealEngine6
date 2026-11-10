@@ -1,0 +1,16 @@
+#usda 1.0
+(
+    defaultPrim = "rifle"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "rifle"
+{
+    def Mesh "rifle" (
+        payload = @rifle_geo.usd@</rifle>
+    )
+    {
+    }
+}
+
