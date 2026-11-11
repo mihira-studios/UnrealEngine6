@@ -5113,7 +5113,7 @@
     },
     {
       "name": "add_camera",
-      "description": "Create a camera prim on the stage and author intrinsics + transform to\nthe stage's current edit target (master in non-shot, the shot's edits layer in the shot context).\n\nArgs:\n    stage_path:               Stage root .usda.\n    cam_name:                 Name of the camera prim to create (will be made unique if needed).\n    location:                 [x,y,z] UE world-space cm.\n    rotation:                 Gf.Quatf \u2014 UE camera orientation.\n    focal_mm:                 Focal length in mm (default 35).\n    horizontal_aperture_mm:   Sensor width in mm (default 36).\n    vertical_aperture_mm:     Sensor height in mm (default 24).\n    f_stop:                   Aperture f-number; skipped when None.\n    focus_distance_cm:        Focus plane distance in UE cm; skipped when None.\n    clipping_near_cm:         Near clipping plane in UE cm; skipped when None.\n    clipping_far_cm:          Far clipping plane in UE cm; skipped when None.\n    projection:               \"perspective\" or \"orthographic\" (default perspective).",
+      "description": "Create a camera prim in master, with its intrinsics + transform also in master, whatever the edit target is\n(inside a shot they used to land in that shot's edits: every other shot - and scene view, whose clips cannot\ncarry xformOpOrder - then had the camera at the origin with fallback intrinsics). Does NOT save.\n\nArgs:\n    stage_path:               Stage root .usda.\n    cam_name:                 Name of the camera prim to create (will be made unique if needed).\n    location:                 [x,y,z] UE world-space cm.\n    rotation:                 Gf.Quatf \u2014 UE camera orientation.\n    focal_mm:                 Focal length in mm (default 35).\n    horizontal_aperture_mm:   Sensor width in mm (default 36).\n    vertical_aperture_mm:     Sensor height in mm (default 24).\n    f_stop:                   Aperture f-number; skipped when None.\n    focus_distance_cm:        Focus plane distance in UE cm; skipped when None.\n    clipping_near_cm:         Near clipping plane in UE cm; skipped when None.\n    clipping_far_cm:          Far clipping plane in UE cm; skipped when None.\n    projection:               \"perspective\" or \"orthographic\" (default perspective).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -5201,7 +5201,7 @@
     },
     {
       "name": "add_light",
-      "description": "Define UsdLux light prim in master and SAVE master; author intensity + xform to the\nstage's current edit target (not saved here, like every edit-target write).\n\nMaster is saved so the light's definition can never be lost while its edit-target\nopinions survive: an unsaved def plus a saved shot/edit override would leave an\norphaned `over` with no light under it on the next open.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file\n    light_type: Type of light to add (e.g., \"Disk\", \"Rect\", \"Distant\", \"Dome\", \"Sphere\")\n    location:   [x, y, z] location to place the light at",
+      "description": "Define a UsdLux light prim in master, with its base intensity and placement also in master, whatever the edit\ntarget is. Does NOT save.\n\nThe base values must sit beside the def: a light created inside a shot used to get them in that shot's edits,\nso every other shot (and scene view, whose clips cannot carry xformOpOrder) saw an intensity-1 light at the\norigin. Placement is a single xformOp:transform - the form UE's write-back (ForceMatrixXform) gives any light\nmoved or edited later, so a later shot move keys straight into the clip without a form conversion.\n\nshot_only (inside a shot only): the light is hidden in master (visibility = invisible) and shown in the open\nshot (visibility = inherited in its edits layer), so it lights that shot alone. Leaving the shot keys that\nvisibility into the shot's clip, so scene view and renders show it in this shot only; every other shot and Set\nDesign resolve master's invisible. It can be shown in another shot later with the Outliner eye inside that shot.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file\n    light_type: Type of light to add (\"Disk\", \"Rect\", \"Distance\", \"Sphere\")\n    location:   [x, y, z] location to place the light at (UE cm)\n    shot_only:  Light only the open shot (raises outside a shot)",
       "parameters": {
         "type": "object",
         "properties": {
@@ -5213,6 +5213,10 @@
           },
           "location": {
             "type": "array"
+          },
+          "shot_only": {
+            "type": "boolean",
+            "default": false
           }
         },
         "required": [
@@ -5538,7 +5542,8 @@
         ],
         "additionalProperties": false
       },
-      "x-lib": "primlib"
+      "x-lib": "primlib",
+      "x-mutation-scope": "write-stage"
     },
     {
       "name": "set_camera_intrinsics",
@@ -5994,6 +5999,52 @@
         "required": [
           "stage_path",
           "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib",
+      "x-mutation-scope": "write-stage"
+    },
+    {
+      "name": "set_time_of_day",
+      "description": "Set the scene's sky to a time of day. Theatre then shows Unreal's sky atmosphere, volumetric clouds and height fog\n(not in the Outliner) and points the rig's sun and sets its intensity for that date, time and place by itself.\nSwitches the sky to \"Time of Day\" (an HDRI or gradient sky is replaced). Writes the stage's edit target: inside a\nshot only that shot changes, in Set Design every shot without its own time of day. Does NOT save.\n\nResolve a described place to coordinates yourself, and words to numbers, for example \"6 am cloudy desert texas\"\n-> hour=6, latitude=31.0, longitude=-104.5 (West Texas desert), utc_offset=-5 (Central Daylight Time in\nsummer and autumn; -6 in winter), clouds=0.6.\nGuide: clouds - clear 0, scattered 0.3, cloudy 0.6, overcast 0.9. Fog, haze, dust and the sun's clear-sky\nintensity are fixed at Unreal's defaults and cannot be set. Use the place's standard-time UTC offset plus 1 in\ndaylight-saving season. Arguments left out keep the scene's current value.\n\nArgs:\n    stage_path:    On-disk path to the Sequence/Shot USD file\n    hour:          Local clock time, hours 0..24 (6.5 = 06:30)\n    latitude:      Degrees, north positive\n    longitude:     Degrees, east positive\n    utc_offset:    The place's clock offset from UTC in hours (e.g. -6 for US Central Standard Time)\n    date:          \"YYYY-MM-DD\"; defaults to the scene's date, or today if it has none\n    clouds:        Cloud cover, 0 clear .. 1 overcast\n    north:         Compass heading of Unreal's +X axis, degrees clockwise from north (0 = +X is north, +Y east)\n\nReturns:\n    {\"dome\": prim path, \"values\": the time of day now set, \"sun_elevation\": degrees above the horizon,\n     \"sun_azimuth\": degrees clockwise from north}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "hour": {
+            "type": "number"
+          },
+          "latitude": {
+            "type": "number",
+            "default": null
+          },
+          "longitude": {
+            "type": "number",
+            "default": null
+          },
+          "utc_offset": {
+            "type": "number",
+            "default": null
+          },
+          "date": {
+            "type": "string",
+            "default": null
+          },
+          "clouds": {
+            "type": "number",
+            "default": null
+          },
+          "north": {
+            "type": "number",
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "hour"
         ],
         "additionalProperties": false
       },
@@ -7404,6 +7455,24 @@
       "x-mutation-scope": "read"
     },
     {
+      "name": "list_tag_colors",
+      "description": "List the colour tag of every tagged character, prop and environment slot.\n\nRead-only: authors nothing. Reads the COMPOSED value, so a shot stage and\nthe scene stage report the same tags (they come from master).\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file.\n\nReturns:\n    {\n      \"tags\":    {prim_path: key, ...},            # valid tags only\n      \"invalid\": [{\"prim\": str, \"key\": str,\n                   \"reason\": str}, ...],            # sorted by prim\n    }\n    A tag is invalid if its key is not in the palette (\"unknown key\") or\n    belongs to another kind (\"wrong kind\", e.g. prp.02 on a chr/ slot).\n    Untagged slots appear in neither.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib",
+      "x-mutation-scope": "read"
+    },
+    {
       "name": "plan_blockout_sweep",
       "description": "Plan the tag-resolve sweep for `stage_path`: which placeholder prims\nwould be re-pointed at which published assets, at what scale, and which\nones this tool refuses to touch.\n\nRead-only. Authors nothing, saves nothing, opens nothing for write.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file.\n    mapping:    `{tag: {\"asset_type\", \"asset_category\", \"asset_name\",\n                \"scale_policy\"}}`. `scale_policy` is one of\n                'fit-to-volume' or 'uniform-or-none'. Every key is\n                required; a malformed mapping raises rather than\n                silently skipping a tag.\n\nReturns:\n    {\n      \"plan\": [ <entry>, ... ],       # sorted by prim_path\n      \"plan_token\": \"<sha256 hex>\",\n      \"flagged\": [ {\"prim_path\",\"tag\",\"reason\",\"detail\"}, ... ],\n      \"warnings\": [ str, ... ],\n      \"mapping\": <canonicalised mapping>,\n      \"master_layer\": \"<identifier>\",\n    }\n\n    Each `plan` entry, ALL LENGTHS IN UE cm AND ALL TRIPLES IN THE UE\n    BASIS:\n\n      prim_path, tag, asset_type, asset_category, asset_name,\n      scale_policy, target_asset_path, target_prim_path,\n      blockout_size_cm      -- the placeholder's UNSCALED size\n      current_scale         -- decomposed local scale, UE basis\n      uniform_scale         -- the single factor derived from it\n      nonuniformity_ratio   -- max(s)/min(s) - 1\n      target_extent_cm      -- {\"min\",\"max\",\"size\"} of the target asset\n      planned_scale         -- UE basis; what apply would author\n      write_scale           -- False means apply must NOT touch the scale\n      cached_skel_root_suffix\n      flags, notes\n\n    `mapping` is echoed back because `apply_blockout_sweep` needs it to\n    recompute `plan_token` and is not given the caller's original dict.\n\nWHY A PRIM IS FLAGGED (flagged => NO action is planned for it):\n    missing_blockout_size      -- theatre:blockoutSize absent/unparseable\n    multi_primitive            -- the tag is on an assembled composition\n    no_payload_on_master       -- nothing to swap\n    non_uniform_scale          -- ratio >= SCALE_NONUNIFORM_FLAG\n    degenerate_scale           -- a zero/negative decomposed axis\n    target_unreadable          -- the published asset will not measure\n    xform_authority_not_master -- see _xform_write_is_safe\n\nRaises:\n    ValueError on a malformed `mapping`.\n    RuntimeError if the stage has no master layer (find_master_layer).",
       "parameters": {
@@ -8367,12 +8436,19 @@
     },
     {
       "name": "ensure_env_assembly",
-      "description": "Ensure a published environment assembly USD exists at:\n    T:/{proj}/publish/environments/{category}/{category}/{category}.usda\n\nThe assembly aggregates all section sub-assets found in the category folder.\nEach section is a sub-directory whose name matches a {name}.usda file inside it.\n\nIf the assembly already exists it is returned immediately (no writes).\nIf it does not exist, it is created by payloading all discovered sections,\nthen saved to disk.\n\nargs:\n    asset_category (str): The environment category name, e.g. \"cave\"\n\nreturns:\n    str: Absolute path to the assembly USDA file.",
+      "description": "Ensure a published environment assembly USD exists and lists exactly the sections\npublished beside it:\n    {root}/{proj}/publish/environments/{category}/{category}/{category}.usda\nwhere root is the project root (proj_root, else PROJECTS_ROOT_DIR) when the category is\npublished there, else T:.\n\nThe assembly aggregates all section sub-assets found in the category folder.\nEach section is a sub-directory whose name matches a {name}.usda file inside it.\n\nAn existing assembly is RECONCILED (the lead, 2026-10-05): a section published since gains\nits payload, and a section whose file is gone loses it. Only section prims carrying the\n`../{name}/{name}.usda` payload this function authors are ever removed; anything else\nunder the root (hand-authored) is left alone. It saves only when something changed.\n\nargs:\n    asset_category (str): The environment category name, e.g. \"cave\"\n    proj_root (str): The project root; defaults to PROJECTS_ROOT_DIR.\n\nreturns:\n    str: Absolute path to the assembly USDA file.",
       "parameters": {
         "type": "object",
         "properties": {
           "asset_category": {
             "type": "string"
+          },
+          "proj_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [

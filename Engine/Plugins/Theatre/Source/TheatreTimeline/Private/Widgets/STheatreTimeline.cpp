@@ -5,6 +5,7 @@
 #include "Widgets/STheatreTimeline.h"
 
 #include "FTheatreAppStyle.h"
+#include "ITheatreMocapLauncher.h"
 #include "ITheatreRenderLauncher.h"
 #include "ITheatreViewportService.h"
 #include "SSimpleButton.h"
@@ -294,6 +295,48 @@ void STheatreTimeline::StartRender(ETheatreRenderImageFormat InFormat)
 		}
 	}
 	ITheatreRenderLauncher::Get()->RequestRender(*Scene, ShotNames, InFormat);
+}
+
+bool STheatreTimeline::CanSolveMocapNow(FText& OutReason) const
+{
+	if (!bIsInShotMode)
+	{
+		OutReason = FText::FromString(TEXT("Open a shot to solve mocap: the take is written into that shot."));
+		return false;
+	}
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	if (!TSS || !TSS->GetCurrentShot())
+	{
+		OutReason = FText::FromString(TEXT("No shot is open."));
+		return false;
+	}
+	ITheatreMocapLauncher* Launcher = ITheatreMocapLauncher::Get();
+	if (!Launcher)
+	{
+		OutReason = FText::FromString(TEXT("Solve Mocap is not available: no mocap launcher is registered."));
+		return false;
+	}
+	return Launcher->CanSolve(OutReason);
+}
+
+FText STheatreTimeline::GetSolveMocapButtonToolTip() const
+{
+	FText Reason;
+	return CanSolveMocapNow(Reason)
+		? FText::FromString(TEXT("Solve a video of one or two performers for this shot. Not tied to a character: you pick which character gets each performer in Review."))
+		: Reason;
+}
+
+FReply STheatreTimeline::OnSolveMocapButtonClicked()
+{
+	FText Reason;
+	if (!CanSolveMocapNow(Reason))
+	{
+		return FReply::Handled();
+	}
+	// CanSolveMocapNow guarantees the subsystem, a current shot and a launcher.
+	ITheatreMocapLauncher::Get()->OpenSolveMocap(*GEditor->GetEditorSubsystem<UTheatreTimeline>()->GetCurrentShot());
+	return FReply::Handled();
 }
 
 FReply STheatreTimeline::OnRefreshButtonClicked()
@@ -696,17 +739,42 @@ void STheatreTimeline::BuildWidget()
 					]
 					.RightContent()
 					[
-						SNew(STheatreIconButton)
-						.Width(32.f)
-						.Height(32.f)
-						.bFlat(true)
-						// Was Save (lead, 2026-10-01: "repurpose that to render"); Save remains on the viewport
-						// toolbar and autosave. Disabled, with the reason as its tooltip, in shot view or with no
-						// launcher registered.
-						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
-						.IsEnabled_Lambda([this]() { FText Reason; return CanRenderNow(Reason); })
-						.ToolTipText(this, &STheatreTimeline::GetRenderButtonToolTip)
-						.OnClicked(this, &STheatreTimeline::OnRenderButtonClicked)
+						SNew(SHorizontalBox)
+						// Solve Mocap (TTR-670), just before Render. Shot view only; not tied to a character
+						// (the target is picked in Review).
+						+SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						.Padding(0.f, 0.f, 6.f, 0.f)
+						[
+							SNew(STheatreIconButton)
+							.Width(0.f)
+							.Height(28.f)
+							.Label(FText::FromString(TEXT("Solve Mocap")))
+							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Play"))
+							.IconSize(14.f)
+							.CornerRadius(6.f)
+							.DefaultBtnColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"))
+							.IsEnabled_Lambda([this]() { FText Reason; return CanSolveMocapNow(Reason); })
+							.ToolTipText(this, &STheatreTimeline::GetSolveMocapButtonToolTip)
+							.OnClicked(this, &STheatreTimeline::OnSolveMocapButtonClicked)
+						]
+						+SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						[
+							SNew(STheatreIconButton)
+							.Width(32.f)
+							.Height(32.f)
+							.bFlat(true)
+							// Was Save (lead, 2026-10-01: "repurpose that to render"); Save remains on the viewport
+							// toolbar and autosave. Disabled, with the reason as its tooltip, in shot view or with no
+							// launcher registered.
+							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
+							.IsEnabled_Lambda([this]() { FText Reason; return CanRenderNow(Reason); })
+							.ToolTipText(this, &STheatreTimeline::GetRenderButtonToolTip)
+							.OnClicked(this, &STheatreTimeline::OnRenderButtonClicked)
+						]
 					]
 					// Collapses the Timeline drawer. The header renders this only because the delegate
 					// is bound; see STheatreHeader.

@@ -2053,6 +2053,22 @@ static FAutoConsoleCommand GTheatreShotLoadCmd(
 		UE_LOG(LogTemp, Display, TEXT("Theatre.Shot.Load %s: %s"), *Args[0], Shot ? TEXT("loaded") : TEXT("FAILED (see above)"));
 	}));
 
+static FAutoConsoleCommand GTheatreShotCreateCmd(
+	TEXT("Theatre.Shot.Create"),
+	TEXT("Create a shot in the open scene: Theatre.Shot.Create <shot name, e.g. 0010> <duration in frames> - exactly as the New Shot dialog's Create."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		if (!TSS || Args.Num() != 2 || !Args[1].IsNumeric())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Theatre.Shot.Create: usage Theatre.Shot.Create <shot> <duration frames> (a scene must be open)."));
+			return;
+		}
+		// SNewShotDialog's Create calls exactly this. CreateShot takes SECONDS (ShotDuration); the command takes frames.
+		const UTheatreShots* Shot = TSS->CreateShot(FName(*Args[0]), FCString::Atof(*Args[1]) / 24.f);
+		UE_LOG(LogTemp, Display, TEXT("Theatre.Shot.Create %s %s: %s"), *Args[0], *Args[1], Shot ? TEXT("created") : TEXT("FAILED (exists already, or no scene)"));
+	}));
+
 TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 {
 	// Segmented "Set Design | Shot Design" pill switch (mockup: new_theatre_chrome*.png).
