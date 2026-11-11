@@ -283,7 +283,7 @@ void UTheatreAnimTake::SetTakeActiveState(bool bNewActive)
 		// returned path so a later deactivate/remove can evict exactly this file.
 		const FString AnimPath = FPaths::ConvertRelativePathToFull(GetTakeUsdPath());
 		const float ShotStartFrame = static_cast<float>(GetParentShot()->ShotStartFrame.Value);
-		LastImportedTakeFilePath = UTheatreStatics::AddAnimationToLayer(LayoutLayerPath, ParentPrimPath, AnimPath, ShotStartFrame);
+		LastImportedTakeFilePath = UTheatreStatics::AddAnimationToLayer(LayoutLayerPath, ParentPrimPath, AnimPath, ShotStartFrame, TimeOffset);
 	}
 	else
 	{
@@ -293,11 +293,45 @@ void UTheatreAnimTake::SetTakeActiveState(bool bNewActive)
 	}
 }
 
+void UTheatreAnimTake::RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap)
+{
+	Super::RetargetFilePaths(Remap);
+	LastImportedTakeFilePath = Remap(LastImportedTakeFilePath);
+	for (TInstancedStruct<FTheatreAnimationSection>& Section : Sections)
+	{
+		if (FTheatreAnimationSection* AnimSection = Section.GetMutablePtr())
+		{
+			const FString OldPath = AnimSection->AnimationFilePath;
+			AnimSection->AnimationFilePath = Remap(OldPath);
+
+			// AddSection names a section after its file; a section still carrying that name follows the file.
+			if (AnimSection->Name == FName(FPaths::GetCleanFilename(OldPath)))
+			{
+				AnimSection->Name = FName(FPaths::GetCleanFilename(AnimSection->AnimationFilePath));
+			}
+		}
+	}
+}
+
+void UTheatreAnimTake::OnShotSplit(int32 CutOffset, bool bSecondPart, const FString& ShotFolder)
+{
+	Super::OnShotSplit(CutOffset, bSecondPart, ShotFolder);
+	if (bSecondPart && !GetTakeUsdPath().IsEmpty())
+	{
+		TimeOffset -= CutOffset;
+	}
+}
+
 void UTheatreAnimTake::SetTakeUsdPath(const FString& NewUsdPath)
 {
 	FString InPath = NewUsdPath;
 	FPaths::NormalizeFilename(InPath);
-	
+
+	// Another file's times are its own: an offset kept for the previous one doesn't apply to it.
+	if (InPath != GetTakeUsdPath())
+	{
+		TimeOffset = 0.f;
+	}
 	Super::SetTakeUsdPath(InPath);
 }
 

@@ -405,6 +405,9 @@ namespace TheatreRouteTraversal
 		double StartYawDeg = 0.0;
 		double TurnRateDegS = 0.0;
 		double Leg1StartSpeedCmS = 0.0;
+		/** Doc 103 (pre-shot start): the shot second START is LEFT at, <= 0 (TheatreRouteInStride::SnapStartSeconds). Every solve of this
+		 *  request is shifted by it (TheatreGenAnimSolver::ShiftSolveTimes), so its times stay shot-relative. 0 = every take before doc 103. */
+		double StartTimeSec = 0.0;
 		FBox SearchBox = FBox(ForceInit);
 		/** Optional: a solve's marks -> their driven points (the bake's IndexDrivenMarks); false + an error stops the solve. Unset = the
 		 *  preview's rule (a non-PASS mark that maps to exactly one driven point; a PASS gets none). */
@@ -453,7 +456,14 @@ namespace TheatreRouteTraversal
 		 *  value the bake records (X5) so a flipped decision reads the take out of date. */
 		TArray<FString> MarkDecisions;
 		FString DecisionFingerprint;
+		/** Doc 103 review: every solve of this take was re-timed by TheatreGenAnimSolver::ApplyStopRampAcrossPass (the take has a pre-shot
+		 *  start or an onArrival turn - UsesStopRampAcrossPass). The bake's re-run reads it to solve the same way. */
+		bool bStopRampAcrossPass = false;
 	};
+
+	/** Doc 103 review: the scope of TheatreGenAnimSolver::ApplyStopRampAcrossPass - a take with a pre-shot start (InStartTimeSec < 0) or
+	 *  a first beat of a mark after START that is an onArrival turn. False for every other take (their solves are unchanged). */
+	bool UsesStopRampAcrossPass(double InStartTimeSec, const TArray<TheatreRouteTiming::FMarkInput>& InTimingMarks);
 
 	/** The solve (see the file header). Out.bOk false = FailedStage / Message (and Out.Traversals still says what each item was). */
 	void SolveRouteTake(const FRouteSolveRequest& Req, FRouteSolveResult& Out);

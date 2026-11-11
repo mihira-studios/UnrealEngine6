@@ -284,6 +284,25 @@ void UTheatreRouteTake::ApplySummary(const TSharedPtr<FJsonObject>& Summary, dou
 			}
 		}
 	}
+	// Doc 99 H6: a held prop take's holds (take_summary `held_by`); absent (an older summary) = not held.
+	HeldBy.Reset();
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Holds = nullptr;
+		if (Summary->TryGetArrayField(TEXT("held_by"), Holds) && Holds)
+		{
+			for (const TSharedPtr<FJsonValue>& HoldValue : *Holds)
+			{
+				const TSharedPtr<FJsonObject>* HoldObj = nullptr;
+				if (HoldValue.IsValid() && HoldValue->TryGetObject(HoldObj) && HoldObj && HoldObj->IsValid())
+				{
+					FTheatreRouteTakeHeldBy& Entry = HeldBy.AddDefaulted_GetRef();
+					Entry.Hold = ReadStringOrEmpty(*HoldObj, TEXT("hold"));
+					Entry.Holder = ReadStringOrEmpty(*HoldObj, TEXT("holder"));
+					Entry.Joint = ReadStringOrEmpty(*HoldObj, TEXT("joint"));
+				}
+			}
+		}
+	}
 	InputHash = ReadStringOrEmpty(Summary, TEXT("input_hash"));
 	IslandId = ReadStringOrEmpty(Summary, TEXT("island_id"));
 	double IslandSizeNumber = 0.0;
@@ -403,6 +422,8 @@ namespace TheatreRoute
 		TWeakObjectPtr<AUsdStageActor> BoundStageActor;
 		FTSTicker::FDelegateHandle CoalesceTickHandle;
 		bool bRefreshPending = false;
+		/** DeferRefresh: a Record batch owes this shot ONE refresh (FlushDeferredRefreshes); notice-driven refreshes wait for it. */
+		bool bRefreshDeferred = false;
 	};
 	static TMap<UTheatreShots*, FShotRouteRuntime> GRouteShotRuntime;
 
@@ -657,10 +678,12 @@ namespace TheatreRoute
 						// Doc 95 C4: a take that baked a paired beat carries ";pair=...;pairs=<md5>" (pair = CODE key, pairs = the catalogue,
 						// a settings key) - compared against the current code version and catalogue hash. Unpaired: unchanged.
 						// Doc 95 "As built (get-up)": a victim that baked its get-up carries ";getup=" (a CODE key), last. Stays down: unchanged.
-						const FString CurrentFull = TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(CurrentWithTraversals,
+						// Doc 103: a take that baked a pre-shot start / turn on arrival carries ";stride=" (a CODE key), last. Others: unchanged.
+						const FString CurrentFull = TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(CurrentWithTraversals,
 							TheatreGenAnim::RouteFingerprintHasSync(Take->GetBakeSolverFingerprint())),
 							TheatreGenAnim::RouteFingerprintHasPairs(Take->GetBakeSolverFingerprint())),
-							TheatreGenAnim::RouteFingerprintHasGetUp(Take->GetBakeSolverFingerprint()));
+							TheatreGenAnim::RouteFingerprintHasGetUp(Take->GetBakeSolverFingerprint())),
+							TheatreGenAnim::RouteFingerprintHasStride(Take->GetBakeSolverFingerprint()));
 						const TheatreGenAnim::FSolverDrift Drift = TheatreGenAnim::CompareSolverFingerprints(Take->GetBakeSolverFingerprint(), CurrentFull);
 						Take->ApplySolverDrift(Drift.bDrift, Drift.bBakeCodeChanged, Drift.Reason);
 						NumDrifted += Drift.bDrift ? 1 : 0;
@@ -700,9 +723,9 @@ namespace TheatreRoute
 			return;
 		}
 		FShotRouteRuntime* RT = GRouteShotRuntime.Find(Shot);
-		if (!RT || RT->bRefreshPending)
+		if (!RT || RT->bRefreshPending || RT->bRefreshDeferred)
 		{
-			return;
+			return; // a deferred shot is refreshed once by FlushDeferredRefreshes, which reads every change made before it
 		}
 		RT->bRefreshPending = true;
 		const uint32 SerialAtNotice = GRouteRefreshSerial;
@@ -711,11 +734,13 @@ namespace TheatreRoute
 			{
 				if (UTheatreShots* TickShot = WeakShot.Get())
 				{
+					bool bDeferred = false;
 					if (FShotRouteRuntime* TickRT = GRouteShotRuntime.Find(TickShot))
 					{
 						TickRT->bRefreshPending = false;
+						bDeferred = TickRT->bRefreshDeferred;
 					}
-					if (GRouteRefreshSerial == SerialAtNotice)
+					if (GRouteRefreshSerial == SerialAtNotice && !bDeferred)
 					{
 						RefreshProjection(TickShot);
 					}
@@ -744,6 +769,7 @@ namespace TheatreRoute
 
 		FShotRouteRuntime& RT = GRouteShotRuntime.FindOrAdd(Shot);
 		RT.bRefreshPending = false;
+		RT.bRefreshDeferred = false; // the load's own refresh below pays it
 		if (RT.PrimChangedHandle.IsValid())
 		{
 			if (AUsdStageActor* PriorStageActor = RT.BoundStageActor.Get())
@@ -790,6 +816,43 @@ namespace TheatreRoute
 		}
 		GRouteShotRuntime.Remove(Shot);
 		Shot->RouteTakes.Reset();
+	}
+
+	bool DeferRefresh(UTheatreShots* Shot)
+	{
+		FShotRouteRuntime* RT = Shot ? GRouteShotRuntime.Find(Shot) : nullptr;
+		if (!RT)
+		{
+			return false; // not a loaded shot: the caller refreshes now, as before
+		}
+		RT->bRefreshDeferred = true;
+		return true;
+	}
+
+	void FlushDeferredRefreshes()
+	{
+		TArray<UTheatreShots*> Owed;
+		for (TPair<UTheatreShots*, FShotRouteRuntime>& Pair : GRouteShotRuntime)
+		{
+			if (Pair.Value.bRefreshDeferred)
+			{
+				Pair.Value.bRefreshDeferred = false; // cleared first: the refresh reads every write made before it
+				Owed.Add(Pair.Key);
+			}
+		}
+		for (UTheatreShots* Shot : Owed)
+		{
+			UE_LOG(LogTheatreRouteTake, Log, TEXT("route refresh: the deferred batch refresh runs now"));
+			RefreshProjection(Shot);
+		}
+	}
+
+	void DiscardDeferredRefreshes()
+	{
+		for (TPair<UTheatreShots*, FShotRouteRuntime>& Pair : GRouteShotRuntime)
+		{
+			Pair.Value.bRefreshDeferred = false;
+		}
 	}
 
 	UTheatreRouteTake* FindTakeByPath(const UTheatreShots* Shot, const FString& TakePath)

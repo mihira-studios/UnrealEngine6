@@ -16,6 +16,7 @@
 #include "Blocking/TheatreRouteSyncPlanner.h"
 #include "Blocking/TheatreRouteTiming.h"
 #include "Blocking/TheatreRouteTraversal.h"
+#include "Blocking/TheatreRouteInStride.h"
 #include "Blocking/TheatreShotSimCommon.h"
 #include "Components/TheatreNavDriverComponent.h"
 #include "Dom/JsonObject.h"
@@ -654,6 +655,31 @@ namespace TheatreRouteSolvePreview
 			}
 			Request.StepSeconds = Fps > 0.0 ? 1.0 / (Fps * TheatreShotSim::GSubsteps) : 0.0;
 		}
+		// Doc 103 (PRE-SHOT START): START's start_seconds, snapped to the bake's step (24 fps when the rate is unknown, as the jump rule);
+		// absent on every other take, which then solves exactly as before. The combinations the bake refuses are refused here too.
+		double PreShotStartSec = 0.0;
+		{
+			const TSharedPtr<FJsonObject> StartMark = (*MarkValues)[0].IsValid() ? (*MarkValues)[0]->AsObject() : nullptr;
+			double Authored = 0.0;
+			if (StartMark.IsValid() && ReadNumber(StartMark, TEXT("start_seconds"), Authored) && Authored < 0.0)
+			{
+				const double Step = Request.StepSeconds > 0.0 ? Request.StepSeconds : 1.0 / (24.0 * TheatreShotSim::GSubsteps);
+				PreShotStartSec = TheatreRouteInStride::SnapStartSeconds(Authored, Step);
+				const bool bPaired = PairPayloads.Num() > 0 || TimingMarks.ContainsByPredicate([](const TheatreRouteTiming::FMarkInput& M)
+				{
+					return M.Beats.ContainsByPredicate([](const TheatreRouteTiming::FBeatInput& B) { return B.Kind == TEXT("paired"); });
+				});
+				const TCHAR* Code = TimingMarks[0].Beats.Num() > 0 ? TheatreRouteInStride::GCodeStartBeats
+					: MarkSyncs.Num() > 0 ? TheatreRouteInStride::GCodeWithSync : bPaired ? TheatreRouteInStride::GCodeWithPair : nullptr;
+				if (Code)
+				{
+					return Emit(MakeFailure(TEXT("preshot"), FString::Printf(TEXT("%s: START leaves %.2f s before the shot, which this take cannot do yet (%s) - clear the pre-shot start or that."),
+						Code, -PreShotStartSec, Code == TheatreRouteInStride::GCodeStartBeats ? TEXT("START has beats")
+						: Code == TheatreRouteInStride::GCodeWithSync ? TEXT("it has an \"Arrive with\" mark") : TEXT("it has a takedown"))));
+				}
+				Request.StartTimeSec = PreShotStartSec;
+			}
+		}
 		// Doc 95 "As built (arrive facing + proposal victim)" (lead 2026-10-25 on the attacker turning in place before its punch: "we should
 		// theoretically be able to blend to the correct pose faster than stand about a bit and then punch"): a takedown attacker walks into
 		// its contact mark through an implicit approach point behind it on the derived facing, so it arrives facing the victim and the
@@ -829,6 +855,33 @@ namespace TheatreRouteSolvePreview
 		const TheatreRouteTiming::FTwoPassResult& TwoPass = Route.TwoPass;
 		const TheatreRouteTiming::FTakePlan& TimingPlan = TwoPass.Plan;
 		const TheatreGenAnimSolver::FSolveResult& Solved = Solve.Solved;
+		// Doc 103: what the bake cannot play before the shot's first frame (PRESHOT_PAST_MARK) - refused with the bake's own sentence.
+		if (PreShotStartSec < 0.0)
+		{
+			TArray<FString> Names;
+			for (const TheatreRouteTiming::FMarkPlan& P : TimingPlan.Marks)
+			{
+				Names.Add(P.Name);
+			}
+			const FString PastMark = TheatreRouteInStride::CheckPreShotSolve(Solved, Names);
+			if (!PastMark.IsEmpty())
+			{
+				return Emit(MakeFailure(TEXT("preshot"), PastMark, &Solved.Warnings));
+			}
+		}
+		// Doc 103 s3: an explicit gait solved far outside its band - refused here, in plain words, instead of a 14x-walk solve that fails
+		// in the bake. Additive JSON (refusals[] and legs[].infeasible_reason), only when it happens.
+		TArray<FString> InfeasibleRefusals;
+		TMap<int32, FString> InfeasibleByLeg;
+		for (int32 I = 1; I < Solved.Legs.Num() && I < TimingPlan.Marks.Num(); ++I)
+		{
+			const TOptional<FString> Why = TheatreRouteInStride::DescribeInfeasibleLeg(I, TimingPlan.Marks[I - 1].Name, TimingPlan.Marks[I].Name, Solved.Legs[I], Solve.Params.Gaits);
+			if (Why.IsSet())
+			{
+				InfeasibleRefusals.Add(*Why);
+				InfeasibleByLeg.Add(I, *Why);
+			}
+		}
 		// Doc 89a X4: an INVALID traversal is ignored (its leg solved plainly) and says so; a used one is timed (traversals[] below).
 		TSet<int32> MarksWithIgnoredTraversal;
 		for (const TheatreRouteTraversal::FTakeTraversal& Item : Route.Traversals.Items)
@@ -866,6 +919,14 @@ namespace TheatreRouteSolvePreview
 		R->SetNumberField(TEXT("navmesh_run_up_growth_cm"), RunUpGrowthCm); // doc 85: the build area's growth for run-ups (same as the bake's)
 		R->SetNumberField(TEXT("predicted_total_seconds"), Solved.Marks.Last().DepartureTimeSec);
 		R->SetNumberField(TEXT("solve_passes"), TwoPass.NumSolves); // doc 82: 2 = the arrival headings timed a turn and the take was re-solved
+		if (PreShotStartSec < 0.0)
+		{
+			R->SetNumberField(TEXT("start_seconds"), PreShotStartSec); // doc 103, additive: the snapped pre-shot departure
+		}
+		if (InfeasibleRefusals.Num() > 0)
+		{
+			R->SetField(TEXT("refusals"), JStrArray(InfeasibleRefusals)); // doc 103 s3, additive: a set time no gait can honestly walk
+		}
 
 		TArray<FString> Warnings, CornerLog;
 		for (const FString& W : Solved.Warnings)
@@ -915,7 +976,11 @@ namespace TheatreRouteSolvePreview
 				L->SetBoolField(TEXT("pair_slowed"), true); // doc 95 Q2, additive: only on the attacker's slowed last leg
 			}
 			L->SetBoolField(TEXT("outside_gait_band"), Leg.bOutsideGaitBand);
-			L->SetBoolField(TEXT("infeasible"), Leg.bInfeasible);
+			L->SetBoolField(TEXT("infeasible"), Leg.bInfeasible || InfeasibleByLeg.Contains(I));
+			if (const FString* Why = InfeasibleByLeg.Find(I))
+			{
+				L->SetStringField(TEXT("infeasible_reason"), *Why); // doc 103 s3, additive
+			}
 			L->SetNumberField(TEXT("start_speed_cm_s"), Leg.StartSpeedCmS);
 			L->SetNumberField(TEXT("end_speed_cm_s"), Leg.EndSpeedCmS);
 			TArray<FString> LW;

@@ -23,9 +23,14 @@
 #include "TimelineObjects/TheatreScene.h"
 #include "Widgets/STimelineShotSection.h"
 #include "Widgets/SNewShotDialog.h"
+#include "Widgets/SRenameShotDialog.h"
+#include "Widgets/STheatreConfirmDialog.h"
+#include "Widgets/STheatreDetailTooltip.h"
 #include "Editor.h"
 
 #include "Framework/Application/SlateApplication.h"
+#include "Framework/Notifications/NotificationManager.h"
+#include "Widgets/Notifications/SNotificationList.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreTakeRow, Log, All);
 
@@ -103,7 +108,100 @@ int32 STakeRow::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometr
 	
 	bWasRecentlyDrawn = true;
 	
-	return SPanel::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
+	const int32 SectionLayer = SPanel::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
+
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	if (!TSS)
+	{
+		return SectionLayer;
+	}
+	const STimeSlider::FScrubRangeToScreen RangeToScreen(TSS->GetViewRange(), AllottedGeometry.GetLocalSize());
+
+	//Shades, ghosts and halos go over the sections: adjacent bars touch, so anything under a bar is covered by its
+	//neighbour, and a bar clips its own painting to its bounds. Shades sit a layer below the outlines drawn on them
+	const int32 ShadeLayer = SectionLayer + 1;
+	const int32 OverlayLayer = SectionLayer + 2;
+	FArrangedChildren ArrangedSections(EVisibility::Visible);
+	ArrangeChildren(AllottedGeometry, ArrangedSections);
+	for (int32 Index = 0; Index < ArrangedSections.Num(); ++Index)
+	{
+		const FArrangedWidget& Arranged = ArrangedSections[Index];
+		const TSharedRef<STrackAreaWidget> Section = StaticCastSharedRef<STrackAreaWidget>(Arranged.Widget);
+		const FVector2f BarPosition = FVector2f(AllottedGeometry.AbsoluteToLocal(Arranged.Geometry.GetAbsolutePosition()));
+		const FVector2f BarSize = FVector2f(Arranged.Geometry.GetLocalSize());
+
+		if (const TOptional<TRange<FFrameNumber>> Pending = Section->GetPendingRange())
+		{
+			const float PendingStart = FMath::Max(RangeToScreen.InputToLocalX(Pending->GetLowerBoundValue()), BarPosition.X);
+			const float PendingEnd = FMath::Min(RangeToScreen.InputToLocalX(Pending->GetUpperBoundValue()), BarPosition.X + BarSize.X);
+			if (PendingEnd > PendingStart)
+			{
+				FSlateDrawElement::MakeBox(
+					OutDrawElements,
+					ShadeLayer,
+					AllottedGeometry.ToPaintGeometry(FVector2f(PendingEnd - PendingStart, BarSize.Y), FSlateLayoutTransform(FVector2f(PendingStart, BarPosition.Y))),
+					FTheatreAppStyle::Get().GetBrush("Theatre.Timeline.Section.Pending"),
+					ESlateDrawEffect::None,
+					FTheatreAppStyle::Get().GetColor("Theatre.Colours.SectionPending")
+				);
+			}
+		}
+
+		if (const TOptional<TRange<FFrameNumber>> Ghost = Section->GetGhostRange())
+		{
+			const float GhostStart = RangeToScreen.InputToLocalX(Ghost->GetLowerBoundValue());
+			const float GhostEnd = RangeToScreen.InputToLocalX(Ghost->GetUpperBoundValue());
+			FSlateDrawElement::MakeBox(
+				OutDrawElements,
+				OverlayLayer,
+				AllottedGeometry.ToPaintGeometry(FVector2f(GhostEnd - GhostStart, BarSize.Y), FSlateLayoutTransform(FVector2f(GhostStart, BarPosition.Y))),
+				FTheatreAppStyle::Get().GetBrush("Theatre.Timeline.Section.Ghost"),
+				ESlateDrawEffect::None,
+				FLinearColor::Transparent
+			);
+		}
+
+		if (Section->ShowsHalo())
+		{
+			//Each ring is centred on the bar's edge: grown by half its band so the band straddles it
+			const int32 HaloPasses = (int32)FTheatreAppStyle::Get().GetFloat("Theatre.Timeline.Section.HaloPasses");
+			for (int32 Pass = 0; Pass < HaloPasses; ++Pass)
+			{
+				const FSlateBrush* Ring = FTheatreAppStyle::Get().GetBrush(*FString::Printf(TEXT("Theatre.Timeline.Section.Halo%d"), Pass));
+				const float Grow = Ring->OutlineSettings.Width * 0.5f;
+				FSlateDrawElement::MakeBox(
+					OutDrawElements,
+					OverlayLayer,
+					AllottedGeometry.ToPaintGeometry(BarSize + FVector2f(2.f * Grow), FSlateLayoutTransform(BarPosition - FVector2f(Grow))),
+					Ring,
+					ESlateDrawEffect::None,
+					FLinearColor::Transparent
+				);
+			}
+		}
+	}
+
+	if (!InsertionMarker.IsSet())
+	{
+		return OverlayLayer;
+	}
+
+	//Drop line over the sections, full lane height
+	const float MarkerX = RangeToScreen.InputToLocalX(InsertionMarker.GetValue());
+	TArray<FVector2D> LinePoints;
+	LinePoints.Add(FVector2D(0.f, 0.f));
+	LinePoints.Add(FVector2D(0.f, AllottedGeometry.GetLocalSize().Y));
+	FSlateDrawElement::MakeLines(
+		OutDrawElements,
+		OverlayLayer + 1,
+		AllottedGeometry.ToPaintGeometry(FVector2f(1.f, 1.f), FSlateLayoutTransform(FVector2f(MarkerX, 0.f))),
+		LinePoints,
+		ESlateDrawEffect::None,
+		FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent"),
+		true,
+		2.f
+	);
+	return OverlayLayer + 1;
 }
 
 float STakeRow::GetVerticalPosition() const
@@ -125,6 +223,20 @@ void STakeRow::RemoveSection(const TSharedRef<STrackAreaWidget>& Section)
 void STakeRow::ClearAllSections()
 {
 	Children.Empty();
+}
+
+TSharedPtr<STrackAreaWidget> STakeRow::FindSectionAt(const FVector2D& ScreenPosition) const
+{
+	//Last arranged is drawn on top, so search back to front
+	for (int32 WidgetIndex = Children.Num() - 1; WidgetIndex >= 0; --WidgetIndex)
+	{
+		const TSharedRef<STrackAreaWidget>& Widget = Children[WidgetIndex].Widget;
+		if (Widget->GetVisibility().IsHitTestVisible() && Widget->GetCachedGeometry().IsUnderLocation(ScreenPosition))
+		{
+			return Widget;
+		}
+	}
+	return nullptr;
 }
 
 STakeRow::FSlot::FSlot(const TSharedPtr<STrackAreaWidget>& InWidget)
@@ -412,6 +524,10 @@ FReply SOutlinerTakeRow::AddSection() const
 
 SOutlinerShotsRow::~SOutlinerShotsRow()
 {
+	if (UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr)
+	{
+		TSS->OnSceneDraftChanged.Remove(SceneDraftChangedHandle);
+	}
 	if (TakeRow && TakeRow->GetParentWidget())
 	{
 		StaticCastSharedPtr<STimelineTrackArea>(TakeRow->GetParentWidget())->RemoveLane(TakeRow);
@@ -427,6 +543,7 @@ void SOutlinerShotsRow::Construct(FArguments Args, TSharedPtr<STimelineTrackArea
 			TSS->LoadScene();
 		
 		WeakScene = TSS->GetScene();
+		SceneDraftChangedHandle = TSS->OnSceneDraftChanged.AddSP(this, &SOutlinerShotsRow::RefreshRow);
 	}
 
 	// A NULL SCENE IS A SUPPORTED STATE HERE, AND IT WAS NOT.
@@ -447,7 +564,29 @@ void SOutlinerShotsRow::Construct(FArguments Args, TSharedPtr<STimelineTrackArea
 		.Padding(FMargin(20.f, 0.f, 0.f, 0.f))
 		[
 			SNew(STheatreOutlineRow)
+			.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Scene"))
+			.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.Accent")))
 			.Label(SceneLabel)
+			.Subline_Lambda([this]()
+			{
+				// The scene as drafted: what the row shows right now.
+				int32 ShotCount = 0;
+				int32 FrameCount = 0;
+				if (WeakScene.IsValid())
+				{
+					for (const UTheatreShots* Shot : WeakScene->GetShots())
+					{
+						if (Shot)
+						{
+							++ShotCount;
+							FrameCount += Shot->GetFrameCount();
+						}
+					}
+				}
+				return FText::Format(NSLOCTEXT("TheatreTimeline", "SceneRowSubline", "{0} {0}|plural(one=shot,other=shots) \u00B7 {1} {1}|plural(one=frame,other=frames)"),
+					ShotCount, FrameCount);
+			})
+			.MinHeight(FTheatreAppStyle::Get().GetFloat("Theatre.Timeline.SceneShotRowHeight"))
 			.Trailing()
 			[
 				SNew(STheatreIconButton) // Add Shots Button
@@ -458,6 +597,7 @@ void SOutlinerShotsRow::Construct(FArguments Args, TSharedPtr<STimelineTrackArea
 				.CornerRadius(6.f)
 				.IconColor(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary")))
 				.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Plus"))
+				.ToolTip(STheatreDetailTooltip::MakeText(NSLOCTEXT("TheatreTimeline", "AddShotToolTip", "Add a shot to the end of the sequence.")))
 				.OnClicked(this, &SOutlinerShotsRow::AddShot)
 			]
 		]
@@ -481,6 +621,8 @@ TSharedPtr<STakeRow> SOutlinerShotsRow::GetTakeRow()
 void SOutlinerShotsRow::RefreshRow()
 {
 	TakeRow->ClearAllSections();
+	TakeRow->SetInsertionMarker({});
+	DrawnShots.Reset();
 	
 	// Same guard, same reason - RefreshRow runs from Construct and again on every scene change,
 	// so it reaches a null WeakScene by exactly the route Construct does.
@@ -491,15 +633,29 @@ void SOutlinerShotsRow::RefreshRow()
 
 	if (UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>())
 	{
+		// The scene layout the playlist uses; a block covers its shot's frames up to the end of the last one, so
+		// neighbouring blocks touch.
+		TSS->RecomputeShotStartFrame();
 		TArray<TObjectPtr<UTheatreShots>> Shots = WeakScene->GetShots();
-		int32 PrevEndFrame = -1;
-		for (TObjectPtr<UTheatreShots> Shot : Shots)
+		for (int32 ShotIndex = 0; ShotIndex < Shots.Num(); ++ShotIndex)
 		{
-			int32 StartFr = PrevEndFrame + 1;			
-			int32 EndFr = StartFr + (int32)(24.0f * Shot->ShotDuration) - 1;
-			TakeRow->AddSection(SNew(STimelineShotSection, Shot).Start(StartFr).End(EndFr));
-			Shot->StartFrame = StartFr;
-			PrevEndFrame = EndFr;
+			TObjectPtr<UTheatreShots> Shot = Shots[ShotIndex];
+			const int32 StartFr = Shot->StartFrame.Value;
+			const int32 EndFr = StartFr + Shot->GetFrameCount();
+			TakeRow->AddSection(SNew(STimelineShotSection, Shot)
+				.Start(StartFr)
+				.End(EndFr)
+				.bCanMoveEarlier(ShotIndex > 0)
+				.bCanMoveLater(ShotIndex < Shots.Num() - 1)
+				.OnDragged(this, &SOutlinerShotsRow::OnShotDragged)
+				.OnDragCancelled(this, &SOutlinerShotsRow::OnShotDragCancelled)
+				.OnMoveRequested(this, &SOutlinerShotsRow::OnShotMoveRequested)
+				.OnDeleteRequested(this, &SOutlinerShotsRow::OnShotDeleteRequested)
+				.OnDuplicateRequested(this, &SOutlinerShotsRow::OnShotDuplicateRequested)
+				.OnRenameRequested(this, &SOutlinerShotsRow::OnShotRenameRequested)
+				.OnSplitRequested(this, &SOutlinerShotsRow::OnShotSplitRequested)
+				.OnResized(this, &SOutlinerShotsRow::OnShotResized));
+			DrawnShots.Add({Shot, StartFr, EndFr});
 		}
 	}
 }
@@ -538,7 +694,206 @@ FReply SOutlinerShotsRow::AddShot()
 	// Show it (modal is typical for parameter dialogs in editor tools)
 	FSlateApplication& SlateApp = FSlateApplication::Get();	
 	SlateApp.AddModalWindow(Window, nullptr, false);
-	
-	RefreshRow();
+
+	// An added shot redraws the row through OnSceneDraftChanged.
 	return FReply::Handled();
+}
+
+void SOutlinerShotsRow::OnShotDragged(UTheatreShots* Shot, FFrameNumber CentreFrame, bool bDropped)
+{
+	FFrameNumber MarkerFrame;
+	const int32 DropIndex = GetDropIndex(Shot, CentreFrame, MarkerFrame);
+	if (!bDropped)
+	{
+		TakeRow->SetInsertionMarker(MarkerFrame);
+		return;
+	}
+
+	TakeRow->SetInsertionMarker({});
+	MoveShotTo(Shot, DropIndex);
+}
+
+void SOutlinerShotsRow::OnShotDragCancelled(UTheatreShots* Shot)
+{
+	TakeRow->SetInsertionMarker({});
+}
+
+void SOutlinerShotsRow::OnShotMoveRequested(UTheatreShots* Shot, int32 Delta)
+{
+	if (!WeakScene.IsValid() || !Shot)
+	{
+		return;
+	}
+	const int32 Index = WeakScene->GetShots().IndexOfByKey(Shot);
+	if (Index != INDEX_NONE)
+	{
+		MoveShotTo(Shot, Index + Delta);
+	}
+}
+
+int32 SOutlinerShotsRow::GetDropIndex(const UTheatreShots* Shot, FFrameNumber CentreFrame, FFrameNumber& OutMarkerFrame) const
+{
+	//Every other shot whose middle the dragged centre has passed ends up before it
+	int32 DropIndex = 0;
+	bool bAnyOther = false;
+	for (const FDrawnShot& Other : DrawnShots)
+	{
+		if (Other.Shot.Get() == Shot)
+		{
+			continue;
+		}
+		if (!bAnyOther)
+		{
+			OutMarkerFrame = Other.Start;
+			bAnyOther = true;
+		}
+		if (CentreFrame > Other.Start + (Other.End - Other.Start) / 2)
+		{
+			++DropIndex;
+			OutMarkerFrame = Other.End;
+		}
+	}
+	return DropIndex;
+}
+
+void SOutlinerShotsRow::MoveShotTo(UTheatreShots* Shot, int32 NewIndex)
+{
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	if (!TSS || !WeakScene.IsValid() || !Shot)
+	{
+		return;
+	}
+	if (WeakScene->GetShots().IndexOfByKey(Shot) == NewIndex)
+	{
+		RefreshRow();
+		return;
+	}
+
+	FText Error;
+	if (!TSS->DraftMoveShot(Shot, NewIndex, &Error))
+	{
+		UE_LOG(LogTheatreTakeRow, Error, TEXT("Move %s failed: %s"), *Shot->ShotName.ToString(), *Error.ToString());
+		ShowFailureToast(FText::Format(NSLOCTEXT("TheatreTimeline", "MoveShotFailed", "Couldn't move {0}: {1}"),
+			FText::FromName(Shot->ShotName), Error));
+	}
+
+	RefreshRow();
+}
+
+void SOutlinerShotsRow::OnShotDeleteRequested(UTheatreShots* Shot)
+{
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	if (!TSS || !Shot)
+	{
+		return;
+	}
+
+	const FText ShotLabel = FText::FromName(Shot->ShotName);
+	const bool bConfirmed = STheatreConfirmDialog::Ask(
+		NSLOCTEXT("TheatreTimeline", "DeleteShotWindowTitle", "Delete Shot"),
+		FText::Format(NSLOCTEXT("TheatreTimeline", "DeleteShotConfirmTitle", "Delete shot {0}?"), ShotLabel),
+		NSLOCTEXT("TheatreTimeline", "DeleteShotConfirmMessage", "It leaves the sequence now and the gap closes. Its USD files stay on disk as they are. When you apply your scene edits its Unreal asset is deleted, and its takes and sections with it. Until then, Discard brings it back."),
+		NSLOCTEXT("TheatreTimeline", "DeleteShotConfirmButton", "Delete"),
+		/*bDestructive*/ true);
+	if (!bConfirmed)
+	{
+		return;
+	}
+
+	FText Error;
+	if (!TSS->DraftDeleteShot(Shot, &Error))
+	{
+		UE_LOG(LogTheatreTakeRow, Error, TEXT("Delete %s: %s"), *ShotLabel.ToString(), *Error.ToString());
+		ShowFailureToast(FText::Format(NSLOCTEXT("TheatreTimeline", "DeleteShotFailed", "Delete {0}: {1}"), ShotLabel, Error));
+	}
+
+	RefreshRow();
+}
+
+void SOutlinerShotsRow::OnShotDuplicateRequested(UTheatreShots* Shot)
+{
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	if (!TSS || !Shot)
+	{
+		return;
+	}
+
+	FText Error;
+	if (!TSS->DraftDuplicateShot(Shot, &Error))
+	{
+		UE_LOG(LogTheatreTakeRow, Error, TEXT("Duplicate %s: %s"), *Shot->ShotName.ToString(), *Error.ToString());
+		ShowFailureToast(FText::Format(NSLOCTEXT("TheatreTimeline", "DuplicateShotFailed", "Couldn't duplicate {0}: {1}"),
+			FText::FromName(Shot->ShotName), Error));
+	}
+
+	RefreshRow();
+}
+
+void SOutlinerShotsRow::OnShotRenameRequested(UTheatreShots* Shot)
+{
+	if (!Shot)
+	{
+		return;
+	}
+
+	TSharedRef<SWindow> Window = SNew(SWindow)
+		.Title(NSLOCTEXT("TheatreTimeline", "RenameShotWindowTitle", "Rename Shot"))
+		.SizingRule(ESizingRule::Autosized)
+		.SupportsMinimize(false)
+		.SupportsMaximize(false)
+		.IsTopmostWindow(true);
+	Window->SetContent(SNew(SRenameShotDialog, Shot).ParentWindow(Window));
+	// A rename redraws the row through OnSceneDraftChanged.
+	FSlateApplication::Get().AddModalWindow(Window, nullptr, false);
+}
+
+void SOutlinerShotsRow::OnShotSplitRequested(UTheatreShots* Shot)
+{
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	if (!TSS || !Shot)
+	{
+		return;
+	}
+
+	// The playhead is a scene frame; the cut is the same frame in the shot's own frames.
+	const FFrameNumber CutFrame = Shot->ShotStartFrame + (TSS->GetCurrentFrame() - Shot->StartFrame);
+	FText Error;
+	if (!TSS->DraftSplitShot(Shot, CutFrame, &Error))
+	{
+		UE_LOG(LogTheatreTakeRow, Error, TEXT("Split %s at %d: %s"), *Shot->ShotName.ToString(), CutFrame.Value, *Error.ToString());
+		ShowFailureToast(FText::Format(NSLOCTEXT("TheatreTimeline", "SplitShotFailed", "Couldn't split {0}: {1}"),
+			FText::FromName(Shot->ShotName), Error));
+	}
+
+	RefreshRow();
+}
+
+void SOutlinerShotsRow::OnShotResized(UTheatreShots* Shot, int32 NewFrameCount)
+{
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	if (!TSS || !Shot)
+	{
+		return;
+	}
+
+	FText Error;
+	if (!TSS->DraftResizeShot(Shot, NewFrameCount, &Error))
+	{
+		UE_LOG(LogTheatreTakeRow, Error, TEXT("Resize %s to %d frames: %s"), *Shot->ShotName.ToString(), NewFrameCount, *Error.ToString());
+		ShowFailureToast(FText::Format(NSLOCTEXT("TheatreTimeline", "ResizeShotFailed", "Couldn't resize {0}: {1}"),
+			FText::FromName(Shot->ShotName), Error));
+	}
+
+	RefreshRow();
+}
+
+void SOutlinerShotsRow::ShowFailureToast(const FText& Message) const
+{
+	FNotificationInfo Info(Message);
+	Info.ExpireDuration = 8.f;
+	Info.bUseSuccessFailIcons = true;
+	if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+	{
+		Item->SetCompletionState(SNotificationItem::CS_Fail);
+	}
 }

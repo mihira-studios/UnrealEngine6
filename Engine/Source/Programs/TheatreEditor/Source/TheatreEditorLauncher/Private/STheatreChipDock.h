@@ -114,6 +114,9 @@ public:
 
 	/** "Maximize"/restore a displacing panel (a larger slice) - used to prove collision-proofing. */
 	void SetPanelExpanded(FName Id, bool bExpanded);
+
+	/** Change a registered panel's PanelSize and re-lay the dock. */
+	void SetPanelSize(FName Id, float PanelSize);
 	bool IsPanelExpanded(FName Id) const;
 
 	/** Register an action chip that fires OnClicked. */

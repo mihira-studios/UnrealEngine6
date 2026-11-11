@@ -121,6 +121,15 @@ namespace TheatreLevelEnvironment
 	void SyncSky(AUsdStageActor* StageActor);
 
 	/**
+	 * SyncSky for a TIME change: only when the dome's state read at the new time differs from the last one synced this way.
+	 * SyncSky's sky-mesh pass walks every actor, mesh and material slot in the world, and playback changes time every
+	 * frame step - on a large set (cor sc_02, thousands of components) that froze playback for seconds per tick, then the
+	 * timeline's fixed-step catch-up made it spiral (main agent 2026-11-04, Insights trace). Stage / light-rig changes still
+	 * call SyncSky directly.
+	 */
+	void SyncSkyIfChanged(AUsdStageActor* StageActor);
+
+	/**
 	 * One sun and one sky: deletes each template level light (its actor) once the rig has its kind, or once the scene's
 	 * lights live in USD (TheatreDefaultLightRig::HasMarker) - so a "sun" or "sky" deleted from the rig stays deleted.
 	 * A scene that never had the rig keeps them (on), so it does not render black. Returns the rig counts.

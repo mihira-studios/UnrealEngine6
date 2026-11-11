@@ -224,7 +224,8 @@ public:
 	bool AddToCast(const FString& PrimPath);
 	void RemoveFromCast(const FString& PrimPath);
 
-	/** The current shot's prims that are not yet in the cast (UTheatreShots::ShotPrims minus the scene camera). */
+	/** The current shot's prims that are not yet in the cast: UTheatreShots::ShotPrims (character + camera slots) plus every prim with a
+	 *  Route take on the stage, minus the scene camera. Props with no take are reached by Pick in viewport. */
 	TArray<FString> GetCastCandidates() const;
 
 	/** Opening a character's tab also focuses it (FTheatreBlockingShellState::FocusedPrim); the Cast tab (empty) keeps the focus. */

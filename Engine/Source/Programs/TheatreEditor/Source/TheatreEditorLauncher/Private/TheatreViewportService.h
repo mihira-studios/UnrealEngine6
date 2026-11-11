@@ -43,6 +43,8 @@ public:
 		int32 ChipOrder, float ChipWidth, float ChipHeight, FSimpleDelegate OnClicked) override;
 	virtual int32 GetGizmoMode() const override;
 	virtual void SetGizmoMode(int32 InMode) override;
+	virtual int32 GetGizmoCoordSpace() const override;
+	virtual void SetGizmoCoordSpace(int32 InSpace) override;
 	virtual bool GetViewTransform(FVector& OutLocation, FRotator& OutRotation) const override;
 	virtual void SetPilotActor(AActor* InActor) override;
 	virtual void ClearPilotActor() override;
@@ -57,6 +59,7 @@ public:
 	virtual void RegisterGlobalShortcut(FName Id, FName KeyName, bool bCtrl, bool bShift, bool bAlt,
 		FSimpleDelegate OnPressed) override;
 	virtual bool GetDropWorldLocation(const FVector2D& ScreenSpacePosition, FVector& OutWorldLocation) const override;
+	virtual void SetDockPanelSize(FName Id, float PanelSize) override;
 	virtual bool PickSurface(const FVector2D& ScreenSpacePosition, FHitResult& OutHit) const override;
 	//~ End ITheatreViewportService interface
 

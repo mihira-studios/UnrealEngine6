@@ -9,6 +9,7 @@
 #include "Blocking/TheatreNavGroup.h"	// formation baseline: ADR 35 D2 measurement
 #include "Usd/TheatreTakeOffsetWriteBack.h"	// take-animated prim edits -> per-shot offset op
 #include "Usd/TheatrePlaybackBounds.h"	// played-back characters' bounds follow the pose
+#include "Usd/TheatreSceneFormat.h"	// "made with an older Theatre. Upgrade it?" on every stage open
 #include "Physics/TheatreStageCollision.h"	// stage-asset collision policy (doc 78 §3 B)
 #include "TheatreStatics.h"
 #include "TheatreLevelEnvironment.h"
@@ -305,6 +306,10 @@ void FTheatreModule::StartupModule()
 	// No fog, atmosphere or clouds in the level under a Theatre scene (editor start-up level and render child level).
 	TheatreLevelEnvironment::Startup();
 
+	// A sequence older than this Theatre's scene format (doc 105): offer the upgrade however its stage was opened (scene
+	// root, shot root, level load, USD Stage editor), once per sequence per session.
+	TheatreSceneFormat::Startup();
+
 	// Theatre does no physics simulation, so the auto-generated per-bone PhysicsAsset that
 	// FUsdSkelSkeletonTranslator builds for every skinned mesh (FPhysicsAssetUtils::CreateFromSkeletalMesh,
 	// USDSkelSkeletonTranslator.cpp) is pure overhead here - it can dominate stage-load time for any
@@ -354,6 +359,7 @@ void FTheatreModule::ShutdownModule()
 
 	TheatreRecomposeHarness::CancelActiveRun();
 
+	TheatreSceneFormat::Shutdown();
 	TheatreLevelEnvironment::Shutdown();
 
 	AUsdStageActor::OnActorLoaded.Remove(OnUsdStageActorLoadedHandle);

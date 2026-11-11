@@ -1,4 +1,4 @@
-# 93 — Prop and camera animation in choreoGRAPH (PLAN, not built)
+# 93 — Prop and camera animation in choreoGRAPH (BUILT 2026-10-23 - K1-K9, lead build passed; header below is the original plan's)
 
 Status: PLAN, 2026-10-23. Nothing was built, compiled or run. No source file was edited. Every claim about existing code has
 a `file:line`. `theatre_py` paths are relative to `C:\dev\python\theatre_py\python\`. Plugin paths are relative to the plugin

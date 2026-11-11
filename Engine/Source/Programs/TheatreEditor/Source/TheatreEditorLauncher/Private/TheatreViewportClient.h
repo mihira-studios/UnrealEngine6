@@ -116,6 +116,27 @@ public:
 	virtual FVector GetWidgetLocation() const override;
 
 	/**
+	 * Gizmo axes. In Local space (chosen, or forced by Scale mode - FEditorModeTools::GetCoordSystem returns
+	 * Local whenever the widget mode is Scale) the axes are the rotation of the component the gizmo moves:
+	 * the LAST of GatherTransformTargets, standing in for the level editor's "last selected". World space
+	 * defers to the base (identity).
+	 *
+	 * Overridden because the stock Local path (FEditorModeTools::GetCustomCoordinateSystem) does not fit this
+	 * shell: it compares against GLevelEditorModeTools(), whose singleton is created in EditorInit() - which
+	 * Theatre.exe skips, so the first call hits an ensure and builds a level-editor mode manager on the spot -
+	 * and it resolves "last selected" from the typed-element selection, not from the components this client
+	 * actually moves. Reading the frame from the same targets as GetWidgetLocation / InputWidgetDelta keeps
+	 * the drawn axes and the moved thing the same object by construction.
+	 */
+	virtual FMatrix GetWidgetCoordSystem() const override;
+
+	/** Only World and Local are offered: anything else (Parent / Explicit) is stored as World. */
+	virtual void SetWidgetCoordSystemSpace(ECoordSystem NewCoordSystem) override;
+
+	/** The space the user chose (World / Local), NOT the effective one (Scale mode reports Local regardless). */
+	ECoordSystem GetChosenCoordSpace() const;
+
+	/**
 	 * Apply an axis delta to the selected prim(s). The base forwards to the active mode (which does
 	 * nothing for actors); we move the selected actors' root components (or, if only components are
 	 * selected, those components) in world space. USD write-back is deferred to EndTransform so the

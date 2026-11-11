@@ -4,6 +4,7 @@
 
 #include "Editor.h"
 #include "FTheatreAppStyle.h"
+#include "Widgets/STheatreDetailTooltip.h"
 #include "Systems/TheatreTimeline.h"
 #include "TheatreWaypointEditorSubsystem.h"
 #include "TimelineObjects/TheatreWaypointTake.h"
@@ -765,6 +766,15 @@ TSharedRef<SWidget> STheatreWaypointPanel::BuildRow(int32 WaypointIndex)
 
 	const bool bIsFirst = WaypointIndex == 0;
 
+	auto IsBridge = [this, WaypointIndex]()
+	{
+		UTheatreWaypointEditorSubsystem* Editor = GetEditor();
+		UTheatreWaypointTake* Take = GetTake();
+		const TArray<FTheatreWaypoint>* Waypoints = (Editor && Take)
+			? Take->GetWaypoints(Editor->GetActiveSectionIndex()) : nullptr;
+		return Waypoints && Waypoints->IsValidIndex(WaypointIndex) && (*Waypoints)[WaypointIndex].bBridgePoint;
+	};
+
 	return SNew(SHorizontalBox)
 
 		+ SHorizontalBox::Slot()
@@ -776,7 +786,16 @@ TSharedRef<SWidget> STheatreWaypointPanel::BuildRow(int32 WaypointIndex)
 			.WidthOverride(IndexColumnWidth)
 			[
 				SNew(STextBlock)
-				.Text(FText::AsNumber(WaypointIndex + 1))
+				.Text_Lambda([IsBridge, WaypointIndex]()
+				{
+					return IsBridge() ? LOCTEXT("BridgePointIndex", "B") : FText::AsNumber(WaypointIndex + 1);
+				})
+				.ToolTip(STheatreDetailTooltip::MakeText(TAttribute<FText>::CreateLambda([IsBridge]()
+				{
+					return IsBridge()
+						? LOCTEXT("BridgePointTip", "Bridge Point: where this shot was split from the shot next to it. It keeps the path's original bend so the two shots join smoothly. Moving or turning it keeps that bend; removing it drops it.")
+						: FText::GetEmpty();
+				})))
 				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
 				.ColorAndOpacity(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextSecondary"))
 			]

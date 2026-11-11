@@ -188,12 +188,16 @@ namespace TheatreBlockingTies
 		TArray<FString> Selection;
 		/** Character prims with at least one Route take in the shot (any order; already filtered). */
 		TArray<FString> WithTakes;
+		/** Prop and camera prims with at least one Route take in the shot (any order; already filtered). Lead 2026-11-04: "can we at
+		 *  least add all things choreographed into the graph by default? this includes cameras and props with choreograph waypoints".
+		 *  They join after the characters with takes and never take the focus. */
+		TArray<FString> KinematicWithTakes;
 	};
 
 	struct FCastSeed
 	{
-		/** Characters with takes first (remembered order, then the rest by name), then everything else (remembered order, then selection
-		 *  order). De-duplicated. */
+		/** Characters with takes first (remembered order, then the rest by name), then props / cameras with takes (same order rule), then
+		 *  everything else (remembered order, then selection order). De-duplicated. */
 		TArray<FString> Cast;
 		/** Parallel to Cast: why it is there ("take, remembered, selected"). */
 		TArray<FString> Why;
@@ -202,7 +206,7 @@ namespace TheatreBlockingTies
 		bool bFocusFromSelection = false;
 	};
 
-	/** A character slot = a prim with a `/chr/` segment (props and cameras keep today's rules: remembered or selected only). */
+	/** A character slot = a prim with a `/chr/` segment. */
 	bool IsCharacterPrim(const FString& Prim);
 
 	FCastSeed SeedCast(const FCastSeedInput& Input);

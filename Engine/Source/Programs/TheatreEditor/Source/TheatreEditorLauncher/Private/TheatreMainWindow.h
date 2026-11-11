@@ -21,7 +21,7 @@ class FTheatrePipController;
  * filling the whole window (no FTabManager, no docked panels, no toolbar). Panels are hosted
  * as floating overlays on the viewport instead - the Theatre plugin mounts them through the
  * viewport-handle bus (ITheatreViewportService), which this window implements and registers.
- * Closing the window requests engine exit.
+ * Closing the window requests engine exit, once the plugin's close guards allow it.
  */
 class FTheatreMainWindow
 {
@@ -41,6 +41,8 @@ private:
 	FTheatreMainWindow() = default;
 
 	TSharedRef<SWindow> CreateRootWindow();
+	/** Root window close request: closes only when every ITheatreAppCloseGuard lets it. */
+	void OnCloseRequested(const TSharedRef<SWindow>& Window);
 	void OnWindowClosed(const TSharedRef<SWindow>& Window);
 
 	TSharedPtr<SWindow> RootWindow;

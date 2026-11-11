@@ -44,7 +44,11 @@ namespace TheatreGaitProfile
 
 	static constexpr FRow GRows[2][3] =
 	{
-		{ { 200.0f, 548.5f,  73.2f }, { 500.0f, 701.5f, 297.5f }, { 700.0f, 456.6f, 502.8f } }, // Neutral
+		// Neutral stop decels: LEAD RULING 2026-11-04 (doc 104), chosen by eye with trial CVars (since removed): "Walk 800; run + sprint 1660".
+		// The 2026-09-24 values (73.2 / 297.5 / 502.8) timed the stop from the clip's first frame, cruise included - a walk needed
+		// 2.7 s / 2.7 m to stop. Re-measured braking-only (Saved/TheatreGaitProfile_remeasured_2026-11-03.json): ~1660 / ~1890 / ~1930.
+		// Start accels unchanged. Relaxed (row 1) NOT re-measured or changed (unused while gaits stay Neutral).
+		{ { 200.0f, 548.5f, 800.0f }, { 500.0f, 701.5f, 1660.0f }, { 700.0f, 456.6f, 1660.0f } }, // Neutral
 		{ { 165.0f, 398.7f,  56.4f }, { 375.0f, 694.3f, 175.3f }, { 585.0f, 548.3f, 288.2f } }, // Relaxed
 	};
 }
@@ -376,6 +380,11 @@ namespace TheatreGaitProfile
 	{
 		return FMath::Clamp(CVarGaitStyle.GetValueOnAnyThread(), 0, 1);
 	}
+
+	static float StopDecel(int32 Style, int32 Gait)
+	{
+		return GRows[FMath::Clamp(Style, 0, 1)][FMath::Clamp(Gait, 0, 2)].StopDecelCmS2;
+	}
 }
 
 void UTheatreNavDriverComponent::SetForcedGaitIndex(int32 InGaitIndex)
@@ -425,7 +434,7 @@ float UTheatreNavDriverComponent::GetGaitStartAccelCmS2() const
 
 float UTheatreNavDriverComponent::GetGaitStopDecelCmS2() const
 {
-	return TheatreGaitProfile::GRows[TheatreGaitProfile::StyleIndex()][GetGaitIndex()].StopDecelCmS2;
+	return TheatreGaitProfile::StopDecel(TheatreGaitProfile::StyleIndex(), GetGaitIndex());
 }
 
 UTheatreNavDriverComponent::FGaitProfileRow UTheatreNavDriverComponent::GetMeasuredGaitRow(
@@ -437,7 +446,7 @@ UTheatreNavDriverComponent::FGaitProfileRow UTheatreNavDriverComponent::GetMeasu
 	FGaitProfileRow Out;
 	Out.NominalCruiseCmS = Row.LoopCmS;
 	Out.StartAccelCmS2 = Row.StartAccelCmS2;
-	Out.StopDecelCmS2 = Row.StopDecelCmS2;
+	Out.StopDecelCmS2 = TheatreGaitProfile::StopDecel(Style, Gait);
 	return Out;
 }
 
@@ -847,6 +856,12 @@ void UTheatreNavDriverComponent::UpdateOrientation(float DeltaTime)
 	FRotator DesiredRotation = CurrentPlanarVelocity.GetSafeNormal().ToOrientationRotator();
 	DesiredRotation.Pitch = 0.0f;
 	DesiredRotation.Roll = 0.0f;
+	// Doc 103 (turn on arrival): the body faces travel + the bake's offset. Guarded, not added unconditionally: at 0 the rotator is
+	// left bit-for-bit as before (the GenAnim gate).
+	if (FacingOffsetFromTravelDeg != 0.0f)
+	{
+		DesiredRotation.Yaw = FRotator::NormalizeAxis(DesiredRotation.Yaw + FacingOffsetFromTravelDeg);
+	}
 
 	// Published for the animation layer. Taken from the DESIRED rotation, not the current one - the
 	// gap between the two is exactly what a turn looks like, and collapsing them would hide it.

@@ -304,6 +304,18 @@ void UTheatreWaypointTake::RemoveWaypoint(int32 SectionIndex, int32 WaypointInde
 		GetParentShot()->Modify();
 	}
 
+	// The bends stored around a Bridge Point keep the path the cut-away waypoints shaped; without it there is no
+	// such path to keep, so its neighbours go back to their automatic bends.
+	if (Section.Waypoints[WaypointIndex].bBridgePoint)
+	{
+		for (const int32 Neighbour : {WaypointIndex - 1, WaypointIndex + 1})
+		{
+			if (Section.Waypoints.IsValidIndex(Neighbour))
+			{
+				Section.Waypoints[Neighbour].ClearStoredTangents();
+			}
+		}
+	}
 	Section.Waypoints.RemoveAt(WaypointIndex);
 	RefreshSectionTiming(SectionIndex);
 	MarkWaypointsDirty();
@@ -704,6 +716,89 @@ void UTheatreWaypointTake::RestoreComposedPose() const
 	UsdToUnreal::ConvertXformable(UsdPrim.GetStage(), Xformable, *Root, UsdStageActor.GetTime());
 }
 
+void UTheatreWaypointTake::RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap)
+{
+	Super::RetargetFilePaths(Remap);
+	for (FString& Path : AuthoredTakePaths)
+	{
+		Path = Remap(Path);
+	}
+}
+
+void UTheatreWaypointTake::ShiftFrames(int32 Delta)
+{
+	for (TInstancedStruct<FTheatreWaypointSection>& Instanced : Sections)
+	{
+		FTheatreWaypointSection& Section = *Instanced.GetMutablePtr();
+
+		TMap<FFrameNumber, FTransformInfo> ShiftedTransforms;
+		ShiftedTransforms.Reserve(Section.Transforms.Num());
+		for (const TPair<FFrameNumber, FTransformInfo>& Key : Section.Transforms)
+		{
+			ShiftedTransforms.Add(Key.Key + Delta, Key.Value);
+		}
+		Section.Transforms = MoveTemp(ShiftedTransforms);
+
+		TMap<FFrameNumber, FBoneTransformMap> ShiftedBones;
+		ShiftedBones.Reserve(Section.BoneTransforms.Num());
+		for (const TPair<FFrameNumber, FBoneTransformMap>& Key : Section.BoneTransforms)
+		{
+			ShiftedBones.Add(Key.Key + Delta, Key.Value);
+		}
+		Section.BoneTransforms = MoveTemp(ShiftedBones);
+	}
+}
+
+void UTheatreWaypointTake::OnShotSplit(int32 CutOffset, bool bSecondPart, const FString& ShotFolder)
+{
+	if (bSecondPart)
+	{
+		ShiftFrames(-CutOffset);
+	}
+
+	// Path time 0 is the section start, the shot's first frame, so the cut is CutOffset frames into the path.
+	const float CutSeconds = CutOffset / GetTimelineFrameRate();
+	for (int32 i = 0; i < Sections.Num(); ++i)
+	{
+		FTheatreWaypointSection& Section = *Sections[i].GetMutablePtr();
+		const FTheatreWaypointCurve* Curve = GetCurve(i);
+		if (Section.Waypoints.Num() == 0 || !Curve || !Curve->IsValid())
+		{
+			continue;
+		}
+
+		TArray<FTheatreWaypoint> First;
+		TArray<FTheatreWaypoint> Second;
+		Curve->SplitAt(CutSeconds, First, Second);
+
+		if (bSecondPart && Section.bKeepTangentRelative && Second.Num() > 1)
+		{
+			// The locked rotation is relative to the frame carried from the path's start tangent. Re-express it
+			// against the second part's start (the tangent at the cut) so the rotation there is unchanged:
+			// Frame(cut)^-1 * Transport(cut) * Frame(start) * R.
+			FTheatreWaypointCurve SecondCurve;
+			SecondCurve.Build(Second);
+			FQuat Transport = FQuat::Identity;
+			const FVector OldStart = Curve->GetStartDirection();
+			const FVector NewStart = SecondCurve.GetStartDirection();
+			if (!OldStart.IsNearlyZero() && !NewStart.IsNearlyZero() && Curve->EvaluateTangentTransport(CutSeconds, Transport))
+			{
+				FQuat Relative = MakeStartTangentFrame(NewStart).Inverse() * Transport * MakeStartTangentFrame(OldStart)
+					* Section.TangentRelativeRotation;
+				Relative.Normalize();
+				Section.TangentRelativeRotation = Relative;
+			}
+		}
+
+		UE_LOG(LogTheatreWaypoint, Display, TEXT("[%s] Section %d split at %.3f s (%s part): %d -> %d waypoints"),
+			*LogPrim(this), i, CutSeconds, bSecondPart ? TEXT("second") : TEXT("first"), Section.Waypoints.Num(),
+			bSecondPart ? Second.Num() : First.Num());
+
+		Section.Waypoints = bSecondPart ? MoveTemp(Second) : MoveTemp(First);
+		InvalidateCurve(i);
+	}
+}
+
 void UTheatreWaypointTake::MarkWaypointsDirty()
 {
 	if (RefuseEditWhileInactive(TEXT("Mark dirty")))
@@ -1025,7 +1120,7 @@ void UTheatreWaypointTake::ApplyShotSpan(FTheatreWaypointSection& Section) const
 	// the remainder instead of the section shrinking and stopping short.
 	Section.StartFrame = Shot->ShotStartFrame;
 	Section.SectionLength = Shot->ShotDuration;
-	Section.EndFrame = Section.StartFrame + FMath::RoundToInt(Shot->ShotDuration * GetTimelineFrameRate());
+	Section.EndFrame = Section.StartFrame + Shot->GetFrameCount() - 1;
 }
 
 void UTheatreWaypointTake::SyncSectionsToShot()
@@ -1038,7 +1133,7 @@ void UTheatreWaypointTake::SyncSectionsToShot()
 
 	const float FrameRate = GetTimelineFrameRate();
 	const FFrameNumber ShotStart = Shot->ShotStartFrame;
-	const FFrameNumber ShotEnd = ShotStart + FMath::RoundToInt(Shot->ShotDuration * FrameRate);
+	const FFrameNumber ShotEnd = ShotStart + Shot->GetFrameCount() - 1;
 
 	bool bResized = false;
 	bool bNeedsRecord = false;
@@ -1189,6 +1284,9 @@ private:
 	/** Push the recorded samples onto their sections and author the USD take. */
 	void WriteOut(UTheatreWaypointTake* Take);
 
+	/** The pose the recording holds for Frame, from the curve. False outside every section. */
+	static bool SampleFrame(UTheatreWaypointTake* Take, FFrameNumber Frame, FTransformInfo& OutInfo);
+
 	/** Weak: the take owns this worker, and a take being destroyed must not be written to. */
 	TWeakObjectPtr<UTheatreWaypointTake> WeakTake;
 	TMap<FFrameNumber, FTransformInfo> RecordedData;
@@ -1209,6 +1307,7 @@ FWaypointCaptureWorker::FWaypointCaptureWorker(UTheatreWaypointTake* InTake)
 
 	TimeChangedHandle = Timeline->OnTheatreTimeChanged.AddRaw(this, &FWaypointCaptureWorker::TimelineTick);
 	PlaybackStateHandle = Timeline->OnTheatrePlaybackStateChanged.AddRaw(this, &FWaypointCaptureWorker::PlaybackStateChanged);
+	Timeline->AddFrameExactHold();	// samples every OnTheatreTimeChanged: playback must not drop frames while recording
 	SViewportStatusMessage::CreateStatusMessageWidget(this, FText::FromString("Recording waypoint motion"));
 	bValid = true;
 
@@ -1221,6 +1320,10 @@ FWaypointCaptureWorker::~FWaypointCaptureWorker()
 	{
 		Timeline->OnTheatreTimeChanged.Remove(TimeChangedHandle);
 		Timeline->OnTheatrePlaybackStateChanged.Remove(PlaybackStateHandle);
+		if (bValid)
+		{
+			Timeline->RemoveFrameExactHold();
+		}
 	}
 
 	SViewportStatusMessage::RemoveStatusMessageWidget(this);
@@ -1270,27 +1373,34 @@ void FWaypointCaptureWorker::TimelineTick(FFrameNumber PreviousFrame, FFrameNumb
 		return;
 	}
 
-	const int32 SectionIndex = Take->FindSectionForFrame(CurrentFrame);
+	FTransformInfo Info;
+	if (SampleFrame(Take, CurrentFrame, Info))
+	{
+		RecordedData.Add(CurrentFrame, Info);
+	}
+}
+
+bool FWaypointCaptureWorker::SampleFrame(UTheatreWaypointTake* Take, FFrameNumber Frame, FTransformInfo& OutInfo)
+{
+	const int32 SectionIndex = Take->FindSectionForFrame(Frame);
 	if (SectionIndex == INDEX_NONE)
 	{
-		return;
+		return false;
 	}
 
-	FTransformInfo Info;
-	Info.Location = Take->SampleCurveAtFrame(SectionIndex, CurrentFrame);
+	OutInfo.Location = Take->SampleCurveAtFrame(SectionIndex, Frame);
 
 	// Path rotation comes from the curve for the same reason Location does: the recording must not
 	// depend on whether Evaluate happened to run first this frame. Falls back to the prim's own
 	// orientation on a section that does not drive rotation.
-	if (!Take->SampleRotationAtFrame(SectionIndex, CurrentFrame, Info.Rotation))
+	if (!Take->SampleRotationAtFrame(SectionIndex, Frame, OutInfo.Rotation))
 	{
 		if (const AActor* Actor = Take->ResolveTargetActor())
 		{
-			Info.Rotation = Actor->GetActorRotation();
+			OutInfo.Rotation = Actor->GetActorRotation();
 		}
 	}
-
-	RecordedData.Add(CurrentFrame, Info);
+	return true;
 }
 
 void FWaypointCaptureWorker::WriteOut(UTheatreWaypointTake* Take)
@@ -1299,6 +1409,23 @@ void FWaypointCaptureWorker::WriteOut(UTheatreWaypointTake* Take)
 	if (!Shot)
 	{
 		return;
+	}
+
+	// A play from a section's start never broadcasts that frame (UTheatreTimeline::Tick increments before it
+	// broadcasts), so the recording begins one frame in and USD would hold that pose over the start frame too: a
+	// frozen first frame. The curve gives the start frame exactly, as it gives every recorded one.
+	for (int32 i = 0; i < Take->GetNumSections(); ++i)
+	{
+		const FTheatreWaypointSection* Section = Take->GetSection(i).GetPtr<FTheatreWaypointSection>();
+		if (!Section || RecordedData.Contains(Section->StartFrame) || !RecordedData.Contains(Section->StartFrame + 1))
+		{
+			continue;
+		}
+		FTransformInfo Info;
+		if (SampleFrame(Take, Section->StartFrame, Info))
+		{
+			RecordedData.Add(Section->StartFrame, Info);
+		}
 	}
 
 	TArray<FFrameNumber> Keys;

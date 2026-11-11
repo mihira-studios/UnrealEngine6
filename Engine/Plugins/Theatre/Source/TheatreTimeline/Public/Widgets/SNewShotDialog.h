@@ -33,7 +33,13 @@ public:
 	
 private:
 	void RequestClose();
-	
+
+	/** Why ShotName can't be used, shown under the field (empty when it can, or when the field is empty). */
+	FText GetNameProblem() const;
+	/** GetNameProblem looks at disk; asked every frame, it answers from here until the name changes. */
+	mutable TOptional<FString> CheckedName;
+	mutable FText CheckedProblem;
+
 private:
 	TWeakPtr<SWindow> ParentWindow;
 	FText DialogTitle;

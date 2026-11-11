@@ -369,6 +369,22 @@ namespace TheatreGenAnim
 
 	namespace
 	{
+		/** Doc 103: the pre-shot start / turn on arrival code key (CODE, CompareSolverFingerprints). */
+		const TCHAR* const RouteStrideFingerprintKey = TEXT("stride");
+	}
+
+	FString WithRouteStridePart(const FString& Fingerprint, bool bStride)
+	{
+		return bStride ? FString::Printf(TEXT("%s;%s=%s"), *Fingerprint, RouteStrideFingerprintKey, TheatreShotSim::GRouteStrideCodeVersion) : Fingerprint;
+	}
+
+	bool RouteFingerprintHasStride(const FString& Fingerprint)
+	{
+		return Fingerprint.Contains(FString::Printf(TEXT(";%s="), RouteStrideFingerprintKey));
+	}
+
+	namespace
+	{
 		/** "key=value;key=value;..." -> ordered keys + map. A part with no '=' is its own key with an empty value (e.g. "genanim-fp/1"). */
 		void SplitFingerprint(const FString& Fingerprint, TArray<FString>& OutKeys, TMap<FString, FString>& OutValues)
 		{
@@ -405,7 +421,15 @@ namespace TheatreGenAnim
 		// The bake code: the shared character-bake code version, the Route adapter's own version, the engine build, and (doc 94 6.2) the
 		// arrive-with re-time's version - present only on synced Route takes, so a key absent on both sides changes nothing.
 		// Doc 95: "pair" likewise, present only on paired Route takes; "getup" (doc 95 "As built (get-up)") only on a victim that gets up.
-		static const TCHAR* const CodeKeys[] = { TEXT("code"), TEXT("route"), TEXT("engine"), TEXT("sync"), TEXT("pair"), TEXT("getup") };
+		// Kinematic prop takes (theatre_py _route_kinematic.fingerprint): "ground" (doc 100 G4) only on a Follow Ground take, "hold"
+		// (doc 99 H3) only on a held take, "face" (faceTravel heading, route-face) only on a prop take that faces its travel - so
+		// bumping any of them reads only those takes BAKE CODE CHANGED. "camfollow" (doc 102 P4) only on a follow camera.
+		// 2026-11-04: "clear" (ground clearance) on every camera take with clearance on - the default, so every camera take that
+		// predates it reads BAKE CODE CHANGED once; "bank" (bank into turns) only on a prop take with bank on.
+		static const TCHAR* const CodeKeys[] = { TEXT("code"), TEXT("route"), TEXT("engine"), TEXT("sync"), TEXT("pair"), TEXT("getup"),
+			TEXT("ground"), TEXT("hold"), TEXT("face"), TEXT("camfollow"), TEXT("convoy"), // convoy: doc 101 follower props only
+			TEXT("stride"), // stride: doc 103 pre-shot start / turn on arrival takes only
+			TEXT("clear"), TEXT("bank"), TEXT("tuck") }; // tuck: doc 101 hairpin tuck, every follower with a lateral offset (2026-11-05)
 		auto IsCodeKey = [](const FString& Key)
 		{
 			for (const TCHAR* Code : CodeKeys)

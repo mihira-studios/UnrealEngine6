@@ -24,8 +24,10 @@ void UTheatreScene::AddShot(const FName& ShotName, float Duration)
 	UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 	if (Timeline)
 	{
-		TObjectPtr<UTheatreShots> NewShot = Timeline->CreateShot(ShotName, Duration);
-		NewShot->UsdStagePath = UsdStagePath;
+		if (UTheatreShots* NewShot = Timeline->DraftAddShot(ShotName, Duration))
+		{
+			NewShot->UsdStagePath = UsdStagePath;
+		}
 	}
 }
 
@@ -38,6 +40,25 @@ void UTheatreScene::AddShot(TObjectPtr<UTheatreShots> NewShot)
 	}
 	
 	Shots.Add(NewShot);
+}
+
+TArray<FString> UTheatreScene::GetShotNames() const
+{
+	TArray<FString> Names;
+	Names.Reserve(Shots.Num());
+	for (const UTheatreShots* Shot : Shots)
+	{
+		if (Shot)
+		{
+			Names.Add(Shot->ShotName.ToString());
+		}
+	}
+	return Names;
+}
+
+void UTheatreScene::ReplaceShots(const TArray<TObjectPtr<UTheatreShots>>& NewShots)
+{
+	Shots = NewShots;
 }
 
 bool UTheatreScene::DoesShotExist(const FName& ShotName)

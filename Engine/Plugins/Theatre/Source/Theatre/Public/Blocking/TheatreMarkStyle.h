@@ -157,6 +157,34 @@ namespace TheatreMarkStyle
 		}
 	}
 
+	/** Doc 100 G5: below this (UE cm) a ground mark's stored point and its ring on the terrain read as one place - no drop line. */
+	inline constexpr float GroundDropMinCm = 2.f;
+
+	/**
+	 * Doc 100 G5 (Follow ground): where a prop mark's ring is drawn. A ground mark's stored Z is ignored by the bake, so with the
+	 * preview's terrain height (GroundZ, the prop's origin there) the ring sits at (X, Y, GroundZ); without one (a free mark, or no
+	 * preview yet) at the stored location, as before.
+	 */
+	inline FVector GroundRingLocation(const FVector& MarkLocation, const TOptional<double>& GroundZ)
+	{
+		return GroundZ.IsSet() ? FVector(MarkLocation.X, MarkLocation.Y, GroundZ.GetValue()) : MarkLocation;
+	}
+
+	/**
+	 * Doc 100 G5: a thin dashed vertical line from a ground mark's stored point (where its handle is dragged) to its ring on the
+	 * terrain, in Colour (templated thickness), so the handle and the ring read as one mark. Nothing when they are within
+	 * GroundDropMinCm of each other.
+	 */
+	template <typename TEmit>
+	void EmitGroundDropLine(const FVector& StoredLocation, const FVector& RingLocation, const FLinearColor& Colour, TEmit&& Emit)
+	{
+		if (FVector::Dist(StoredLocation, RingLocation) < GroundDropMinCm)
+		{
+			return;
+		}
+		EmitDashedPolyline(TArray<FVector>{ StoredLocation, RingLocation }, Colour, Emit);
+	}
+
 	/** Length of the camera glyph's frustum lines and its half-width at the far end, UE cm (doc 93 K7). */
 	inline constexpr float CameraGlyphLengthCm = 60.f;
 	inline constexpr float CameraGlyphHalfWidthCm = 22.f;

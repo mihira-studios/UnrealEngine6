@@ -54,6 +54,13 @@ public:
 	 */
 	void FocusOnCurrentSelection() { OnFocusViewportToSelection(); }
 
+	/**
+	 * Ctrl+` (FEditorViewportCommands::CycleTransformGizmoCoordSystem, bound by SEditorViewport::BindCommands).
+	 * The base cycles World -> Local -> Parent (-> Explicit) and reads the EFFECTIVE space, so from Scale mode
+	 * it would step Local -> Parent. Theatre offers World and Local only: toggle the CHOSEN space between them.
+	 */
+	virtual void OnCycleCoordinateSystem() override;
+
 protected:
 	//~ Begin SEditorViewport interface
 	virtual TSharedRef<FEditorViewportClient> MakeEditorViewportClient() override;

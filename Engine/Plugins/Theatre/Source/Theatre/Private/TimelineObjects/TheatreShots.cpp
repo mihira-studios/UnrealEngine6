@@ -8,6 +8,7 @@
 #include "USDStageActor.h"
 #include "EngineUtils.h"
 #include "Actors/TheatreActor.h"
+#include "TimelineObjects/TheatreAnimTake.h"
 #include "TimelineObjects/TheatreTakeBase.h"
 #include "USDConversionUtils.h"
 
@@ -96,6 +97,61 @@ void UTheatreShots::PostDuplicate(bool bDuplicateForPIE)
 	Super::PostDuplicate(bDuplicateForPIE);
 	GenAnimTakes.Reset();
 	RouteTakes.Reset();
+	// Runtime links to the source shot's loaded stage; the copy gets its own when it is loaded.
+	UsdStageActor = nullptr;
+	ShotActors.Reset();
+}
+
+void UTheatreShots::RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap)
+{
+	for (UTheatreTakeBase* Take : ActorTakes)
+	{
+		if (Take)
+		{
+			Take->RetargetFilePaths(Remap);
+		}
+	}
+	for (UTheatreTakeBase* Take : CameraTakes)
+	{
+		if (Take)
+		{
+			Take->RetargetFilePaths(Remap);
+		}
+	}
+}
+
+TArray<FString> UTheatreShots::GetAnimationTakeFiles() const
+{
+	TArray<FString> Files;
+	for (const TArray<TObjectPtr<UTheatreTakeBase>>* Takes : {&ActorTakes, &CameraTakes})
+	{
+		for (const UTheatreTakeBase* Take : *Takes)
+		{
+			if (Take && Take->IsA<UTheatreAnimTake>() && !Take->GetTakeUsdPath().IsEmpty())
+			{
+				Files.AddUnique(FPaths::ConvertRelativePathToFull(Take->GetTakeUsdPath()));
+			}
+		}
+	}
+	return Files;
+}
+
+void UTheatreShots::ApplySplitToTakes(int32 CutOffset, bool bSecondPart, const FString& ShotFolder)
+{
+	for (UTheatreTakeBase* Take : ActorTakes)
+	{
+		if (Take)
+		{
+			Take->OnShotSplit(CutOffset, bSecondPart, ShotFolder);
+		}
+	}
+	for (UTheatreTakeBase* Take : CameraTakes)
+	{
+		if (Take)
+		{
+			Take->OnShotSplit(CutOffset, bSecondPart, ShotFolder);
+		}
+	}
 }
 
 void UTheatreShots::OnShotLoad()
@@ -657,9 +713,30 @@ bool UTheatreShots::IsTakeActive(const FString& PrimPath, const FName& TakeName)
 	return false;
 }
 
+namespace
+{
+	float GetShotFrameRate()
+	{
+		const UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		return Timeline ? Timeline->GetTargetFrameRate() : 24.f;
+	}
+}
+
+int32 UTheatreShots::GetFrameCount() const
+{
+	// ShotDuration is end minus start in seconds; the shot plays both of those frames.
+	return FMath::Max(0, FMath::RoundToInt(ShotDuration * GetShotFrameRate())) + 1;
+}
+
+void UTheatreShots::SetFrameCount(int32 Count)
+{
+	ShotDuration = FMath::Max(Count - 1, 0) / GetShotFrameRate();
+	SetEndFrame();
+}
+
 void UTheatreShots::SetEndFrame()
 {
-	EndFrame = ShotStartFrame + (int32)(ShotDuration * 24.f);
+	EndFrame = ShotStartFrame + GetFrameCount() - 1;
 }
 
 void UTheatreShots::AddTheatreActor(ATheatreActor* Actor)

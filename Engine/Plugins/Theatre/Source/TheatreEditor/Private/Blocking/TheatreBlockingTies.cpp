@@ -752,10 +752,18 @@ namespace TheatreBlockingTies
 				WithTakes.Add(P);
 			}
 		}
-		auto Reason = [&Input, &WithTakes](const FString& P)
+		TSet<FString> KinematicWithTakes;
+		for (const FString& P : Input.KinematicWithTakes)
+		{
+			if (!P.IsEmpty() && !IsCharacterPrim(P))
+			{
+				KinematicWithTakes.Add(P);
+			}
+		}
+		auto Reason = [&Input, &WithTakes, &KinematicWithTakes](const FString& P)
 		{
 			TArray<FString> Why;
-			if (WithTakes.Contains(P)) { Why.Add(TEXT("take")); }
+			if (WithTakes.Contains(P) || KinematicWithTakes.Contains(P)) { Why.Add(TEXT("take")); }
 			if (Input.Persisted.Contains(P)) { Why.Add(TEXT("remembered")); }
 			if (Input.Selection.Contains(P)) { Why.Add(TEXT("selected")); }
 			return FString::Join(Why, TEXT(", "));
@@ -769,28 +777,33 @@ namespace TheatreBlockingTies
 			}
 		};
 
-		// 1. Characters with takes, in the remembered cast's order ...
-		for (const FString& P : Input.Persisted)
+		// 1. Characters with takes, then 1b. props / cameras with takes; each in the remembered cast's order, then the ones the remembered
+		//    cast does not have, by name (stable whatever order the projection lists them in).
+		auto AddWithTakes = [&Input, &Out, &Add](const TSet<FString>& Set)
 		{
-			if (WithTakes.Contains(P))
+			for (const FString& P : Input.Persisted)
+			{
+				if (Set.Contains(P))
+				{
+					Add(P);
+				}
+			}
+			TArray<FString> NewOnes;
+			for (const FString& P : Set)
+			{
+				if (!Out.Cast.Contains(P))
+				{
+					NewOnes.Add(P);
+				}
+			}
+			NewOnes.Sort([](const FString& A, const FString& B) { return NameOf(A) < NameOf(B) || (NameOf(A) == NameOf(B) && A < B); });
+			for (const FString& P : NewOnes)
 			{
 				Add(P);
 			}
-		}
-		// ... then the ones the remembered cast does not have, by name (stable whatever order the projection lists them in).
-		TArray<FString> NewOnes;
-		for (const FString& P : WithTakes)
-		{
-			if (!Out.Cast.Contains(P))
-			{
-				NewOnes.Add(P);
-			}
-		}
-		NewOnes.Sort([](const FString& A, const FString& B) { return NameOf(A) < NameOf(B) || (NameOf(A) == NameOf(B) && A < B); });
-		for (const FString& P : NewOnes)
-		{
-			Add(P);
-		}
+		};
+		AddWithTakes(WithTakes);
+		AddWithTakes(KinematicWithTakes);
 		// 2. Everything else: remembered, then selected.
 		for (const FString& P : Input.Persisted)
 		{

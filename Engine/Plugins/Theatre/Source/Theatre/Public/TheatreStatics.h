@@ -392,8 +392,10 @@ public:
 	   never evicts a prior camera take, so callers must cache this path (see
 	   UTheatreAnimTake::LastImportedTakeFilePath) and hand it to
 	   UnloadAnimationFromLayer to evict it later. For the non-camera branch the
-	   result is load_skel_anim_to_layer's stringified bool, which no caller reads. */
-	static FString AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SourceFilePath, float ShotStartFrame);
+	   result is load_skel_anim_to_layer's stringified bool, which no caller reads.
+	   TimeOffset moves the animation by that many frames: on a skeletal cache as the payload's layer offset, on an
+	   imported camera after its earliest sample is placed at ShotStartFrame. */
+	static FString AddAnimationToLayer(const FString& LayerPath, const FString& PrimPath, const FString& SourceFilePath, float ShotStartFrame, float TimeOffset = 0.f);
 
 	/* Remove the skel-anim payload from the slot's derived leaf prim. Mirrors
 	   AddAnimationToLayer's leaf derivation — pass the slot PrimPath, not the leaf.
@@ -547,14 +549,32 @@ public:
 	static bool IsShotDesignMode();
 
 	/**
+	 * Shot Design's scene view: Shot Design with no shot loaded (the value clips playing back). View-only (lead
+	 * 2026-11-05): nothing can be selected there and nothing is saved from it (SaveStage / SaveScene refuse).
+	 */
+	static bool IsShotDesignSceneView();
+
+	/**
 	 * Setter for the mirror above. Called ONLY from FTheatreEditorModule::BuildModeSwitch's
 	 * OnSwitched -- calling it from anywhere else would desynchronise the mirror from the real
 	 * mode owner.
 	 */
 	static void SetShotDesignModeFlag(bool bInShotDesignMode);
+
+	/**
+	 * Camera bodies (the editor-only camera mesh) in every Theatre viewport. Lead 2026-11-04: visible in Set Design AND inside a
+	 * shot; hidden only in Shot Design's scene (clip) view, where no shot is loaded. Re-applied on a mode switch
+	 * (SetShotDesignModeFlag) and on every shot load / unload (UTheatreTimeline).
+	 */
+	static void RefreshCameraBodyVisibility();
 	
-	/* Flatten a shot's latest layout and upsert its entry in the scene clips file. */
-	static void AddShotClip(const FString& SceneRootPath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam);
+	/**
+	 * Runs add_shot_clip, reporting the result: rewrites the shot root's time codes, re-flattens its clip and re-bakes
+	 * ShotCam over ShotStart..ShotEnd. With bUpdatePlaylist it then upserts this shot's playlist entry and regenerates the
+	 * manifest; without, they are left for a later RebuildSceneClips. Returns false if add_shot_clip raised; OutError
+	 * gets Python's error text. Not atomic - it can fail part way.
+	 */
+	static bool UpdateShotClip(const FString& SceneRootPath, const FString& ShotName, float ShotStart, float ShotEnd, const FString& ShotCam, bool bUpdatePlaylist, FString* OutError = nullptr);
 
 	/** Walk the stage under PathPrefix and return matching prim paths. Pass a non-empty TypeName to restrict to a specific USD type (e.g. "Camera"). */
 	static TArray<FString> ListPrimsOnStage(const FString& StagePath, const FString& PathPrefix = TEXT(""), const FString& TypeName = TEXT(""));
@@ -567,8 +587,16 @@ public:
 	 * Returns false if exit_shot raised (or there is no stage actor); OutError gets Python's error text. exit_shot is
 	 * NOT atomic - it can fail after some of its steps ran - so a caller that stays in the shot on failure must
 	 * re-run EnterShot to put the shot composition back (see STheatreTimeline::ExitToSceneView).
+	 * ShotOrder is every shot of the sequence in playback order; the clips playlist is rebuilt from it.
 	 */
-	static bool ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, FString* OutError = nullptr);
+	static bool ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder, FString* OutError = nullptr);
+
+	/**
+	 * Rewrite {seq}_scene_clips.usda's playlist from ShotOrder (every shot of the sequence, in playback order) via
+	 * stagelib.rebuild_scene_clips. bRegenerateManifest when a clip joined, left or changed content; a reorder doesn't
+	 * need it. Returns false if Python raised; OutError gets its error text. Nothing is written on failure.
+	 */
+	static bool RebuildSceneClips(const FString& SceneRootPath, const TArray<FString>& ShotOrder, bool bRegenerateManifest, FString* OutError = nullptr);
 
 	/**
 	 * Show a plain-words notice to the user (STheatreToast) and log it. For Python handlers that change the

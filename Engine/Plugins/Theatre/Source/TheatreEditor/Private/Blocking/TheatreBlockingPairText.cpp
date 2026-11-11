@@ -291,7 +291,7 @@ namespace TheatreBlockingPair
 			A.After = PStr(Pair, TEXT("after")); // an edit's view: the stored value (null = the default)
 		}
 		// Doc 95 "As built (get-up)": exactly "getsUp" gets up; anything else (absent, null, "staysDown") is the default.
-		A.After = A.After == TEXT("getsUp") ? FString(TEXT("getsUp")) : FString(TEXT("staysDown"));
+		A.After = A.After.Equals(TEXT("getsUp"), ESearchCase::CaseSensitive) ? FString(TEXT("getsUp")) : FString(TEXT("staysDown"));
 		A.LeaderTakeId = PStr(Pair, TEXT("leader_take_id"));
 		A.LeaderMark = PStr(Pair, TEXT("leader_mark"));
 		A.LeaderBeat = PStr(Pair, TEXT("leader_beat"));

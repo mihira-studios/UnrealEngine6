@@ -220,6 +220,17 @@ public:
 	/** Sections come with the take, never added by hand. */
 	virtual bool AllowsManualSections() const override { return false; }
 
+	virtual void RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap) override;
+
+	/** Moves the cached Transforms / BoneTransforms keys only. Sections span the shot from its start frame
+	 *  (ApplyShotSpan), and a moved start would mark the waypoints dirty (SyncSectionsToShot). */
+	virtual void ShiftFrames(int32 Delta) override;
+
+	/** Cut every section's path at the split (FTheatreWaypointCurve::SplitAt) and keep this part's waypoints. The
+	 *  second part's keep-tangent-relative rotation is re-expressed against its new start. Nothing is marked dirty:
+	 *  the part plays exactly what its bake already holds. */
+	virtual void OnShotSplit(int32 CutOffset, bool bSecondPart, const FString& ShotFolder) override;
+
 	/** Fires when this take is removed from its shot. Anything editing it must stop. */
 	FSimpleMulticastDelegate OnTakeRemoved;
 

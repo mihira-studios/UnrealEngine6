@@ -87,6 +87,33 @@ namespace TheatreRouteButtons
 	THEATRE_API TArray<FString> FollowersToRecheck(const TArray<FString>& Ordered, const TSet<FString>& Queued, const TSet<FString>& Pullable,
 		const TMap<FString, TArray<FString>>& LeadersOf);
 
+	/**
+	 * FollowersToRecheck's Pullable rule, for one cast member's take: Classify said PlayRecording / Nothing (FRESH) and its body is known.
+	 * Characters since doc 94 6.3 rule 2; PROP / CAMERA takes since doc 99 H5 (D7): a holder in the batch pulls its held props in after
+	 * it, and - the same rule - a camera aimed at a re-recorded character comes with it (a behaviour change for cameras, called out in
+	 * D7). A pulled prop / camera is decided by KinematicRecheck once its leaders ran. A characters-only cast pulls exactly as before.
+	 */
+	THEATRE_API bool IsPullableForRecheck(EAction Action, ETheatreRouteBody Body);
+
+	/** Doc 99 H5: what a PULLED prop / camera take does once its leaders ran. */
+	enum class EKinematicRecheck : uint8
+	{
+		/** A leader of THIS batch produced new motion: Play previews the take against it, Record records it (it reads STALE now). */
+		Run,
+		/** No leader did: what plays for every leader is what the take was recorded against - its recording stands, nothing written. */
+		UpToDate,
+	};
+
+	/**
+	 * Doc 99 H5 (doc 99 section 7): a pulled prop / camera take runs only when a leader of this batch ended Simulated / Reused (Play) or
+	 * Written (Record) - so a FRESH prop is never re-recorded unasked (the reason prop / camera takes were not pulled before). A leader
+	 * that was skipped, failed, cancelled, NotActivated or UpToDate leaves its recording playing, and the prop's recording follows exactly
+	 * that (no "waits for" skip is needed for kinematic takes: they stay together). LeaderPrims = the take's GetDependsOnPrims;
+	 * PrimOfTake maps a batch item's take path to its prim (items missing from it are not leaders).
+	 */
+	THEATRE_API EKinematicRecheck KinematicRecheck(const TArray<FString>& LeaderPrims, const TArray<FTheatreRouteBatchItem>& Items,
+		const TMap<FString, FString>& PrimOfTake, ETheatreRouteBatchMode Mode);
+
 	/** One take a follower's "Arrive with" marks name (get_route_take marks[i].sync.leader_take_path / leader_character). */
 	struct FLeaderRef
 	{

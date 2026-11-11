@@ -68,10 +68,20 @@ namespace
 	 * Function-local static because FEditorViewportClient takes the manager by raw pointer and calls
 	 * AsShared() on it, so the instance must outlive every client. Created on first use, which is after
 	 * GEngineLoop.Init() (FEditorModeTools' constructor needs GEditor).
+	 *
+	 * The gizmo space starts as LOCAL every launch (lead 2026-11-05: "make the default mode as the local one ... more intuitive"). FEditorModeTools' constructor loads CoordSystem from
+	 * the per-project editor ini (shared with any stock editor on the same project, and possibly Parent);
+	 * the choice is meant to last for the session only, so that load is overridden once here. Living on
+	 * this one shared instance is what keeps it across viewport rebuilds and the PIP.
 	 */
 	FEditorModeTools* GetTheatreModeTools()
 	{
-		static TSharedRef<FTheatreEditorModeManager> Instance = MakeShared<FTheatreEditorModeManager>();
+		static TSharedRef<FTheatreEditorModeManager> Instance = []()
+		{
+			TSharedRef<FTheatreEditorModeManager> New = MakeShared<FTheatreEditorModeManager>();
+			New->SetCoordSystem(COORD_Local);
+			return New;
+		}();
 		return &Instance.Get();
 	}
 
@@ -884,6 +894,37 @@ FVector FTheatreViewportClient::GetWidgetLocation() const
 	return FEditorViewportClient::GetWidgetLocation();
 }
 
+FMatrix FTheatreViewportClient::GetWidgetCoordSystem() const
+{
+	// GetWidgetCoordSystemSpace() is the EFFECTIVE space (Local while scaling, whatever was chosen), which is
+	// what the drawn axes must follow: InputWidgetDelta always applies scale along the component's own axes.
+	if (GetWidgetCoordSystemSpace() != COORD_Local)
+	{
+		return FEditorViewportClient::GetWidgetCoordSystem();
+	}
+
+	TArray<USceneComponent*> Targets;
+	GatherTransformTargets(Targets);
+	if (Targets.Num() > 0 && Targets.Last())
+	{
+		// Rotation only: the gizmo's frame is orthonormal; the component's scale is not part of it.
+		return FQuatRotationMatrix(Targets.Last()->GetComponentQuat());
+	}
+	return FMatrix::Identity;
+}
+
+void FTheatreViewportClient::SetWidgetCoordSystemSpace(ECoordSystem NewCoordSystem)
+{
+	FEditorViewportClient::SetWidgetCoordSystemSpace(NewCoordSystem == COORD_Local ? COORD_Local : COORD_World);
+}
+
+ECoordSystem FTheatreViewportClient::GetChosenCoordSpace() const
+{
+	// Raw value: FEditorModeTools::GetCoordSystem() without it reports Local in Scale mode.
+	const FEditorModeTools* MT = GetModeTools();
+	return (MT && MT->GetCoordSystem(/*bGetRawValue*/ true) == COORD_Local) ? COORD_Local : COORD_World;
+}
+
 void FTheatreViewportClient::BeginGizmoManipulation()
 {
 	if (!GEditor || bIsManipulating)
@@ -970,6 +1011,10 @@ bool FTheatreViewportClient::InputWidgetDelta(FViewport* InViewport, EAxisList::
 	}
 
 	// Rotate/scale happen about the gizmo pivot (the selection centroid) in world space.
+	// This holds in Local gizmo space too: the ITF gizmo hands over Drag already rotated into world
+	// (UEditorTRSGizmo: Delta = CurrentRotation * Delta) and Rot as a world-frame delta pre-multiplied
+	// onto the current rotation (UEditorTransformGizmo::ApplyRotateDelta), so only Scale is per-axis -
+	// and it is added to the component's own scale, i.e. along its local axes, in either space.
 	const FVector Pivot = GetWidgetLocation();
 	const FQuat DeltaRotation = Rot.Quaternion();
 

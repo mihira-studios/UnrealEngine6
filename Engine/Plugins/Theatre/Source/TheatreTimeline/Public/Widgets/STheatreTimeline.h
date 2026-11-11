@@ -31,6 +31,10 @@ public:
 	SLATE_END_ARGS()
 	
 	void Construct(const FArguments& InArgs);
+	virtual ~STheatreTimeline() override;
+
+	/** Mounts the scene-draft notice over the viewport once the viewport service exists (Theatre.exe only). */
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
 	/** Leaves the current shot for scene view. False (nothing changed) when the timeline refuses to leave the
 	 *  shot - UTheatreTimeline::CanLeaveCurrentShot, e.g. during a GenAnim bake. */
 	bool ExitToSceneView();
@@ -69,6 +73,10 @@ protected:
 	/** True when a mocap solve can start now (shot view, launcher registered, none running); else false with the reason. */
 	bool CanSolveMocapNow(FText& OutReason) const;
 	FText GetSolveMocapButtonToolTip() const;
+	/** Scene-view header group: "N unapplied edits", Discard and Apply; collapsed while there is no scene draft. */
+	TSharedRef<SWidget> MakeSceneDraftControls();
+	FReply OnApplySceneDraftClicked();
+	FReply OnDiscardSceneDraftClicked();
 
 	/**
 	 * Collapses the chip-dock drawer panel this widget is registered as, via the
@@ -120,5 +128,8 @@ protected:
 
 	/** Owned by the header's Take breadcrumb (MakeTakesSheetContent/OnTakeBreadcrumbClicked). */
 	TSharedPtr<SMenuAnchor> TakeBreadcrumbAnchor;
+
+	/** Over the viewport for this panel's lifetime; shows itself only while a scene frame can't be shown. */
+	TSharedPtr<SWidget> SceneDraftNotice;
 
 };

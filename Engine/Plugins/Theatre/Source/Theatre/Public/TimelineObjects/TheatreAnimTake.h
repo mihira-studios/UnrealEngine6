@@ -58,6 +58,13 @@ private:
 	UPROPERTY(VisibleAnywhere, Category="Takes")
 	FString LastImportedTakeFilePath;
 
+	/** Frames added to the animation file's times where this take attaches it: the payload's layer offset for a
+	 *  skeletal file, a shift after placement for an imported camera. Set by a split's second part, whose files are
+	 *  never renumbered for the split (a file outside the shot folder may be shared by other shots). Choosing another
+	 *  file resets it. */
+	UPROPERTY(VisibleAnywhere, Category="Takes")
+	float TimeOffset = 0.f;
+
 public:
 	// ~UTheatreTakeBase 
 	virtual int32 GetNumSections() override;
@@ -86,6 +93,11 @@ public:
 	virtual void SetTakeActiveState(bool bNewActive) override;
 
 	virtual void SetTakeUsdPath(const FString& NewUsdPath) override;
+
+	virtual void RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap) override;
+
+	/** A second part plays its file CutOffset frames earlier through TimeOffset. */
+	virtual void OnShotSplit(int32 CutOffset, bool bSecondPart, const FString& ShotFolder) override;
 	// ~End UTheatreTakeBase
 	
 public:

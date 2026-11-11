@@ -136,6 +136,16 @@ public:
 	 *  pointer/map verbatim) -- cleared here so a duplicated shot starts with an empty projection and
 	 *  rebuilds it on its own next load/reconcile, per OD7. */
 	virtual void PostDuplicate(bool bDuplicateForPIE) override;
+
+	/** Pass every file path stored by this shot's takes through Remap (used when a shot is duplicated). */
+	void RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap);
+
+	/** This shot is the first part (bSecondPart false) or second part of a split CutOffset frames after its start,
+	 *  with its files in ShotFolder: pass it on to every take (UTheatreTakeBase::OnShotSplit). */
+	void ApplySplitToTakes(int32 CutOffset, bool bSecondPart, const FString& ShotFolder);
+
+	/** The file every animation take of this shot attaches (UTheatreAnimTake), active or not. */
+	TArray<FString> GetAnimationTakeFiles() const;
 	//~ End UObject
 
 	/* What happens when this shot is opened/loaded in the Theatre Timeline */
@@ -244,7 +254,16 @@ public:
 	/* Is this take active? */
 	bool IsTakeActive(const FString& PrimPath, const FName& TakeName) const;
 	
-	/* Set the end frame for the shot, based on the start frame, duration and the frame rate (currently 24 fps) */
+	/**
+	 * Frames this shot plays: ShotStartFrame .. ShotStartFrame + ShotDuration x frame rate, both ends included - the
+	 * range its USD shot root, its clip and the scene playlist use. Every length, end frame and scene layout reads this.
+	 */
+	int32 GetFrameCount() const;
+
+	/** Store a length of Count frames played and update the end frame. Does not save. */
+	void SetFrameCount(int32 Count);
+
+	/* Set the end frame for the shot: the last frame it plays (see GetFrameCount) */
 	void SetEndFrame();
 	
 	/* Get the End Frame of the shot. */

@@ -1,0 +1,2 @@
+[2026.11.04-10.12.04:951][851]LogPython:   reference a0384c7a | newest gate CSV bake-20261104-154144.csv 5bc2920f
+[2026.11.04-10.12.04:963][851]LogPython:   FAIL  gate CSV byte-identical to a0384c7a  | md5 5bc2920f
