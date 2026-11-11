@@ -68,6 +68,11 @@ protected:
 	bool CanRenderNow(FText& OutReason) const;
 	FText GetRenderButtonToolTip() const;
 
+	/** Solve Mocap (TTR-670), just before Render: opens the mocap flow for the current shot via ITheatreMocapLauncher. */
+	FReply OnSolveMocapButtonClicked();
+	/** True when a mocap solve can start now (shot view, launcher registered, none running); else false with the reason. */
+	bool CanSolveMocapNow(FText& OutReason) const;
+	FText GetSolveMocapButtonToolTip() const;
 	/** Scene-view header group: "N unapplied edits", Discard and Apply; collapsed while there is no scene draft. */
 	TSharedRef<SWidget> MakeSceneDraftControls();
 	FReply OnApplySceneDraftClicked();

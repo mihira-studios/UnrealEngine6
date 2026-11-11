@@ -101,6 +101,14 @@ public:
 	// ~End UTheatreTakeBase
 	
 public:
+	/**
+	 * Fills an empty take from a known USD file, with no file dialog (Solve Mocap's Apply, TTR-670): one section over
+	 * the shot from ShotStartFrame, named SectionName, AnimationDuration = NumFrames. Does not activate: the caller
+	 * then calls UTheatreShots::ActivateTakeForPrim, the same single entry point the eye icon uses. False (nothing
+	 * changed) if the take already has a section, has no parent shot, or UsdFilePath is empty.
+	 */
+	bool InitFromFile(const FString& UsdFilePath, FName SectionName, int32 NumFrames);
+
 	/* Change the section name */
 	void ModifyName(FName NewName);
 	

@@ -6048,7 +6048,7 @@
     },
     {
       "name": "add_light",
-      "description": "Define UsdLux light prim in master and SAVE master; author intensity + xform to the\nstage's current edit target (not saved here, like every edit-target write).\n\nMaster is saved so the light's definition can never be lost while its edit-target\nopinions survive: an unsaved def plus a saved shot/edit override would leave an\norphaned `over` with no light under it on the next open.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file\n    light_type: Type of light to add (e.g., \"Disk\", \"Rect\", \"Distant\", \"Dome\", \"Sphere\")\n    location:   [x, y, z] location to place the light at",
+      "description": "Define a UsdLux light prim in master, with its base intensity and placement also in master, whatever the edit\ntarget is. Does NOT save.\n\nThe base values must sit beside the def: a light created inside a shot used to get them in that shot's edits,\nso every other shot (and scene view, whose clips cannot carry xformOpOrder) saw an intensity-1 light at the\norigin. Placement is a single xformOp:transform - the form UE's write-back (ForceMatrixXform) gives any light\nmoved or edited later, so a later shot move keys straight into the clip without a form conversion.\n\nshot_only (inside a shot only): the light is hidden in master (visibility = invisible) and shown in the open\nshot (visibility = inherited in its edits layer), so it lights that shot alone. Leaving the shot keys that\nvisibility into the shot's clip, so scene view and renders show it in this shot only; every other shot and Set\nDesign resolve master's invisible. It can be shown in another shot later with the Outliner eye inside that shot.\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file\n    light_type: Type of light to add (\"Disk\", \"Rect\", \"Distance\", \"Sphere\")\n    location:   [x, y, z] location to place the light at (UE cm)\n    shot_only:  Light only the open shot (raises outside a shot)",
       "parameters": {
         "type": "object",
         "properties": {
@@ -6060,6 +6060,10 @@
           },
           "location": {
             "type": "array"
+          },
+          "shot_only": {
+            "type": "boolean",
+            "default": false
           }
         },
         "required": [
@@ -8204,6 +8208,24 @@
         "required": [
           "layout_layer_path",
           "prim_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib",
+      "x-mutation-scope": "read"
+    },
+    {
+      "name": "list_tag_colors",
+      "description": "List the colour tag of every tagged character, prop and environment slot.\n\nRead-only: authors nothing. Reads the COMPOSED value, so a shot stage and\nthe scene stage report the same tags (they come from master).\n\nArgs:\n    stage_path: On-disk path to the Sequence/Shot USD file.\n\nReturns:\n    {\n      \"tags\":    {prim_path: key, ...},            # valid tags only\n      \"invalid\": [{\"prim\": str, \"key\": str,\n                   \"reason\": str}, ...],            # sorted by prim\n    }\n    A tag is invalid if its key is not in the palette (\"unknown key\") or\n    belongs to another kind (\"wrong kind\", e.g. prp.02 on a chr/ slot).\n    Untagged slots appear in neither.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path"
         ],
         "additionalProperties": false
       },

@@ -255,6 +255,9 @@ Saved/
 # Ignore Rider directories
 /Engine/Plugins/Developer/RiderLink
 /Engine/Plugins/Marketplace/Developer/RiderLink
+# MetaHuman Animator Markerless Motion Capture (Fab). Not committed: a pinned, .uplugin-patched copy is kept on the NAS
+# and copied in before the engine build (Solve Mocap, TTR-670).
+/Engine/Plugins/Marketplace/MetaHumanBodyTracker*/
 
 # Extras
 /Engine/Extras/Flutter

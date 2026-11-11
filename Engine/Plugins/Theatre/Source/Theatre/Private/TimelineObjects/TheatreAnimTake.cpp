@@ -116,6 +116,35 @@ int32 UTheatreAnimTake::AddSection()
 	return  0;
 }
 
+bool UTheatreAnimTake::InitFromFile(const FString& UsdFilePath, FName SectionName, int32 NumFrames)
+{
+	UTheatreShots* Shot = GetParentShot();
+	if (!Shot || Sections.Num() > 0 || UsdFilePath.IsEmpty())
+	{
+		return false;
+	}
+	FString File = FPaths::ConvertRelativePathToFull(UsdFilePath);
+	FPaths::NormalizeFilename(File);
+	FPaths::CollapseRelativeDirectories(File);
+
+	Modify();
+	Shot->Modify();
+	SetTakeUsdPath(File);
+
+	// As AddSection's dialog path, minus the dialog.
+	FTheatreAnimationSection Section = FTheatreAnimationSection();
+	Section.StartFrame = Shot->ShotStartFrame;
+	Section.SectionLength = Shot->ShotDuration;
+	Section.EndFrame = Shot->GetEndFrame();
+	Section.AnimationFilePath = GetTakeUsdPath();
+	Section.AnimationDuration = static_cast<float>(FMath::Max(NumFrames, 0));
+	Section.Name = SectionName.IsNone() ? FName(FPaths::GetCleanFilename(File)) : SectionName;
+	Sections.Add(TInstancedStruct<FTheatreAnimationSection>::Make(Section));
+	SetCurrentSectionId(0);
+	Shot->SaveShot();
+	return true;
+}
+
 int32 UTheatreAnimTake::GetTakeLength()
 {
 	if (Sections.Num() == 1)
