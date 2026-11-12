@@ -879,17 +879,6 @@ void STheatreTimeline::BuildWidget()
 							.ToolTipText(this, &STheatreTimeline::GetRenderButtonToolTip)
 							.OnClicked(this, &STheatreTimeline::OnRenderButtonClicked)
 						]
-						SNew(STheatreIconButton)
-						.Width(32.f)
-						.Height(32.f)
-						.bFlat(true)
-						// Was Save (lead, 2026-10-01: "repurpose that to render"); Save remains on the viewport
-						// toolbar and autosave. Disabled, with the reason as its tooltip, in shot view or with no
-						// launcher registered.
-						.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
-						.IsEnabled_Lambda([this]() { FText Reason; return CanRenderNow(Reason); })
-						.ToolTip(STheatreDetailTooltip::MakeText(TAttribute<FText>::CreateSP(this, &STheatreTimeline::GetRenderButtonToolTip)))
-						.OnClicked(this, &STheatreTimeline::OnRenderButtonClicked)
 					]
 					// Collapses the Timeline drawer. The header renders this only because the delegate
 					// is bound; see STheatreHeader.

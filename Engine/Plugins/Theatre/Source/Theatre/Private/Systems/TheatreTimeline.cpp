@@ -1058,13 +1058,13 @@ void UTheatreTimeline::BeginSceneDraft()
 				FText Reason;
 				if (!CanLeaveCurrentShot(&Reason))
 				{
-					UE_LOG(LogTemp, Warning, TEXT("LoadShot %s refused: %s"), *ShotName.ToString(), *Reason.ToString());
-					return nullptr;
+					UE_LOG(LogTemp, Warning, TEXT("LoadShot %s refused: %s"), *Shot->ShotName.ToString(), *Reason.ToString());
+					return;
 				}
 				// Leaving the previous shot: its shot-scoped runtime must not outlive it.
 				CurrentShot->OnShotUnload();
 			}
-			CurrentShot = Shot;
+			CurrentShot = const_cast<UTheatreShots*>(Shot);
 
 			// Resolve the loaded stage actor first — we need its root path
 			// for the EnterShot dispatch below.
@@ -1079,7 +1079,7 @@ void UTheatreTimeline::BeginSceneDraft()
 				const FString StagePath = CurrentUsdStage->RootLayer.FilePath;
 				if (!StagePath.IsEmpty())
 				{
-					UTheatreStatics::EnterShot(StagePath, ShotName.ToString());
+					UTheatreStatics::EnterShot(StagePath, CurrentShot->ShotName.ToString());
 				}
 			}
 			else
@@ -1120,7 +1120,7 @@ void UTheatreTimeline::BeginSceneDraft()
 			EndFrame     = Shot->GetEndFrame();
 
 			SetViewRange(FFrameNumberRange(StartFrame - 50, EndFrame + 50));
-			return Shot;
+			return;
 		}
 	}
 	bSceneDraftActive = true;

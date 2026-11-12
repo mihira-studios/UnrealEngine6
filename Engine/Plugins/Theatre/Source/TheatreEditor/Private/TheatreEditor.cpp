@@ -2110,7 +2110,8 @@ static FAutoConsoleCommand GTheatreShotCreateCmd(
 			return;
 		}
 		// SNewShotDialog's Create calls exactly this. CreateShot takes SECONDS (ShotDuration); the command takes frames.
-		const UTheatreShots* Shot = TSS->CreateShot(FName(*Args[0]), FCString::Atof(*Args[1]) / 24.f);
+		const UTheatreShots* Shot = TSS->DraftAddShot(FName(*Args[0]), FCString::Atof(*Args[1]) / 24.f);
+		TSS->ApplySceneDraft();
 		UE_LOG(LogTemp, Display, TEXT("Theatre.Shot.Create %s %s: %s"), *Args[0], *Args[1], Shot ? TEXT("created") : TEXT("FAILED (exists already, or no scene)"));
 	}));
 

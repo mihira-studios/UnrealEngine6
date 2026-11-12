@@ -13,7 +13,10 @@ namespace TheatreMocap
 	constexpr double MinGpuGB = 12.0;          // hard stop below this
 	constexpr double GpuUsedBySolveGB = 10.0;  // Theatre + the solver, peak 9.4-9.9 GB
 	constexpr double FreeMemoryNeededGB = 25.0;// the solver adds 22-25 GB of commit
-
+	
+	/** Theatre stages run at 24 fps */
+	constexpr  double ShotFps = 24.0;
+	
 	struct FGpuInfo
 	{
 		bool bFound = false;

@@ -26,7 +26,7 @@ using namespace TheatreMocapUi;
 
 namespace
 {
-	constexpr double ShotFps = 24.0;
+	using TheatreMocap::ShotFps;
 
 	FString Seconds(double S) { return FString::Printf(TEXT("%.1f s"), S); }
 

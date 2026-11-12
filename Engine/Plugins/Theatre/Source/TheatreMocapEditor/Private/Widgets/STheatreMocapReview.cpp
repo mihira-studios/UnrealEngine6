@@ -37,7 +37,7 @@ using namespace TheatreMocapUi;
 
 namespace
 {
-	constexpr double ShotFps = 24.0;
+	using TheatreMocap::ShotFps;
 
 	FString SlotName(const FString& Path)
 	{
