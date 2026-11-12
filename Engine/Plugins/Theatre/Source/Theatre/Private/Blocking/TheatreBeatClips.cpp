@@ -89,9 +89,25 @@ namespace TheatreBeatClips
 				}
 				continue;
 			}
+			// "upper" (doc 108 s3.2, the upper-body clip catalogue): its contents are TheatreUpperBody::ParseUpperCatalogue's to validate (the
+			// "events" precedent); here only its shape. Accepted BEFORE the content is merged (main-agent ruling 2026-11-06: parser first,
+			// data second) - a file carrying it must not make every look-around unreadable. Not in BeatClipListHash.
+			if (Pair.Key == TEXT("upper"))
+			{
+				if (!Pair.Value.IsValid() || Pair.Value->Type != EJson::Object)
+				{
+					return Fail(TEXT("'upper' must be an object {<name>: {clips: [...], additive?}}"));
+				}
+				continue;
+			}
+			// A key starting with '_' is a note (stream A's "_proposal"): never read, never hashed.
+			if (Pair.Key.StartsWith(TEXT("_")))
+			{
+				continue;
+			}
 			if (Pair.Key != TEXT("schemaVersion") && Pair.Key != TEXT("notes") && Pair.Key != TEXT("beats"))
 			{
-				return Fail(FString::Printf(TEXT("unknown top-level key '%s' (schemaVersion, notes, beats, events, pairs only)"), *Pair.Key));
+				return Fail(FString::Printf(TEXT("unknown top-level key '%s' (schemaVersion, notes, beats, events, pairs, upper only; '_' keys are notes)"), *Pair.Key));
 			}
 		}
 		double Version = 0.0;
@@ -111,11 +127,44 @@ namespace TheatreBeatClips
 			{
 				return Fail(FString::Printf(TEXT("beats.%s must be an object"), *Kind.Key));
 			}
+			// 2026-11-11 (choreoGRAPH sitOn, S2): beats.sitOn is the bench catalogue ({into: [...], idle, out}) - its contents are
+			// TheatreRouteSit::ParseSitCatalogue's to validate (the "events" precedent); here only that it IS that shape, so a file carrying it
+			// never makes every look-around unreadable. It never enters ClipsByKind: SelectClip has no list for sitOn (the sit resolver chooses
+			// by approach direction, never "the first clip") and CanonicalBeatClipListText - the beat_clips.json= hash every look-around take
+			// carries - is byte-identical with or without it. A sit take hashes its catalogue in ";sit=" (clips=) instead.
+			if (Kind.Key == TEXT("sitOn"))
+			{
+				if (!Entry->HasField(TEXT("into")) || Entry->HasField(TEXT("clips")))
+				{
+					return Fail(TEXT("beats.sitOn must be the bench catalogue {into: [{direction, foot, clip}, ...], idle, out} (no 'clips' list: a sit's clip is chosen by approach direction)"));
+				}
+				continue;
+			}
+			const bool bPerform = Kind.Key == PerformKind();
 			for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : Entry->Values)
 			{
+				// Doc 108 (stream A's proposal): beats.perform may also list "additiveClips" / "laterRootMotion" - object paths, informational.
+				if (bPerform && (Field.Key == TEXT("additiveClips") || Field.Key == TEXT("laterRootMotion")))
+				{
+					const TArray<TSharedPtr<FJsonValue>>* Extra = nullptr;
+					if (!Entry->TryGetArrayField(Field.Key, Extra) || !Extra)
+					{
+						return Fail(FString::Printf(TEXT("beats.perform.%s must be a list of object paths"), *Field.Key));
+					}
+					for (const TSharedPtr<FJsonValue>& V : *Extra)
+					{
+						FString P;
+						if (!V.IsValid() || !V->TryGetString(P) || !P.StartsWith(TEXT("/")) || P != P.TrimStartAndEnd())
+						{
+							return Fail(FString::Printf(TEXT("beats.perform.%s: every entry must be an object path string starting with '/', got '%s'"), *Field.Key, *P));
+						}
+					}
+					continue;
+				}
 				if (Field.Key != TEXT("clips"))
 				{
-					return Fail(FString::Printf(TEXT("beats.%s has unknown key '%s' (clips only)"), *Kind.Key, *Field.Key));
+					return Fail(FString::Printf(TEXT("beats.%s has unknown key '%s' (clips only%s)"), *Kind.Key, *Field.Key,
+						bPerform ? TEXT(", plus additiveClips / laterRootMotion on perform") : TEXT("")));
 				}
 			}
 			const TArray<TSharedPtr<FJsonValue>>* Clips = nullptr;
@@ -143,6 +192,25 @@ namespace TheatreBeatClips
 			Out.ClipsByKind.Add(Kind.Key, MoveTemp(Paths));
 		}
 		return true;
+	}
+
+	FString CanonicalBeatClipListText(const FClipList& List)
+	{
+		// The PARSED list (kinds sorted; each kind's clips in file order - the first is the default), not the file's bytes: the text
+		// BeatClipListHash always hashed (moved here, 2026-11-06), minus `perform` (doc 108: the takes that use it carry ";upperclips=").
+		TArray<FString> Kinds;
+		List.ClipsByKind.GetKeys(Kinds);
+		Kinds.Sort();
+		FString Canonical;
+		for (const FString& Kind : Kinds)
+		{
+			if (Kind == PerformKind())
+			{
+				continue;
+			}
+			Canonical += Kind + TEXT(":") + FString::Join(List.ClipsByKind.FindChecked(Kind), TEXT("|")) + TEXT("\n");
+		}
+		return Canonical;
 	}
 
 	bool LoadClipList(FClipList& Out, FString& OutError)
@@ -232,32 +300,89 @@ namespace TheatreBeatClips
 
 	// ---- the asset ------------------------------------------------------------------------------------------------------------
 
-	bool LoadPlayable(const FString& ObjectPath, TStrongObjectPtr<UAnimMontage>& OutMontage, FClipFacts& OutFacts, FString& OutError)
+	namespace
 	{
-		OutMontage.Reset();
-		OutFacts = FClipFacts();
-		const FSoftObjectPath Soft(ObjectPath);
-		UAnimSequenceBase* Anim = Soft.IsValid() ? Cast<UAnimSequenceBase>(Soft.TryLoad()) : nullptr;
-		if (!Anim)
+		/** MakeSlotMontage's body; OutAnim = the loaded source asset. */
+		bool MakeSlotMontageFrom(const FString& ObjectPath, const FPlayableOptions& Options, TStrongObjectPtr<UAnimMontage>& OutMontage,
+			UAnimSequenceBase*& OutAnim, FString& OutError)
 		{
-			OutError = FString::Printf(TEXT("no animation asset (sequence or montage) loads from '%s'"), *ObjectPath);
-			return false;
-		}
-		UAnimMontage* Montage = Cast<UAnimMontage>(Anim);
-		const bool bDynamic = Montage == nullptr;
-		if (bDynamic)
-		{
-			// The engine's own wrapper (the one PlaySlotAnimationAsDynamicMontage uses), with its own default blends.
-			Montage = UAnimMontage::CreateSlotAnimationAsDynamicMontage(Anim, SlotName(), GSequenceBlendInSeconds, GSequenceBlendOutSeconds);
-			if (!Montage)
+			OutMontage.Reset();
+			OutAnim = nullptr;
+			const FSoftObjectPath Soft(ObjectPath);
+			UAnimSequenceBase* Anim = Soft.IsValid() ? Cast<UAnimSequenceBase>(Soft.TryLoad()) : nullptr;
+			if (!Anim)
 			{
-				OutError = FString::Printf(TEXT("%s (%s) cannot be wrapped in a dynamic montage (LogAnimMontage says why)"), *Anim->GetPathName(), *Anim->GetClass()->GetName());
+				OutError = FString::Printf(TEXT("no animation asset (sequence or montage) loads from '%s'"), *ObjectPath);
 				return false;
 			}
+			OutAnim = Anim;
+			const FName Slot = Options.Slot.IsNone() ? SlotName() : Options.Slot;
+			if (!FMath::IsFinite(Options.LoopCount) || Options.LoopCount <= 0.0)
+			{
+				OutError = FString::Printf(TEXT("%s: a repeat count of %.6f cannot be played"), *Anim->GetPathName(), Options.LoopCount);
+				return false;
+			}
+			UAnimMontage* Montage = Cast<UAnimMontage>(Anim);
+			if (Montage)
+			{
+				// A montage asset plays as it is: it carries its own slot, blends and length - a request for another one is refused, never
+				// silently ignored (doc 108: the upper-body clips and a looped perform must be sequences).
+				if (Slot != SlotName() || Options.LoopCount != 1.0)
+				{
+					OutError = FString::Printf(TEXT("%s is a montage asset: it plays in its own slot at its own length, so it cannot be %s - use the animation sequence"),
+						*Anim->GetPathName(), Options.LoopCount != 1.0 ? TEXT("repeated (loop)") : *FString::Printf(TEXT("played in slot %s"), *Slot.ToString()));
+					return false;
+				}
+			}
+			else
+			{
+				// The engine's own wrapper (the one PlaySlotAnimationAsDynamicMontage uses); the option defaults are its own blends. A repeat
+				// uses the engine's fractional-loop wrapper (the last repeat cut), so the montage lasts LoopCount x the clip.
+				const float BlendIn = static_cast<float>(FMath::Max(0.0, Options.BlendInSeconds));
+				const float BlendOut = static_cast<float>(FMath::Max(0.0, Options.BlendOutSeconds));
+				Montage = Options.LoopCount == 1.0
+					? UAnimMontage::CreateSlotAnimationAsDynamicMontage(Anim, Slot, BlendIn, BlendOut)
+					: UAnimMontage::CreateSlotAnimationAsDynamicMontage_WithFractionalLoops(Anim, Slot, BlendIn, BlendOut, static_cast<float>(Options.LoopCount));
+				if (!Montage)
+				{
+					OutError = FString::Printf(TEXT("%s (%s) cannot be wrapped in a dynamic montage (LogAnimMontage says why)"), *Anim->GetPathName(), *Anim->GetClass()->GetName());
+					return false;
+				}
+			}
+			OutMontage.Reset(Montage);
+			return true;
 		}
-		OutMontage.Reset(Montage);
+	}
+
+	bool MakeSlotMontage(const FString& ObjectPath, const FPlayableOptions& Options, TStrongObjectPtr<UAnimMontage>& OutMontage, FString& OutError)
+	{
+		UAnimSequenceBase* Anim = nullptr;
+		return MakeSlotMontageFrom(ObjectPath, Options, OutMontage, Anim, OutError);
+	}
+
+	bool LoadPlayable(const FString& ObjectPath, TStrongObjectPtr<UAnimMontage>& OutMontage, FClipFacts& OutFacts, FString& OutError)
+	{
+		// The engine's own default blends in SlotName(): exactly the montage this function always made (FPlayableOptions' defaults).
+		return LoadPlayable(ObjectPath, FPlayableOptions(), OutMontage, OutFacts, OutError);
+	}
+
+	bool LoadPlayable(const FString& ObjectPath, const FPlayableOptions& Options, TStrongObjectPtr<UAnimMontage>& OutMontage, FClipFacts& OutFacts,
+		FString& OutError)
+	{
+		OutFacts = FClipFacts();
+		UAnimSequenceBase* Anim = nullptr;
+		if (!MakeSlotMontageFrom(ObjectPath, Options, OutMontage, Anim, OutError))
+		{
+			return false;
+		}
+		UAnimMontage* Montage = OutMontage.Get();
+		const bool bDynamic = Montage != Anim;
 
 		FClipFacts& F = OutFacts;
+		F.bAdditive = Anim->IsValidAdditive();
+		F.Slot = bDynamic ? (Options.Slot.IsNone() ? SlotName() : Options.Slot)
+			: (Montage->SlotAnimTracks.Num() > 0 ? Montage->SlotAnimTracks[0].SlotName : NAME_None);
+		F.LoopCount = Options.LoopCount;
 		F.ObjectPath = Anim->GetPathName();
 		F.AssetClass = Anim->GetClass()->GetName();
 		F.SkeletonPath = GetPathNameSafe(Anim->GetSkeleton());
@@ -304,7 +429,8 @@ namespace TheatreBeatClips
 
 	bool IsOverlayKind(const FString& Kind)
 	{
-		return Kind == TEXT("lookAround");
+		// Doc 108 s3.1 (stream C): a perform plays in place exactly like a look-around (root <= 2 cm, auto blend-out on).
+		return Kind == TEXT("lookAround") || Kind == PerformKind();
 	}
 
 	bool CheckOverlayPlayable(const FClipFacts& F, FString& OutWhyNot)
@@ -740,6 +866,12 @@ namespace TheatreBeatClips
 		}
 	}
 
+	bool EvalBonesInStartFrame(const TheatreRouteMontage::FMontageFacts& M, float T, const TArray<FName>& Bones, FVector& OutRoot, TArray<FVector>& OutBones)
+	{
+		// The traversal planner's recipe, shared with the sit (TheatreRouteSit) so both read clip poses the same way.
+		return EvalTraversalBones(M, T, Bones, OutRoot, OutBones);
+	}
+
 	bool ReadTraversalFacts(const FString& ObjectPath, TheatreRouteCrossing::ETraversalClass Class, FTraversalFacts& OutFacts, FString& OutError,
 		bool bMovementInput)
 	{
@@ -889,6 +1021,18 @@ namespace TheatreBeatClips
 			Speeds.Sort();
 			OutFacts.ExitSpeedCmS = Speeds.Num() > 0 ? Speeds[Speeds.Num() / 2] * PlayRate : 0.0;
 		}
+		// 2026-11-11 (vault-then-drop): the root's velocity AT the hand-back - one root sample's travel ending on StopSeconds (the step the
+		// bake's kinematic consumer applies last before it hands the root to the fall), horizontal and vertical. Nothing else reads it.
+		{
+			const double To = Stop;
+			const double From = FMath::Max(0.0, Stop - GRootSampleSeconds);
+			if (To - From > 1e-9)
+			{
+				const FVector P0 = TRM::ExtractRootMotion(M, 0.0f, static_cast<float>(From)).GetTranslation();
+				const FVector P1 = TRM::ExtractRootMotion(M, 0.0f, static_cast<float>(To)).GetTranslation();
+				OutFacts.HandBackVelocityCs = (P1 - P0) / (To - From) * PlayRate;
+			}
+		}
 
 		// The bone points in the pos-0 root frame, on the clip's own skeleton (no mesh, so no mesh-yaw convention).
 		const TArray<FName> Attach = { TraversalAttachBone() };
@@ -997,6 +1141,9 @@ namespace TheatreBeatClips
 		const double Rate = FMath::Max(static_cast<double>(UE_KINDA_SMALL_NUMBER), FMath::Abs(Facts.Clip.RateScale));
 		G.SecondsToLedge = FMath::Max(0.0, Facts.FrontLedgeEndSeconds) / Rate;
 		G.SecondsToHandBack = FMath::Max(0.0, Facts.StopSeconds) / Rate;
+		// 2026-11-11 (vault-then-drop): the root's velocity at the hand-back, along the walk-in and up (already play-time).
+		G.HandBackHorizontalSpeedCmS = FVector::DotProduct(FVector(Facts.HandBackVelocityCs.X, Facts.HandBackVelocityCs.Y, 0.0), Dir);
+		G.HandBackVerticalSpeedCmS = Facts.HandBackVelocityCs.Z;
 		return G;
 	}
 }

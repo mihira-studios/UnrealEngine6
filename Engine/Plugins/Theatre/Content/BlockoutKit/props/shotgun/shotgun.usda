@@ -1,0 +1,31 @@
+#usda 1.0
+(
+    defaultPrim = "shotgun"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "shotgun" (
+    kind = "component"
+    variants = {
+        string prpType = "base"
+    }
+    variantSets = "prpType"
+)
+{
+    custom uniform double3 theatre:hold:foregrip = (0.08415962143115113, 0.22078517543130846, 0.11391454096997236)
+    custom uniform double3 theatre:hold:foregripForward = (-0.47952244874050165, -0.4403799531144713, 0.7590281404854557)
+    custom uniform double3 theatre:hold:foregripUp = (-0.19406198011280862, -0.7903270215516947, -0.5811395244516785)
+    custom uniform double3 theatre:hold:gripForward = (0.0732410701800783, 0.16940455005382918, -0.9828213693545418)
+    custom uniform double3 theatre:hold:gripLocation = (-15.210734948242548, -18.011676043061563, -6.710768141052901)
+    custom uniform double3 theatre:hold:gripUp = (-0.11388792037402298, 0.9804422052495941, 0.1605073947149881)
+    custom uniform token theatre:hold:weapon = "shotgun"
+    variantSet "prpType" = {
+        "base" (
+            payload = @luk/shotgun_luk.usda@</shotgun>
+        ) {
+
+        }
+    }
+}
+

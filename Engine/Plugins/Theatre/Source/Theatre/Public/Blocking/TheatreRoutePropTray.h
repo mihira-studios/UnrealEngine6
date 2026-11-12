@@ -62,6 +62,10 @@ namespace TheatreRoutePropTray
 	/** "Held by hero_1 - right hand"; no holder = "Not held". */
 	THEATRE_API FString HeldByLabel(const FString& HolderName, const FString& Joint);
 
+	/** The Weapon pill (2026-11-10): "as: rifle" (the hold's choice), "as: rifle (the prop's)" (unset, the prop's tag), "as: not a
+	 *  weapon" (explicitly none, or unset on an untagged prop). HoldWeapon = the hold's choice ("" = unset), FromProp = the prop's tag. */
+	THEATRE_API FString WeaponPillLabel(const FString& HoldWeapon, const FString& FromProp);
+
 	/** The character tab: "Holds: rifle_1 (right hand), radio_1 (back)" from (prop name, joint) pairs, in the order given; none = "". */
 	THEATRE_API FString HoldsLine(const TArray<TPair<FString, FString>>& PropsAndJoints);
 

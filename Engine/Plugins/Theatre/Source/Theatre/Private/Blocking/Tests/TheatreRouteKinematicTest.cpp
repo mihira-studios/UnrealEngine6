@@ -31,7 +31,7 @@ bool FTheatreRouteKinematicGuardsTest::RunTest(const FString& /*Parameters*/)
 
 	G = Ok;
 	G.TakePath = TEXT("/world/sq01/takes/bench_3fa91c02/rt_0123abcd");
-	TestTrue(TEXT("sq01 refused"), RecordRefusal(G).Contains(TEXT("sq01")));
+	TestTrue(TEXT("sq01 is an ordinary sequence (the old sq01 guard is gone, lead 2026-11-10)"), RecordRefusal(G).IsEmpty());
 
 	G = Ok;
 	G.bHasShot = false;
@@ -96,7 +96,7 @@ bool FTheatreRouteKinematicFingerprintCodeKeysTest::RunTest(const FString& /*Par
 	TestFalse(TEXT("free prop / camera take: same string, no drift"), TheatreGenAnim::CompareSolverFingerprints(Free, Free).bDrift);
 
 	static const TCHAR* const FeatureKeys[] = { TEXT("ground"), TEXT("hold"), TEXT("face"), TEXT("camfollow"), TEXT("convoy"),
-		TEXT("clear"), TEXT("bank"), TEXT("tuck") }; // 2026-11-04: camera ground clearance (on by default), prop bank into turns (opt-in); 2026-11-05: convoy hairpin tuck
+		TEXT("clear"), TEXT("bank"), TEXT("tuck"), TEXT("upper") }; // 2026-11-04: camera ground clearance (on by default), prop bank into turns (opt-in); 2026-11-05: convoy hairpin tuck; 2026-11-06: doc 108 upper-body driver (Route character takes with items / perform)
 	for (const TCHAR* Key : FeatureKeys)
 	{
 		const FString Was = FString::Printf(TEXT("%s;%s=route-%s/1 2026-11-03"), *Free, Key, Key);

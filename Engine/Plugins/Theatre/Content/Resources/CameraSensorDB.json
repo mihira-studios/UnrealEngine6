@@ -1,0 +1,2734 @@
+{
+  "schemaVersion": 1,
+  "bodies": [
+    {
+      "id": "arri_alexa_lf",
+      "manufacturer": "ARRI",
+      "model": "ALEXA LF",
+      "sensorName": "ALEV III A2X",
+      "maxSensorWidthMm": 36.7,
+      "maxSensorHeightMm": 25.54,
+      "nativeAspectRatio": "1.44:1",
+      "modes": [
+        {
+          "name": "LF Open Gate",
+          "gateWidthMm": 36.7,
+          "gateHeightMm": 25.54,
+          "aspectRatio": "1.44:1",
+          "recordingWidthPx": 4448,
+          "recordingHeightPx": 3096,
+          "codecs": [
+            "ARRIRAW 4448x3096",
+            "ProRes 4.5K container 4480x3096"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "LF 16:9",
+          "gateWidthMm": 31.68,
+          "gateHeightMm": 17.82,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "ARRIRAW/ProRes UHD 3840x2160",
+            "ProRes 2K 2048x1152"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "LF 2.39:1",
+          "gateWidthMm": 36.7,
+          "gateHeightMm": 15.31,
+          "aspectRatio": "2.39:1",
+          "recordingWidthPx": 4448,
+          "recordingHeightPx": 1856,
+          "codecs": [
+            "ARRIRAW/ProRes 4.5K 4448x1856"
+          ],
+          "provenance": "official"
+        }
+      ]
+    },
+    {
+      "id": "arri_alexa_35",
+      "manufacturer": "ARRI",
+      "model": "ALEXA 35",
+      "sensorName": "ALEV 4",
+      "maxSensorWidthMm": 27.99,
+      "maxSensorHeightMm": 19.22,
+      "nativeAspectRatio": "1.44:1",
+      "modes": [
+        {
+          "name": "4.6K 3:2 Open Gate",
+          "gateWidthMm": 28.0,
+          "gateHeightMm": 19.2,
+          "aspectRatio": "3:2",
+          "recordingWidthPx": 4608,
+          "recordingHeightPx": 3164,
+          "codecs": [
+            "ARRIRAW/ProRes 4608x3164"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4.6K 16:9",
+          "gateWidthMm": 28.0,
+          "gateHeightMm": 15.7,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 4608,
+          "recordingHeightPx": 2592,
+          "codecs": [
+            "ARRIRAW/ProRes 4608x2592",
+            "ProRes 4096x2304"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4K 16:9",
+          "gateWidthMm": 24.9,
+          "gateHeightMm": 14.0,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2304,
+          "codecs": [
+            "ARRIRAW/ProRes 4096x2304",
+            "UHD 3840x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4K 2:1",
+          "gateWidthMm": 24.9,
+          "gateHeightMm": 12.4,
+          "aspectRatio": "2:1",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2048,
+          "codecs": [
+            "4096x2048"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "3.8K 16:9",
+          "gateWidthMm": 23.3,
+          "gateHeightMm": 13.1,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "3840x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "3.3K 6:5 Anamorphic",
+          "gateWidthMm": 20.2,
+          "gateHeightMm": 16.9,
+          "aspectRatio": "6:5",
+          "recordingWidthPx": 3328,
+          "recordingHeightPx": 2790,
+          "codecs": [
+            "3328x2790",
+            "4096x1716 de-squeezed option"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "3K 1:1 Anamorphic",
+          "gateWidthMm": 18.7,
+          "gateHeightMm": 18.7,
+          "aspectRatio": "1:1",
+          "recordingWidthPx": 3072,
+          "recordingHeightPx": 3072,
+          "codecs": [
+            "3072x3072",
+            "3840x1920 de-squeezed option"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "2.7K 8:9 Anamorphic",
+          "gateWidthMm": 16.7,
+          "gateHeightMm": 18.8,
+          "aspectRatio": "0.889:1",
+          "recordingWidthPx": 2743,
+          "recordingHeightPx": 3086,
+          "codecs": [
+            "2743x3086",
+            "3840x2160 de-squeezed option"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "2K 16:9 S16",
+          "gateWidthMm": 12.4,
+          "gateHeightMm": 7.0,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 2048,
+          "recordingHeightPx": 1152,
+          "codecs": [
+            "2048x1152",
+            "1920x1080"
+          ],
+          "provenance": "official"
+        }
+      ]
+    },
+    {
+      "id": "arri_alexa_35_xtreme",
+      "manufacturer": "ARRI",
+      "model": "ALEXA 35 Xtreme",
+      "sensorName": "ALEV 4",
+      "maxSensorWidthMm": 27.99,
+      "maxSensorHeightMm": 19.22,
+      "nativeAspectRatio": "1.44:1",
+      "modes": [
+        {
+          "name": "4.6K 3:2 Open Gate",
+          "gateWidthMm": 28.0,
+          "gateHeightMm": 19.2,
+          "aspectRatio": "3:2",
+          "recordingWidthPx": 4608,
+          "recordingHeightPx": 3164,
+          "codecs": [
+            "ARRICORE/ARRIRAW/ProRes 4608x3164"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4.6K 16:9",
+          "gateWidthMm": 28.0,
+          "gateHeightMm": 15.7,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 4608,
+          "recordingHeightPx": 2592,
+          "codecs": [
+            "ARRICORE/ARRIRAW/ProRes 4608x2592"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4K 16:9",
+          "gateWidthMm": 24.9,
+          "gateHeightMm": 14.0,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2304,
+          "codecs": [
+            "ARRICORE/ARRIRAW/ProRes 4096x2304",
+            "UHD 3840x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "3.8K 16:9",
+          "gateWidthMm": 23.3,
+          "gateHeightMm": 13.1,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "3840x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "3.8K 2.39:1",
+          "gateWidthMm": 23.3,
+          "gateHeightMm": 9.8,
+          "aspectRatio": "2.39:1",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 1608,
+          "codecs": [
+            "3840x1608"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "3.3K 6:5 Anamorphic",
+          "gateWidthMm": 20.22,
+          "gateHeightMm": 16.95,
+          "aspectRatio": "6:5",
+          "recordingWidthPx": 3328,
+          "recordingHeightPx": 2790,
+          "codecs": [
+            "3328x2790"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "2K 16:9 S16",
+          "gateWidthMm": 12.4,
+          "gateHeightMm": 7.0,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 2048,
+          "recordingHeightPx": 1152,
+          "codecs": [
+            "2048x1152"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "HD 16:9 S16",
+          "gateWidthMm": 11.7,
+          "gateHeightMm": 6.6,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 1920,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "1920x1080"
+          ],
+          "provenance": "official"
+        }
+      ]
+    },
+    {
+      "id": "red_v_raptor_x_8k_vv",
+      "manufacturer": "RED",
+      "model": "V-RAPTOR [X] 8K VV",
+      "sensorName": "V-RAPTOR [X] 8K VV Global Shutter",
+      "maxSensorWidthMm": 40.96,
+      "maxSensorHeightMm": 21.6,
+      "nativeAspectRatio": "17:9",
+      "modes": [
+        {
+          "name": "8K 17:9",
+          "gateWidthMm": 40.96,
+          "gateHeightMm": 21.6,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 8192,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "R3D 8192x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 2:1",
+          "gateWidthMm": 40.96,
+          "gateHeightMm": 20.48,
+          "aspectRatio": "2:1",
+          "recordingWidthPx": 8192,
+          "recordingHeightPx": 4096,
+          "codecs": [
+            "R3D 8192x4096"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 2.4:1",
+          "gateWidthMm": 40.96,
+          "gateHeightMm": 17.28,
+          "aspectRatio": "2.4:1",
+          "recordingWidthPx": 8192,
+          "recordingHeightPx": 3456,
+          "codecs": [
+            "R3D 8192x3456"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 16:9",
+          "gateWidthMm": 38.4,
+          "gateHeightMm": 21.6,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 7680,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "R3D 7680x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 3:2 Anamorphic",
+          "gateWidthMm": 32.4,
+          "gateHeightMm": 21.6,
+          "aspectRatio": "3:2",
+          "recordingWidthPx": 6480,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "R3D 6480x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 4:3 Anamorphic",
+          "gateWidthMm": 28.8,
+          "gateHeightMm": 21.6,
+          "aspectRatio": "4:3",
+          "recordingWidthPx": 5760,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "R3D 5760x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 6:5 Anamorphic",
+          "gateWidthMm": 25.92,
+          "gateHeightMm": 21.6,
+          "aspectRatio": "6:5",
+          "recordingWidthPx": 5184,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "R3D 5184x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 1:1",
+          "gateWidthMm": 21.6,
+          "gateHeightMm": 21.6,
+          "aspectRatio": "1:1",
+          "recordingWidthPx": 4320,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "R3D 4320x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "7K 17:9",
+          "gateWidthMm": 35.84,
+          "gateHeightMm": 18.9,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 7168,
+          "recordingHeightPx": 3780,
+          "codecs": [
+            "R3D 7168x3780"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "7K 16:9",
+          "gateWidthMm": 33.6,
+          "gateHeightMm": 18.9,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 6720,
+          "recordingHeightPx": 3780,
+          "codecs": [
+            "R3D 6720x3780"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 17:9",
+          "gateWidthMm": 30.72,
+          "gateHeightMm": 16.2,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 6144,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 6144x3240"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 16:9",
+          "gateWidthMm": 28.8,
+          "gateHeightMm": 16.2,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 5760,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 5760x3240"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5K 17:9",
+          "gateWidthMm": 25.6,
+          "gateHeightMm": 13.5,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 5120,
+          "recordingHeightPx": 2700,
+          "codecs": [
+            "R3D 5120x2700"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5K 16:9",
+          "gateWidthMm": 24.0,
+          "gateHeightMm": 13.5,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 4800,
+          "recordingHeightPx": 2700,
+          "codecs": [
+            "R3D 4800x2700"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4K 17:9",
+          "gateWidthMm": 20.48,
+          "gateHeightMm": 10.8,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "R3D 4096x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4K 16:9",
+          "gateWidthMm": 19.2,
+          "gateHeightMm": 10.8,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "R3D 3840x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "3K 17:9",
+          "gateWidthMm": 15.36,
+          "gateHeightMm": 8.1,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 3072,
+          "recordingHeightPx": 1620,
+          "codecs": [
+            "R3D 3072x1620"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "3K 16:9",
+          "gateWidthMm": 14.4,
+          "gateHeightMm": 8.1,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 2880,
+          "recordingHeightPx": 1620,
+          "codecs": [
+            "R3D 2880x1620"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "2K 17:9",
+          "gateWidthMm": 10.24,
+          "gateHeightMm": 5.4,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 2048,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "R3D 2048x1080"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "2K 16:9",
+          "gateWidthMm": 9.6,
+          "gateHeightMm": 5.4,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 1920,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "R3D 1920x1080"
+          ],
+          "provenance": "official"
+        }
+      ]
+    },
+    {
+      "id": "red_komodo_x_6k",
+      "manufacturer": "RED",
+      "model": "KOMODO-X 6K",
+      "sensorName": "KOMODO-X Global Shutter",
+      "maxSensorWidthMm": 27.03,
+      "maxSensorHeightMm": 14.26,
+      "nativeAspectRatio": "17:9",
+      "modes": [
+        {
+          "name": "6K 17:9",
+          "gateWidthMm": 27.03,
+          "gateHeightMm": 14.26,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 6144,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 6144x3240"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 2:1",
+          "gateWidthMm": 27.03,
+          "gateHeightMm": 13.52,
+          "aspectRatio": "2:1",
+          "recordingWidthPx": 6144,
+          "recordingHeightPx": 3072,
+          "codecs": [
+            "R3D 6144x3072"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 2.4:1",
+          "gateWidthMm": 27.03,
+          "gateHeightMm": 11.4,
+          "aspectRatio": "2.4:1",
+          "recordingWidthPx": 6144,
+          "recordingHeightPx": 2592,
+          "codecs": [
+            "R3D 6144x2592"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 16:9",
+          "gateWidthMm": 25.34,
+          "gateHeightMm": 14.26,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 5760,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 5760x3240"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 3:2 Anamorphic",
+          "gateWidthMm": 21.38,
+          "gateHeightMm": 14.26,
+          "aspectRatio": "3:2",
+          "recordingWidthPx": 4860,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 4860x3240"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 4:3 Anamorphic",
+          "gateWidthMm": 19.01,
+          "gateHeightMm": 14.26,
+          "aspectRatio": "4:3",
+          "recordingWidthPx": 4320,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 4320x3240"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 6:5 Anamorphic",
+          "gateWidthMm": 17.11,
+          "gateHeightMm": 14.26,
+          "aspectRatio": "6:5",
+          "recordingWidthPx": 3888,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 3888x3240"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 1:1",
+          "gateWidthMm": 14.26,
+          "gateHeightMm": 14.26,
+          "aspectRatio": "1:1",
+          "recordingWidthPx": 3240,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 3240x3240"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5K 17:9",
+          "gateWidthMm": 22.53,
+          "gateHeightMm": 11.88,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 5120,
+          "recordingHeightPx": 2700,
+          "codecs": [
+            "R3D 5120x2700"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5K 16:9",
+          "gateWidthMm": 21.12,
+          "gateHeightMm": 11.88,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 4800,
+          "recordingHeightPx": 2700,
+          "codecs": [
+            "R3D 4800x2700"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4K 17:9",
+          "gateWidthMm": 18.02,
+          "gateHeightMm": 9.5,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "R3D 4096x2160",
+            "ProRes 4096x2160 on KOMODO-X"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4K 16:9",
+          "gateWidthMm": 16.9,
+          "gateHeightMm": 9.5,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "R3D 3840x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "2K 17:9",
+          "gateWidthMm": 9.01,
+          "gateHeightMm": 4.75,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 2048,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "R3D 2048x1080"
+          ],
+          "provenance": "official"
+        }
+      ]
+    },
+    {
+      "id": "red_komodo_6k",
+      "manufacturer": "RED",
+      "model": "KOMODO 6K",
+      "sensorName": "KOMODO Global Shutter",
+      "maxSensorWidthMm": 27.03,
+      "maxSensorHeightMm": 14.26,
+      "nativeAspectRatio": "17:9",
+      "modes": [
+        {
+          "name": "6K 17:9",
+          "gateWidthMm": 27.03,
+          "gateHeightMm": 14.26,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 6144,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 6144x3240"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 2:1",
+          "gateWidthMm": 27.03,
+          "gateHeightMm": 13.52,
+          "aspectRatio": "2:1",
+          "recordingWidthPx": 6144,
+          "recordingHeightPx": 3072,
+          "codecs": [
+            "R3D 6144x3072"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 2.4:1",
+          "gateWidthMm": 27.03,
+          "gateHeightMm": 11.4,
+          "aspectRatio": "2.4:1",
+          "recordingWidthPx": 6144,
+          "recordingHeightPx": 2592,
+          "codecs": [
+            "R3D 6144x2592"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 16:9",
+          "gateWidthMm": 25.34,
+          "gateHeightMm": 14.26,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 5760,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 5760x3240"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 3:2 Anamorphic",
+          "gateWidthMm": 21.38,
+          "gateHeightMm": 14.26,
+          "aspectRatio": "3:2",
+          "recordingWidthPx": 4860,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 4860x3240"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 4:3 Anamorphic",
+          "gateWidthMm": 19.01,
+          "gateHeightMm": 14.26,
+          "aspectRatio": "4:3",
+          "recordingWidthPx": 4320,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 4320x3240"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 6:5 Anamorphic",
+          "gateWidthMm": 17.11,
+          "gateHeightMm": 14.26,
+          "aspectRatio": "6:5",
+          "recordingWidthPx": 3888,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 3888x3240"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 1:1",
+          "gateWidthMm": 14.26,
+          "gateHeightMm": 14.26,
+          "aspectRatio": "1:1",
+          "recordingWidthPx": 3240,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 3240x3240"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5K 17:9",
+          "gateWidthMm": 22.53,
+          "gateHeightMm": 11.88,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 5120,
+          "recordingHeightPx": 2700,
+          "codecs": [
+            "R3D 5120x2700"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4K 17:9",
+          "gateWidthMm": 18.02,
+          "gateHeightMm": 9.5,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "R3D 4096x2160",
+            "ProRes 4096x2160 on KOMODO-X"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4K 16:9",
+          "gateWidthMm": 16.9,
+          "gateHeightMm": 9.5,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "R3D 3840x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "2K 17:9",
+          "gateWidthMm": 9.01,
+          "gateHeightMm": 4.75,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 2048,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "R3D 2048x1080"
+          ],
+          "provenance": "official"
+        }
+      ]
+    },
+    {
+      "id": "red_gemini_5k_s35",
+      "manufacturer": "RED",
+      "model": "GEMINI 5K S35",
+      "sensorName": "GEMINI 5K",
+      "maxSensorWidthMm": 30.72,
+      "maxSensorHeightMm": 18.0,
+      "nativeAspectRatio": "1.707:1",
+      "modes": [
+        {
+          "name": "5K Full Height 1.7:1",
+          "gateWidthMm": 30.72,
+          "gateHeightMm": 18.0,
+          "aspectRatio": "1.707:1",
+          "recordingWidthPx": 5120,
+          "recordingHeightPx": 3000,
+          "codecs": [
+            "R3D 5120x3000"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5K Full Height 6:5",
+          "gateWidthMm": 21.6,
+          "gateHeightMm": 18.0,
+          "aspectRatio": "6:5",
+          "recordingWidthPx": 3600,
+          "recordingHeightPx": 3000,
+          "codecs": [
+            "R3D 3600x3000"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5K 17:9",
+          "gateWidthMm": 30.72,
+          "gateHeightMm": 16.2,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 5120,
+          "recordingHeightPx": 2700,
+          "codecs": [
+            "R3D 5120x2700"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5K 2:1",
+          "gateWidthMm": 30.72,
+          "gateHeightMm": 15.36,
+          "aspectRatio": "2:1",
+          "recordingWidthPx": 5120,
+          "recordingHeightPx": 2560,
+          "codecs": [
+            "R3D 5120x2560"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5K 2.4:1",
+          "gateWidthMm": 30.72,
+          "gateHeightMm": 12.96,
+          "aspectRatio": "2.4:1",
+          "recordingWidthPx": 5120,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "R3D 5120x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5K 16:9",
+          "gateWidthMm": 28.8,
+          "gateHeightMm": 16.2,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 4800,
+          "recordingHeightPx": 2700,
+          "codecs": [
+            "R3D 4800x2700"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5K 4:1",
+          "gateWidthMm": 30.72,
+          "gateHeightMm": 7.68,
+          "aspectRatio": "4.000:1",
+          "recordingWidthPx": 5120,
+          "recordingHeightPx": 1280,
+          "codecs": [
+            "R3D 5120x1280"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5K 8:1",
+          "gateWidthMm": 30.72,
+          "gateHeightMm": 3.84,
+          "aspectRatio": "8.000:1",
+          "recordingWidthPx": 5120,
+          "recordingHeightPx": 640,
+          "codecs": [
+            "R3D 5120x640"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4.5K 17:9",
+          "gateWidthMm": 27.65,
+          "gateHeightMm": 14.47,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4608,
+          "recordingHeightPx": 2412,
+          "codecs": [
+            "R3D 4608x2412"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4K 17:9",
+          "gateWidthMm": 24.58,
+          "gateHeightMm": 12.96,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "R3D 4096x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "3K 17:9",
+          "gateWidthMm": 18.43,
+          "gateHeightMm": 9.72,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 3072,
+          "recordingHeightPx": 1620,
+          "codecs": [
+            "R3D 3072x1620"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "2K 17:9",
+          "gateWidthMm": 12.29,
+          "gateHeightMm": 6.48,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 2048,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "R3D 2048x1080"
+          ],
+          "provenance": "derived"
+        }
+      ]
+    },
+    {
+      "id": "red_helium_8k_s35",
+      "manufacturer": "RED",
+      "model": "HELIUM 8K S35",
+      "sensorName": "HELIUM 8K",
+      "maxSensorWidthMm": 29.9,
+      "maxSensorHeightMm": 15.77,
+      "nativeAspectRatio": "17:9",
+      "modes": [
+        {
+          "name": "8K 17:9",
+          "gateWidthMm": 29.9,
+          "gateHeightMm": 15.77,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 8192,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "R3D 8192x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 2:1",
+          "gateWidthMm": 29.9,
+          "gateHeightMm": 14.95,
+          "aspectRatio": "2:1",
+          "recordingWidthPx": 8192,
+          "recordingHeightPx": 4096,
+          "codecs": [
+            "R3D 8192x4096"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 2.4:1",
+          "gateWidthMm": 29.9,
+          "gateHeightMm": 12.61,
+          "aspectRatio": "2.4:1",
+          "recordingWidthPx": 8192,
+          "recordingHeightPx": 3456,
+          "codecs": [
+            "R3D 8192x3456"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 16:9",
+          "gateWidthMm": 28.03,
+          "gateHeightMm": 15.77,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 7680,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "R3D 7680x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 3:2 Anamorphic",
+          "gateWidthMm": 23.65,
+          "gateHeightMm": 15.77,
+          "aspectRatio": "3:2",
+          "recordingWidthPx": 6480,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "R3D 6480x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 14:9 Anamorphic",
+          "gateWidthMm": 24.53,
+          "gateHeightMm": 15.77,
+          "aspectRatio": "1.556:1",
+          "recordingWidthPx": 6720,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "R3D 6720x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 6:5 Anamorphic",
+          "gateWidthMm": 18.92,
+          "gateHeightMm": 15.77,
+          "aspectRatio": "6:5",
+          "recordingWidthPx": 5184,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "R3D 5184x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 8:9 Anamorphic",
+          "gateWidthMm": 14.02,
+          "gateHeightMm": 15.77,
+          "aspectRatio": "0.889:1",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "R3D 3840x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 4:1",
+          "gateWidthMm": 29.9,
+          "gateHeightMm": 7.48,
+          "aspectRatio": "4.000:1",
+          "recordingWidthPx": 8192,
+          "recordingHeightPx": 2048,
+          "codecs": [
+            "R3D 8192x2048"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8K 8:1",
+          "gateWidthMm": 29.9,
+          "gateHeightMm": 3.74,
+          "aspectRatio": "8.000:1",
+          "recordingWidthPx": 8192,
+          "recordingHeightPx": 1024,
+          "codecs": [
+            "R3D 8192x1024"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "7.5K 17:9",
+          "gateWidthMm": 28.03,
+          "gateHeightMm": 14.89,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 7680,
+          "recordingHeightPx": 4080,
+          "codecs": [
+            "R3D 7680x4080"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "7K 17:9",
+          "gateWidthMm": 26.16,
+          "gateHeightMm": 13.8,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 7168,
+          "recordingHeightPx": 3780,
+          "codecs": [
+            "R3D 7168x3780"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "6K 17:9",
+          "gateWidthMm": 22.42,
+          "gateHeightMm": 11.83,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 6144,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "R3D 6144x3240"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "5K 17:9",
+          "gateWidthMm": 18.69,
+          "gateHeightMm": 9.86,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 5120,
+          "recordingHeightPx": 2700,
+          "codecs": [
+            "R3D 5120x2700"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "4K 17:9",
+          "gateWidthMm": 14.95,
+          "gateHeightMm": 7.88,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "R3D 4096x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "3K 17:9",
+          "gateWidthMm": 11.21,
+          "gateHeightMm": 5.91,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 3072,
+          "recordingHeightPx": 1620,
+          "codecs": [
+            "R3D 3072x1620"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "2K 17:9",
+          "gateWidthMm": 7.47,
+          "gateHeightMm": 3.94,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 2048,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "R3D 2048x1080"
+          ],
+          "provenance": "derived"
+        }
+      ]
+    },
+    {
+      "id": "blackmagic_pocket_4k",
+      "manufacturer": "Blackmagic Design",
+      "model": "Pocket Cinema Camera 4K",
+      "sensorName": "Four Thirds Cinema Sensor",
+      "maxSensorWidthMm": 18.96,
+      "maxSensorHeightMm": 10.0,
+      "nativeAspectRatio": "17:9",
+      "modes": [
+        {
+          "name": "4K DCI",
+          "gateWidthMm": 18.96,
+          "gateHeightMm": 10.0,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "BRAW/ProRes 4096x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "4K 2.4:1",
+          "gateWidthMm": 18.96,
+          "gateHeightMm": 7.96,
+          "aspectRatio": "2.4:1",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 1720,
+          "codecs": [
+            "BRAW/ProRes 4096x1720"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "UHD 16:9",
+          "gateWidthMm": 17.78,
+          "gateHeightMm": 10.0,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "BRAW/ProRes 3840x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "2.8K Anamorphic",
+          "gateWidthMm": 13.33,
+          "gateHeightMm": 10.0,
+          "aspectRatio": "4:3",
+          "recordingWidthPx": 2880,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "BRAW/ProRes 2880x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "2.6K 16:9",
+          "gateWidthMm": 12.44,
+          "gateHeightMm": 7.0,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 2688,
+          "recordingHeightPx": 1512,
+          "codecs": [
+            "BRAW/ProRes 2688x1512"
+          ],
+          "provenance": "derived"
+        }
+      ]
+    },
+    {
+      "id": "blackmagic_pocket_6k_g2",
+      "manufacturer": "Blackmagic Design",
+      "model": "Pocket Cinema Camera 6K / 6K G2",
+      "sensorName": "6K Super 35 Sensor",
+      "maxSensorWidthMm": 23.1,
+      "maxSensorHeightMm": 12.99,
+      "nativeAspectRatio": "16:9",
+      "modes": [
+        {
+          "name": "6K 16:9",
+          "gateWidthMm": 23.1,
+          "gateHeightMm": 12.99,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 6144,
+          "recordingHeightPx": 3456,
+          "codecs": [
+            "BRAW 6144x3456"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "6K 2.4:1",
+          "gateWidthMm": 23.1,
+          "gateHeightMm": 9.62,
+          "aspectRatio": "2.4:1",
+          "recordingWidthPx": 6144,
+          "recordingHeightPx": 2560,
+          "codecs": [
+            "BRAW 6144x2560"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "5.7K 17:9",
+          "gateWidthMm": 21.6,
+          "gateHeightMm": 11.37,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 5744,
+          "recordingHeightPx": 3024,
+          "codecs": [
+            "BRAW 5744x3024"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "4K DCI",
+          "gateWidthMm": 15.4,
+          "gateHeightMm": 8.12,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "BRAW 4096x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "UHD 16:9",
+          "gateWidthMm": 14.44,
+          "gateHeightMm": 8.12,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "BRAW 3840x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "3.7K 6:5 Anamorphic",
+          "gateWidthMm": 14.02,
+          "gateHeightMm": 11.67,
+          "aspectRatio": "6:5",
+          "recordingWidthPx": 3728,
+          "recordingHeightPx": 3104,
+          "codecs": [
+            "BRAW 3728x3104"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "2.8K 17:9",
+          "gateWidthMm": 10.78,
+          "gateHeightMm": 5.68,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 2868,
+          "recordingHeightPx": 1512,
+          "codecs": [
+            "BRAW 2868x1512"
+          ],
+          "provenance": "derived"
+        }
+      ]
+    },
+    {
+      "id": "blackmagic_pocket_6k_pro",
+      "manufacturer": "Blackmagic Design",
+      "model": "Pocket Cinema Camera 6K Pro",
+      "sensorName": "6K Super 35 Sensor",
+      "maxSensorWidthMm": 23.1,
+      "maxSensorHeightMm": 12.99,
+      "nativeAspectRatio": "16:9",
+      "modes": [
+        {
+          "name": "6K 16:9",
+          "gateWidthMm": 23.1,
+          "gateHeightMm": 12.99,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 6144,
+          "recordingHeightPx": 3456,
+          "codecs": [
+            "BRAW 6144x3456"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "6K 2.4:1",
+          "gateWidthMm": 23.1,
+          "gateHeightMm": 9.62,
+          "aspectRatio": "2.4:1",
+          "recordingWidthPx": 6144,
+          "recordingHeightPx": 2560,
+          "codecs": [
+            "BRAW 6144x2560"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "5.7K 17:9",
+          "gateWidthMm": 21.6,
+          "gateHeightMm": 11.37,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 5744,
+          "recordingHeightPx": 3024,
+          "codecs": [
+            "BRAW 5744x3024"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "4K DCI",
+          "gateWidthMm": 15.4,
+          "gateHeightMm": 8.12,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "BRAW 4096x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "UHD 16:9",
+          "gateWidthMm": 14.44,
+          "gateHeightMm": 8.12,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "BRAW 3840x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "3.7K 6:5 Anamorphic",
+          "gateWidthMm": 14.02,
+          "gateHeightMm": 11.67,
+          "aspectRatio": "6:5",
+          "recordingWidthPx": 3728,
+          "recordingHeightPx": 3104,
+          "codecs": [
+            "BRAW 3728x3104"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "2.8K 17:9",
+          "gateWidthMm": 10.78,
+          "gateHeightMm": 5.68,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 2868,
+          "recordingHeightPx": 1512,
+          "codecs": [
+            "BRAW 2868x1512"
+          ],
+          "provenance": "derived"
+        }
+      ]
+    },
+    {
+      "id": "sony_venice_2_8k",
+      "manufacturer": "Sony",
+      "model": "VENICE 2 - 8.6K Sensor Block",
+      "sensorName": "8.6K Full-Frame Sensor",
+      "maxSensorWidthMm": 35.9,
+      "maxSensorHeightMm": 24.0,
+      "nativeAspectRatio": "3:2",
+      "modes": [
+        {
+          "name": "8.6K 3:2",
+          "gateWidthMm": 35.9,
+          "gateHeightMm": 24.0,
+          "aspectRatio": "3:2",
+          "recordingWidthPx": 8640,
+          "recordingHeightPx": 5760,
+          "codecs": [
+            "X-OCN 8640x5760"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8.6K 17:9",
+          "gateWidthMm": 35.9,
+          "gateHeightMm": 19.0,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 8640,
+          "recordingHeightPx": 4556,
+          "codecs": [
+            "X-OCN 8640x4556"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8.2K 2.39:1",
+          "gateWidthMm": 34.1,
+          "gateHeightMm": 14.3,
+          "aspectRatio": "2.39:1",
+          "recordingWidthPx": 8192,
+          "recordingHeightPx": 3432,
+          "codecs": [
+            "X-OCN 8192x3432"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8.2K 17:9",
+          "gateWidthMm": 34.1,
+          "gateHeightMm": 18.0,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 8192,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "X-OCN 8192x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "8.1K 16:9",
+          "gateWidthMm": 33.7,
+          "gateHeightMm": 19.0,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 8100,
+          "recordingHeightPx": 4556,
+          "codecs": [
+            "X-OCN 8100x4556"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "7.6K 16:9",
+          "gateWidthMm": 31.9,
+          "gateHeightMm": 18.0,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 7680,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "X-OCN 7680x4320",
+            "QFHD/4K ProRes options"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5.8K 6:5 Anamorphic",
+          "gateWidthMm": 24.1,
+          "gateHeightMm": 20.2,
+          "aspectRatio": "6:5",
+          "recordingWidthPx": 5792,
+          "recordingHeightPx": 4854,
+          "codecs": [
+            "X-OCN 5792x4854"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5.8K 4:3 Anamorphic",
+          "gateWidthMm": 24.1,
+          "gateHeightMm": 17.8,
+          "aspectRatio": "4:3",
+          "recordingWidthPx": 5792,
+          "recordingHeightPx": 4276,
+          "codecs": [
+            "X-OCN 5792x4276"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5.8K 17:9",
+          "gateWidthMm": 24.1,
+          "gateHeightMm": 12.7,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 5792,
+          "recordingHeightPx": 3056,
+          "codecs": [
+            "X-OCN 5792x3056"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5.5K 2.39:1",
+          "gateWidthMm": 22.8,
+          "gateHeightMm": 9.6,
+          "aspectRatio": "2.39:1",
+          "recordingWidthPx": 5480,
+          "recordingHeightPx": 2296,
+          "codecs": [
+            "X-OCN 5480x2296"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5.4K 16:9",
+          "gateWidthMm": 22.6,
+          "gateHeightMm": 12.7,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 5434,
+          "recordingHeightPx": 3056,
+          "codecs": [
+            "X-OCN 5434x3056"
+          ],
+          "provenance": "official"
+        }
+      ]
+    },
+    {
+      "id": "sony_venice_2_6k",
+      "manufacturer": "Sony",
+      "model": "VENICE 2 - 6K Sensor Block",
+      "sensorName": "6K Full-Frame Sensor",
+      "maxSensorWidthMm": 36.0,
+      "maxSensorHeightMm": 24.0,
+      "nativeAspectRatio": "3:2",
+      "modes": [
+        {
+          "name": "6K 3:2",
+          "gateWidthMm": 35.9,
+          "gateHeightMm": 24.0,
+          "aspectRatio": "3:2",
+          "recordingWidthPx": 6048,
+          "recordingHeightPx": 4032,
+          "codecs": [
+            "X-OCN 6048x4032"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 1.85:1",
+          "gateWidthMm": 36.0,
+          "gateHeightMm": 19.4,
+          "aspectRatio": "1.85:1",
+          "recordingWidthPx": 6054,
+          "recordingHeightPx": 3272,
+          "codecs": [
+            "X-OCN 6054x3272"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 17:9",
+          "gateWidthMm": 36.0,
+          "gateHeightMm": 19.0,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 6054,
+          "recordingHeightPx": 3192,
+          "codecs": [
+            "X-OCN 6054x3192"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "6K 2.39:1",
+          "gateWidthMm": 35.9,
+          "gateHeightMm": 15.1,
+          "aspectRatio": "2.39:1",
+          "recordingWidthPx": 6048,
+          "recordingHeightPx": 2536,
+          "codecs": [
+            "X-OCN 6048x2536"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "5.7K 16:9",
+          "gateWidthMm": 33.7,
+          "gateHeightMm": 18.9,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 5674,
+          "recordingHeightPx": 3192,
+          "codecs": [
+            "X-OCN 5674x3192"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4K 6:5 Anamorphic",
+          "gateWidthMm": 24.3,
+          "gateHeightMm": 20.4,
+          "aspectRatio": "6:5",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 3432,
+          "codecs": [
+            "X-OCN 4096x3432"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4K 4:3 Anamorphic",
+          "gateWidthMm": 24.3,
+          "gateHeightMm": 18.0,
+          "aspectRatio": "4:3",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 3024,
+          "codecs": [
+            "X-OCN 4096x3024"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4K 17:9",
+          "gateWidthMm": 24.3,
+          "gateHeightMm": 12.8,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "X-OCN/ProRes 4096x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "4K 2.39:1",
+          "gateWidthMm": 24.3,
+          "gateHeightMm": 10.3,
+          "aspectRatio": "2.39:1",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 1716,
+          "codecs": [
+            "X-OCN 4096x1716"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "3.8K 16:9",
+          "gateWidthMm": 22.8,
+          "gateHeightMm": 12.8,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "X-OCN/ProRes 3840x2160"
+          ],
+          "provenance": "official"
+        }
+      ]
+    },
+    {
+      "id": "sony_burano",
+      "manufacturer": "Sony",
+      "model": "BURANO",
+      "sensorName": "8.6K Full-Frame Exmor RS",
+      "maxSensorWidthMm": 35.9,
+      "maxSensorHeightMm": 24.0,
+      "nativeAspectRatio": "16:9",
+      "modes": [
+        {
+          "name": "FF 8.6K 16:9",
+          "gateWidthMm": 35.9,
+          "gateHeightMm": 20.2,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 8632,
+          "recordingHeightPx": 4856,
+          "codecs": [
+            "X-OCN 8632x4856",
+            "XAVC 7680x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "FF 8.6K 17:9",
+          "gateWidthMm": 35.9,
+          "gateHeightMm": 18.9,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 8632,
+          "recordingHeightPx": 4552,
+          "codecs": [
+            "X-OCN 8632x4552",
+            "XAVC 8192x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "FFc 6K 16:9",
+          "gateWidthMm": 33.6,
+          "gateHeightMm": 18.9,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 6052,
+          "recordingHeightPx": 3404,
+          "codecs": [
+            "X-OCN 6052x3404",
+            "XAVC 3840x2160/1920x1080"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "FFc 6K 17:9",
+          "gateWidthMm": 33.6,
+          "gateHeightMm": 17.7,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 6052,
+          "recordingHeightPx": 3192,
+          "codecs": [
+            "X-OCN 6052x3192",
+            "XAVC 4096x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "FFc 3.8K 16:9",
+          "gateWidthMm": 32.0,
+          "gateHeightMm": 18.0,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "X-OCN/XAVC 3840x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "FF 5.8K 6:5 Anamorphic",
+          "gateWidthMm": 24.2,
+          "gateHeightMm": 20.2,
+          "aspectRatio": "6:5",
+          "recordingWidthPx": 5760,
+          "recordingHeightPx": 4800,
+          "codecs": [
+            "X-OCN 5760x4800"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "S35 5.8K 16:9",
+          "gateWidthMm": 24.0,
+          "gateHeightMm": 13.5,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 5760,
+          "recordingHeightPx": 3240,
+          "codecs": [
+            "X-OCN 5760x3240",
+            "XAVC 3840x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "S35 5.8K 17:9",
+          "gateWidthMm": 24.0,
+          "gateHeightMm": 12.6,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 5760,
+          "recordingHeightPx": 3036,
+          "codecs": [
+            "X-OCN 5760x3036",
+            "XAVC 4096x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "S35 4.3K 4:3",
+          "gateWidthMm": 23.6,
+          "gateHeightMm": 17.7,
+          "aspectRatio": "4:3",
+          "recordingWidthPx": 4256,
+          "recordingHeightPx": 3192,
+          "codecs": [
+            "X-OCN 4256x3192"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "S35c 4K 17:9",
+          "gateWidthMm": 17.0,
+          "gateHeightMm": 9.0,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "X-OCN/XAVC 4096x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "S35c 3.8K 16:9",
+          "gateWidthMm": 16.0,
+          "gateHeightMm": 9.0,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "X-OCN/XAVC 3840x2160"
+          ],
+          "provenance": "official"
+        }
+      ]
+    },
+    {
+      "id": "sony_fx9",
+      "manufacturer": "Sony",
+      "model": "FX9",
+      "sensorName": "6K Full-Frame Exmor R",
+      "maxSensorWidthMm": 35.7,
+      "maxSensorHeightMm": 18.8,
+      "nativeAspectRatio": "17:9",
+      "modes": [
+        {
+          "name": "FF 6K Scan",
+          "gateWidthMm": 35.7,
+          "gateHeightMm": 18.8,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 6008,
+          "recordingHeightPx": 3168,
+          "codecs": [
+            "XAVC/RAW output 4096x2160",
+            "3840x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "FFcrop 5K Scan",
+          "gateWidthMm": 29.63,
+          "gateHeightMm": 15.6,
+          "aspectRatio": null,
+          "recordingWidthPx": null,
+          "recordingHeightPx": null,
+          "codecs": [
+            "4096x2160",
+            "3840x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "S35 4K Scan",
+          "gateWidthMm": 24.34,
+          "gateHeightMm": 12.82,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "4096x2160",
+            "3840x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "FF 2K Scan",
+          "gateWidthMm": 35.7,
+          "gateHeightMm": 18.8,
+          "aspectRatio": null,
+          "recordingWidthPx": null,
+          "recordingHeightPx": null,
+          "codecs": [
+            "1920x1080"
+          ],
+          "provenance": "mixed"
+        },
+        {
+          "name": "S35 2K Scan",
+          "gateWidthMm": 24.34,
+          "gateHeightMm": 12.82,
+          "aspectRatio": null,
+          "recordingWidthPx": null,
+          "recordingHeightPx": null,
+          "codecs": [
+            "1920x1080"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "S16 2K Scan",
+          "gateWidthMm": 12.17,
+          "gateHeightMm": 6.41,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 2048,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "2048x1080/1920x1080"
+          ],
+          "provenance": "derived"
+        }
+      ]
+    },
+    {
+      "id": "sony_fx6",
+      "manufacturer": "Sony",
+      "model": "FX6",
+      "sensorName": "Full-Frame Exmor R",
+      "maxSensorWidthMm": 35.6,
+      "maxSensorHeightMm": 23.8,
+      "nativeAspectRatio": "16:9",
+      "modes": [
+        {
+          "name": "Full-frame 4.2K 16:9 source scan",
+          "gateWidthMm": 35.6,
+          "gateHeightMm": 20.03,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 4240,
+          "recordingHeightPx": 2392,
+          "codecs": [
+            "DCI 4096x2160",
+            "UHD 3840x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "4K 100/120p High Speed",
+          "gateWidthMm": 32.36,
+          "gateHeightMm": 18.2,
+          "aspectRatio": null,
+          "recordingWidthPx": null,
+          "recordingHeightPx": null,
+          "codecs": [
+            "3840x2160"
+          ],
+          "provenance": "derived"
+        }
+      ]
+    },
+    {
+      "id": "sony_fx3_fx3a",
+      "manufacturer": "Sony",
+      "model": "FX3 / FX3A",
+      "sensorName": "Full-Frame Exmor R",
+      "maxSensorWidthMm": 35.6,
+      "maxSensorHeightMm": 23.8,
+      "nativeAspectRatio": "16:9",
+      "modes": [
+        {
+          "name": "Full-frame 16:9 movie gate",
+          "gateWidthMm": 35.6,
+          "gateHeightMm": 20.03,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": null,
+          "recordingHeightPx": null,
+          "codecs": [
+            "DCI 4096x2160",
+            "UHD 3840x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "4K 100/120p",
+          "gateWidthMm": 32.36,
+          "gateHeightMm": 18.2,
+          "aspectRatio": null,
+          "recordingWidthPx": null,
+          "recordingHeightPx": null,
+          "codecs": [
+            "3840x2160"
+          ],
+          "provenance": "derived"
+        }
+      ]
+    },
+    {
+      "id": "sony_fx2",
+      "manufacturer": "Sony",
+      "model": "FX2",
+      "sensorName": "33 MP Full-Frame Exmor R",
+      "maxSensorWidthMm": 35.9,
+      "maxSensorHeightMm": 23.9,
+      "nativeAspectRatio": "3:2",
+      "modes": [
+        {
+          "name": "Full-frame 7K-class 16:9 source",
+          "gateWidthMm": 35.9,
+          "gateHeightMm": 20.19,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 4672,
+          "recordingHeightPx": 2628,
+          "codecs": [
+            "Internal DCI 4096x2160",
+            "UHD 3840x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "APS-C / S35 movie crop",
+          "gateWidthMm": 23.93,
+          "gateHeightMm": 13.46,
+          "aspectRatio": null,
+          "recordingWidthPx": null,
+          "recordingHeightPx": null,
+          "codecs": [
+            "3840x2160/1920x1080"
+          ],
+          "provenance": "derived"
+        }
+      ]
+    },
+    {
+      "id": "sony_fx30",
+      "manufacturer": "Sony",
+      "model": "FX30",
+      "sensorName": "APS-C Exmor R",
+      "maxSensorWidthMm": 23.3,
+      "maxSensorHeightMm": 15.5,
+      "nativeAspectRatio": "3:2",
+      "modes": [
+        {
+          "name": "Full-width 6K-oversampled 16:9",
+          "gateWidthMm": 23.3,
+          "gateHeightMm": 13.11,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": null,
+          "recordingHeightPx": null,
+          "codecs": [
+            "UHD 3840x2160",
+            "HD 1920x1080"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "4K 100/120p high-speed crop",
+          "gateWidthMm": 14.56,
+          "gateHeightMm": 8.19,
+          "aspectRatio": null,
+          "recordingWidthPx": null,
+          "recordingHeightPx": null,
+          "codecs": [
+            "3840x2160"
+          ],
+          "provenance": "derived"
+        }
+      ]
+    },
+    {
+      "id": "sony_fr7",
+      "manufacturer": "Sony",
+      "model": "FR7",
+      "sensorName": "Full-Frame Exmor R",
+      "maxSensorWidthMm": 35.6,
+      "maxSensorHeightMm": 23.8,
+      "nativeAspectRatio": "16:9",
+      "modes": [
+        {
+          "name": "Full-frame 16:9 movie gate",
+          "gateWidthMm": 35.6,
+          "gateHeightMm": 20.03,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": null,
+          "recordingHeightPx": null,
+          "codecs": [
+            "DCI 4096x2160",
+            "UHD 3840x2160"
+          ],
+          "provenance": "derived"
+        }
+      ]
+    },
+    {
+      "id": "fujifilm_gfx_eterna_55",
+      "manufacturer": "Fujifilm",
+      "model": "GFX ETERNA 55",
+      "sensorName": "GFX 102MP CMOS II HS",
+      "maxSensorWidthMm": 43.8,
+      "maxSensorHeightMm": 32.9,
+      "nativeAspectRatio": "4:3",
+      "modes": [
+        {
+          "name": "GF - 8K 16:9",
+          "gateWidthMm": 28.88,
+          "gateHeightMm": 16.24,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 7680,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "7680x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "GF - 8K 17:9",
+          "gateWidthMm": 30.8,
+          "gateHeightMm": 16.24,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 8192,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "8192x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "GF - 5.8K 2.39:1",
+          "gateWidthMm": 43.8,
+          "gateHeightMm": 18.32,
+          "aspectRatio": "2.39:1",
+          "recordingWidthPx": 5824,
+          "recordingHeightPx": 2436,
+          "codecs": [
+            "5824x2436"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "GF - 4K 4:3 Open Gate",
+          "gateWidthMm": 43.63,
+          "gateHeightMm": 32.71,
+          "aspectRatio": "4:3",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2880,
+          "codecs": [
+            "3840x2880"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "GF - 4K 16:9",
+          "gateWidthMm": 43.63,
+          "gateHeightMm": 24.55,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "3840x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "GF - 4K 17:9",
+          "gateWidthMm": 43.63,
+          "gateHeightMm": 23.01,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "4096x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "GF - FHD 16:9",
+          "gateWidthMm": 43.63,
+          "gateHeightMm": 24.55,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 1920,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "1920x1080"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "GF - FHD 17:9",
+          "gateWidthMm": 43.63,
+          "gateHeightMm": 23.01,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 2048,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "2048x1080"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "Premista - 8K 16:9",
+          "gateWidthMm": 28.88,
+          "gateHeightMm": 16.24,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 7680,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "7680x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "Premista - 8K 17:9",
+          "gateWidthMm": 30.8,
+          "gateHeightMm": 16.24,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 8192,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "8192x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "Premista - 5.4K 17:9",
+          "gateWidthMm": 40.91,
+          "gateHeightMm": 21.57,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 5440,
+          "recordingHeightPx": 2868,
+          "codecs": [
+            "5440x2868"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "Premista - 4K 16:9",
+          "gateWidthMm": 40.27,
+          "gateHeightMm": 22.65,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "3840x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "Premista - 4K 17:9",
+          "gateWidthMm": 40.27,
+          "gateHeightMm": 21.23,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "4096x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "Premista - FHD 16:9",
+          "gateWidthMm": 40.27,
+          "gateHeightMm": 22.65,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 1920,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "1920x1080"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "Premista - FHD 17:9",
+          "gateWidthMm": 40.27,
+          "gateHeightMm": 21.23,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 2048,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "2048x1080"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "35mm - 8K 16:9",
+          "gateWidthMm": 28.88,
+          "gateHeightMm": 16.24,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 7680,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "7680x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "35mm - 8K 17:9",
+          "gateWidthMm": 30.8,
+          "gateHeightMm": 16.24,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 8192,
+          "recordingHeightPx": 4320,
+          "codecs": [
+            "8192x4320"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "35mm - 4.8K 3:2",
+          "gateWidthMm": 35.92,
+          "gateHeightMm": 23.94,
+          "aspectRatio": "3:2",
+          "recordingWidthPx": 4776,
+          "recordingHeightPx": 3184,
+          "codecs": [
+            "4776x3184"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "35mm - 4.8K 16:9",
+          "gateWidthMm": 35.92,
+          "gateHeightMm": 20.21,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 4776,
+          "recordingHeightPx": 2688,
+          "codecs": [
+            "4776x2688"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "35mm - 4K 16:9",
+          "gateWidthMm": 35.92,
+          "gateHeightMm": 20.21,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "3840x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "35mm - 4K 17:9",
+          "gateWidthMm": 35.92,
+          "gateHeightMm": 18.95,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "4096x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "35mm - FHD 16:9",
+          "gateWidthMm": 35.92,
+          "gateHeightMm": 20.21,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 1920,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "1920x1080"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "35mm - FHD 17:9",
+          "gateWidthMm": 35.92,
+          "gateHeightMm": 18.95,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 2048,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "2048x1080"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "Anamorphic - 8K 2.76:1",
+          "gateWidthMm": 35.07,
+          "gateHeightMm": 25.42,
+          "aspectRatio": "2.76:1",
+          "recordingWidthPx": 8192,
+          "recordingHeightPx": 2968,
+          "codecs": [
+            "8192x2968"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "Anamorphic - 8K 2.39:1",
+          "gateWidthMm": 30.38,
+          "gateHeightMm": 25.42,
+          "aspectRatio": "2.39:1",
+          "recordingWidthPx": 8080,
+          "recordingHeightPx": 3380,
+          "codecs": [
+            "8080x3380"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "Anamorphic - 4.6K 1.38:1",
+          "gateWidthMm": 35.07,
+          "gateHeightMm": 25.42,
+          "aspectRatio": "1.38:1",
+          "recordingWidthPx": 4664,
+          "recordingHeightPx": 3380,
+          "codecs": [
+            "4664x3380"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "Anamorphic - 4K 1.195:1",
+          "gateWidthMm": 30.38,
+          "gateHeightMm": 25.42,
+          "aspectRatio": "6:5",
+          "recordingWidthPx": 4040,
+          "recordingHeightPx": 3380,
+          "codecs": [
+            "4040x3380"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "S35 - 6.3K 16:9",
+          "gateWidthMm": 24.0,
+          "gateHeightMm": 13.5,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 6382,
+          "recordingHeightPx": 3590,
+          "codecs": [
+            "6382x3590"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "S35 - 4K 16:9",
+          "gateWidthMm": 24.0,
+          "gateHeightMm": 13.5,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "3840x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "S35 - 4K 17:9",
+          "gateWidthMm": 24.0,
+          "gateHeightMm": 12.66,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "4096x2160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "S35 - FHD 16:9",
+          "gateWidthMm": 24.0,
+          "gateHeightMm": 13.5,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 1920,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "1920x1080"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "S35 - FHD 17:9",
+          "gateWidthMm": 24.0,
+          "gateHeightMm": 12.66,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 2048,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "2048x1080"
+          ],
+          "provenance": "official"
+        }
+      ]
+    },
+    {
+      "id": "fujifilm_x_h2s",
+      "manufacturer": "Fujifilm",
+      "model": "X-H2S",
+      "sensorName": "X-Trans CMOS 5 HS",
+      "maxSensorWidthMm": 23.5,
+      "maxSensorHeightMm": 15.6,
+      "nativeAspectRatio": "3:2",
+      "modes": [
+        {
+          "name": "6.2K 3:2",
+          "gateWidthMm": 23.5,
+          "gateHeightMm": 15.6,
+          "aspectRatio": "3:2",
+          "recordingWidthPx": 6240,
+          "recordingHeightPx": 4160,
+          "codecs": [
+            "6240x4160"
+          ],
+          "provenance": "official"
+        },
+        {
+          "name": "DCI 4K 17:9 normal",
+          "gateWidthMm": 23.5,
+          "gateHeightMm": 12.44,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "4096x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "UHD 4K 16:9 normal",
+          "gateWidthMm": 23.5,
+          "gateHeightMm": 13.22,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "3840x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "4.8K RAW 16:9 / 4K 120p crop",
+          "gateWidthMm": 18.22,
+          "gateHeightMm": 10.25,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 4848,
+          "recordingHeightPx": 2728,
+          "codecs": [
+            "HDMI RAW 4848x2728",
+            "4K high speed 4096/3840 containers"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "FHD 240p crop",
+          "gateWidthMm": 17.03,
+          "gateHeightMm": 9.02,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 2048,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "2048x1080/1920x1080"
+          ],
+          "provenance": "derived"
+        }
+      ]
+    },
+    {
+      "id": "fujifilm_x_t5",
+      "manufacturer": "Fujifilm",
+      "model": "X-T5",
+      "sensorName": "X-Trans CMOS 5 HR",
+      "maxSensorWidthMm": 23.5,
+      "maxSensorHeightMm": 15.6,
+      "nativeAspectRatio": "3:2",
+      "modes": [
+        {
+          "name": "6.2K 16:9",
+          "gateWidthMm": 19.11,
+          "gateHeightMm": 10.75,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 6240,
+          "recordingHeightPx": 3510,
+          "codecs": [
+            "6240x3510",
+            "HDMI RAW 6240x3512"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "4K HQ 16:9",
+          "gateWidthMm": 19.11,
+          "gateHeightMm": 10.75,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "3840x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "DCI 4K HQ 17:9",
+          "gateWidthMm": 19.11,
+          "gateHeightMm": 10.11,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "4096x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "4K 16:9 up to 30p",
+          "gateWidthMm": 23.5,
+          "gateHeightMm": 13.22,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "3840x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "DCI 4K 17:9 up to 30p",
+          "gateWidthMm": 23.5,
+          "gateHeightMm": 12.44,
+          "aspectRatio": "17:9",
+          "recordingWidthPx": 4096,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "4096x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "4K 50/60p",
+          "gateWidthMm": 20.61,
+          "gateHeightMm": 11.6,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 3840,
+          "recordingHeightPx": 2160,
+          "codecs": [
+            "3840x2160"
+          ],
+          "provenance": "derived"
+        },
+        {
+          "name": "FHD high-speed",
+          "gateWidthMm": 19.11,
+          "gateHeightMm": 10.75,
+          "aspectRatio": "16:9",
+          "recordingWidthPx": 1920,
+          "recordingHeightPx": 1080,
+          "codecs": [
+            "1920x1080/2048x1080"
+          ],
+          "provenance": "derived"
+        }
+      ]
+    }
+  ]
+}

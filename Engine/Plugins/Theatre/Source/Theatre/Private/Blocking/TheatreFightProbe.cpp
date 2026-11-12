@@ -122,20 +122,6 @@ namespace TheatreFightProbe
 	}
 	static const TCHAR* PassFail(bool b) { return b ? TEXT("PASS") : TEXT("FAIL"); }
 
-	static bool ProbeTouchesSq01(const FString& Path)
-	{
-		TArray<FString> Parts;
-		Path.Replace(TEXT("\\"), TEXT("/")).ParseIntoArray(Parts, TEXT("/"), true);
-		for (const FString& Part : Parts)
-		{
-			if (Part.Equals(TEXT("sq01"), ESearchCase::IgnoreCase) || Part.StartsWith(TEXT("sq01_"), ESearchCase::IgnoreCase))
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
 	// ---- L1: the asset read ---------------------------------------------------------------------------------------------------
 
 	/** One role as read off the asset. */
@@ -1119,11 +1105,6 @@ namespace TheatreFightProbe
 		}
 		for (TActorIterator<AUsdStageActor> It(World); It; ++It)
 		{
-			if (ProbeTouchesSq01(It->RootLayer.FilePath))
-			{
-				UE_LOG(LogTheatreFightProbe, Error, TEXT("REFUSED: the loaded stage %s is under sq01 - sq01 is off-limits."), *It->RootLayer.FilePath);
-				return;
-			}
 		}
 		for (TActorIterator<ATheatreCharacterProxy> It(World); It; ++It)
 		{

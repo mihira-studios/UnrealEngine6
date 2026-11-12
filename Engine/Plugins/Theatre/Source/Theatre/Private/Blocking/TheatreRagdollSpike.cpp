@@ -509,22 +509,8 @@ namespace TheatreRagdollSpike
 	// Small helpers
 	// -----------------------------------------------------------------------------------------------------------------
 
-	// Copied from TheatreMontageSpike.cpp (static there): V3, TouchesSq01, SpikeDir.
+	// Copied from TheatreMontageSpike.cpp (static there): V3, SpikeDir.
 	static FString V3(const FVector& V) { return FString::Printf(TEXT("(%.3f,%.3f,%.3f)"), V.X, V.Y, V.Z); }
-
-	static bool TouchesSq01(const FString& Path)
-	{
-		TArray<FString> Parts;
-		Path.Replace(TEXT("\\"), TEXT("/")).ParseIntoArray(Parts, TEXT("/"), true);
-		for (const FString& Part : Parts)
-		{
-			if (Part.Equals(TEXT("sq01"), ESearchCase::IgnoreCase) || Part.StartsWith(TEXT("sq01_"), ESearchCase::IgnoreCase))
-			{
-				return true;
-			}
-		}
-		return false;
-	}
 
 	static FString SpikeDir() { return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("TheatreGenAnim"), TEXT("spike")); }
 
@@ -2860,11 +2846,6 @@ namespace TheatreRagdollSpike
 		}
 		for (TActorIterator<AUsdStageActor> It(World); It; ++It)
 		{
-			if (TouchesSq01(It->RootLayer.FilePath))
-			{
-				UE_LOG(LogTheatreRagdollSpike, Error, TEXT("REFUSED: the loaded stage %s is under sq01 - sq01 is off-limits."), *It->RootLayer.FilePath);
-				return;
-			}
 		}
 		for (TActorIterator<ATheatreCharacterProxy> It(World); It; ++It)
 		{

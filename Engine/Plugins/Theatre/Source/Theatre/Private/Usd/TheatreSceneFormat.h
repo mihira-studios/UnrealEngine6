@@ -33,9 +33,40 @@ namespace TheatreSceneFormat
 	 *  not an int. OutMasterPath gets master's real path. */
 	int32 ReadSceneFormat(const AUsdStageActor& StageActor, FString* OutMasterPath = nullptr);
 
+	/** How a sequence's stamp relates to this build's version. Unknown = no stamp could be read (no sequence master, or
+	 *  ReadSceneFormat returned INDEX_NONE). Pure. */
+	enum class EFormatRelation : uint8
+	{
+		Unknown,
+		Older,	  // offer the upgrade
+		Current,
+		Newer,	  // made by a newer Theatre: open READ-ONLY (lead 2026-11-11, slice A0), never silently
+	};
+	EFormatRelation ClassifyFormat(int32 Found, int32 Current);
+
+	/** True when Path lies inside the sequence folder of MasterPath (the folder above master/). Case-insensitive,
+	 *  slash-agnostic. Pure: strings only. */
+	bool IsPathInSequenceOfMaster(const FString& MasterPath, const FString& Path);
+
+	/** True when the actor's sequence is newer than CurrentVersion (read live from its master) or was locked read-only
+	 *  earlier this session. A read-only sequence stays read-only for the whole session. */
+	bool IsStageReadOnly(const AUsdStageActor* StageActor);
+
+	/** True when Path lies inside a sequence locked read-only this session. */
+	bool IsPathInReadOnlySequence(const FString& Path);
+
+	/** Save gate for Theatre's own uasset saves (UTheatreShots / UTheatreTimeline), which hold no stage reference:
+	 *  true (after logging a refusal naming What) when the editor world's stage actor is read-only. */
+	bool RefuseSaveIfReadOnly(const TCHAR* What);
+
 	/** Show the upgrade notice when the actor's sequence is older than CurrentVersion. Once per master (= sequence) per
 	 *  editor session: the master is remembered when the notice is POSTED, so "Not now", or ignoring it, is not asked
-	 *  again until the next session (Theatre.Scene.Upgrade upgrades on demand). Never in the render child. Game thread. */
+	 *  again until the next session (Theatre.Scene.Upgrade upgrades on demand). Never in the render child. Game thread.
+	 *
+	 *  A sequence NEWER than CurrentVersion is made read-only instead (every call, so layers added later are locked
+	 *  too): SetPermissionToSave(false) on every layer of its stack and every used layer inside its folder, Theatre's
+	 *  save paths refuse (RefuseSaveIfReadOnly, SaveStage, RunUpgrade), and one persistent notice per sequence per
+	 *  session says so. It can still be edited in memory; nothing is written. */
 	void OfferUpgradeIfOlder(AUsdStageActor* StageActor);
 
 	/** Offer on EVERY way a stage gets opened, not only Theatre's scene open: binds AUsdStageActor::OnActorLoaded and

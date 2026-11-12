@@ -98,6 +98,27 @@
       "displayName": "Manny",
       "usda": "characters/manny/manny.usda",
       "thumbnail": "characters/manny/manny.png"
+    },
+    {
+      "name": "rifle",
+      "type": "props",
+      "displayName": "Rifle",
+      "usda": "props/rifle/rifle.usda",
+      "thumbnail": "props/rifle/rifle.png"
+    },
+    {
+      "name": "pistol",
+      "type": "props",
+      "displayName": "Pistol",
+      "usda": "props/pistol/pistol.usda",
+      "thumbnail": "props/pistol/pistol.png"
+    },
+    {
+      "name": "shotgun",
+      "type": "props",
+      "displayName": "Shotgun",
+      "usda": "props/shotgun/shotgun.usda",
+      "thumbnail": "props/shotgun/shotgun.png"
     }
   ]
 }

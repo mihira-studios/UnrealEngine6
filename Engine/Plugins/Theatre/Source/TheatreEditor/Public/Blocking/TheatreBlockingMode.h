@@ -294,6 +294,12 @@ public:
 	bool ArmPrimPick(const FText& Prompt, const FString& Tag, TFunction<void(const FString& /*PrimPath*/)> OnPicked,
 		TFunction<bool(const FString& /*PrimPath*/, FText& /*OutRefusal*/)> Validate = nullptr,
 		ETheatrePrimPickKind Kind = ETheatrePrimPickKind::Obstacle);
+	/**
+	 * 2026-11-11 ("Pick the seat"): where the click that completed the LAST prim pick hit the picked prim (UE world), read under the
+	 * cursor when the pick completed - the first hit along the cursor ray whose prim resolves to the picked one. Unset when nothing
+	 * along the ray belongs to it (or no viewport). Valid inside OnPicked and until the next pick completes.
+	 */
+	const TOptional<FVector>& GetLastPrimPickHit() const { return LastPrimPickHit; }
 	/** A prim pick (ArmPrimPick) is armed, rather than the cast pick. */
 	bool IsPrimPickArmed() const { return bPickArmed && PrimPickHandler != nullptr; }
 	/** The armed prim pick's Tag; empty when none is armed. */
@@ -420,6 +426,8 @@ private:
 	TFunction<bool(const FString&, FText&)> PrimPickValidator;
 	/** ArmPrimPick's Kind: which resolver a click goes through. */
 	ETheatrePrimPickKind PrimPickKind = ETheatrePrimPickKind::Obstacle;
+	/** GetLastPrimPickHit's value: set just before a prim pick's OnPicked runs. */
+	TOptional<FVector> LastPrimPickHit;
 	FString PrimPickTag;
 	FText PrimPickPrompt;
 

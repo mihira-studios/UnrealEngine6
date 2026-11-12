@@ -170,6 +170,8 @@ private:
 	/** set_route_hold: Holder (a cast character's prim) at Joint (empty = keep the hold's joint, hand_r for a new hold). */
 	void SetHolder(const FString& Holder, const FString& Joint, const FText& Label);
 	void RemoveHold();
+	/** set_route_hold_weapon: rifle | pistol | shotgun | none; empty = the prop's own setting decides. */
+	void SetHoldWeapon(const FString& Weapon);
 	/** capture_route_hold_grip at the time the viewport shows (the stage actor's), one Ctrl+Z for the grip (the nudge is not undone). */
 	void CaptureGrip();
 	void DiscardNudge();
@@ -222,6 +224,11 @@ private:
 	void SetPairAfter(const FString& MarkName, const FString& BeatName, const FString& Value);
 	void CommitTurn(const FString& MarkName, const FTheatreRouteBeatView& Beat, int32 Mode, const FString& Text);
 	void CommitDraft(const FString& MarkName);
+	/** 2026-11-11 "Pick the seat": arm the viewport pick; the clicked prim + where the click hit it -> ONE animlib.add_route_sit (a sit place
+	 *  on that prim, or the one already within 30 cm there, + the sitOn beat on MarkName; one Ctrl+Z). Armed by + Beat > sitOn at once. */
+	void PickSeat(const FString& MarkName);
+	/** PickSeat's write. Static: the viewport pick may land after this tab is gone. */
+	static void WriteSit(const FString& TakePath, const FString& MarkName, const FString& SeatPath);
 
 	static const FTheatreRouteBeatView* FindBeat(const FString& MarkName, const FString& BeatName);
 	static const FTheatreRouteEventKind* FindEventKind(const FString& Kind);

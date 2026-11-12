@@ -1,0 +1,10 @@
+#usda 1.0
+(
+    metersPerUnit = 1
+    subLayers = [
+        @../geo/shotgun_gpl.usda@,
+        @../mat/shotgun_mat.usda@
+    ]
+    upAxis = "Y"
+)
+

@@ -195,6 +195,11 @@ namespace TheatreRouteTraversal
 		 *  TakeOff / Landing mirror Jump's (for readers that only know those two). */
 		bool bJump = false;
 		TheatreRouteJump::FJumpLegResult Jump;
+		/** 2026-11-11 - VAULT-THEN-DROP (TheatreRouteJump::PlanVaultDrop): a valid vault / hurdle whose far floor is more than
+		 *  GVaultDropMinCm below its take-off. bVaultDrop false on every other traversal (and then nothing below changed). When it is
+		 *  set and valid, Crossing.Landing / ExitSpeedCmS are the FALL's (its landing, its horizontal speed - the walk on carries it) and
+		 *  VaultDrop.HandOff is where the clip lets go; when it is set and refused, bValid is false with its code. */
+		TheatreRouteJump::FVaultDropResult VaultDrop;
 	};
 
 	/** Rules 1-5 -> the clip (by Gait, Variant overriding) -> its facts -> rule 6. In.StoredPin* is the caller's to set.
@@ -203,7 +208,10 @@ namespace TheatreRouteTraversal
 	 *  from (TheatreRouteCrossing::WantsTakeOffSurfacePass), everything is resolved ONCE more measured from the take-off's surface; a
 	 *  take-off that still lands on another surface after that is a warning. Tray, preview and bake all come through here. */
 	FResolvedTraversal ResolveTraversal(const TheatreRouteCrossing::FCrossingInput& In, const FString& Variant, const FString& Gait,
-		bool bContinuesFromTop = false);
+		bool bContinuesFromTop = false, double StepSeconds = 0.0);
+	// StepSeconds (2026-11-11, vault-then-drop): the step a vault-then-drop's fall is quantised to; 0 = TheatreRouteJump::RouteStepSeconds()
+	// (24 fps - the tray and the preview). The bake passes its own (FRouteSolveRequest::StepSeconds). Nothing else reads it. The arc is
+	// NOT swept here (no world): PlanTakeTraversals sweeps it (TheatreRouteJump::SweepVaultDrop).
 
 	/** The ONE rule for "the route goes on from this top" (lead ruling 2026-10-14): a next mark exists and the obstacle mark carries
 	 *  no beats (a beat holds the character on the top, with no intent to move). Tray, preview and bake all ask this. */

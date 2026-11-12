@@ -1,0 +1,31 @@
+#usda 1.0
+(
+    defaultPrim = "pistol"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "pistol" (
+    kind = "component"
+    variants = {
+        string prpType = "base"
+    }
+    variantSets = "prpType"
+)
+{
+    custom uniform double3 theatre:hold:foregrip = (0.0702536432588191, 0.05112681073206757, -0.11894546910476196)
+    custom uniform double3 theatre:hold:foregripForward = (-0.5168211218669749, -0.11554833701565932, 0.8482596947899138)
+    custom uniform double3 theatre:hold:foregripUp = (-0.006011963633641454, -0.9903351615799212, -0.13856451216577803)
+    custom uniform double3 theatre:hold:gripForward = (0.1656752816715512, 0.06531425203180038, -0.9840151165122307)
+    custom uniform double3 theatre:hold:gripLocation = (-13.771484589177675, -6.004998187489469, -4.493265910844062)
+    custom uniform double3 theatre:hold:gripUp = (-0.053400853370963695, 0.9969346503487836, 0.057180869118975845)
+    custom uniform token theatre:hold:weapon = "pistol"
+    variantSet "prpType" = {
+        "base" (
+            payload = @luk/pistol_luk.usda@</pistol>
+        ) {
+
+        }
+    }
+}
+

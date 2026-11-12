@@ -13,6 +13,7 @@
 #include "Blocking/TheatreRouteCrossing.h"
 #include "Blocking/TheatreRouteLandingNote.h"
 #include "Blocking/TheatreRoutePropTray.h"
+#include "Blocking/TheatreRouteSit.h"
 #include "Blocking/TheatreRouteTiming.h"
 #include "Blocking/TheatreRouteTraversal.h"
 #include "TheatreGround.h"
@@ -378,6 +379,7 @@ namespace
 		B->TryGetBoolField(TEXT("elastic"), Out.bElastic);
 		B->TryGetBoolField(TEXT("until_shot_end"), Out.bUntilShotEnd);
 		B->TryGetBoolField(TEXT("on_arrival"), Out.bOnArrival); // doc 103
+		B->TryGetBoolField(TEXT("already_down"), Out.bAlreadyDown); // 2026-11-11 (absent on a view from an older theatre_py: false)
 		Out.TurnDegrees = RteNum(B, TEXT("turn_degrees"));
 		FVector Face;
 		if (RteReadVec(B->TryGetField(TEXT("face_direction")), Face))
@@ -623,6 +625,9 @@ namespace
 				Hold.HolderName = RteStr(H, TEXT("holder_name"));
 				Hold.Joint = RteStr(H, TEXT("joint"));
 				H->TryGetBoolField(TEXT("grip_is_identity"), Hold.bGripIsIdentity);
+				Hold.Weapon = RteStr(H, TEXT("weapon"));
+				Hold.WeaponFromProp = RteStr(H, TEXT("weapon_from_prop"));
+				Hold.WeaponResolved = RteStr(H, TEXT("weapon_resolved"));
 				const TSharedPtr<FJsonObject>* GripField = nullptr;
 				if (H->TryGetObjectField(TEXT("grip"), GripField) && GripField && GripField->IsValid())
 				{
@@ -2271,6 +2276,7 @@ void UTheatreRouteEditService::ReloadNow()
 	Kwargs->SetStringField(TEXT("stage_path"), StagePath);
 	Kwargs->SetStringField(TEXT("shot"), ShotId);
 	Kwargs->SetStringField(TEXT("take_path"), SelectedTakePath);
+	TheatreRouteSit::AddProbedKwarg(*Kwargs, StagePath, ShotId); // sitOn S1: the projection's seat heights (nothing on a shot without sits)
 
 	check(GUndo == nullptr && !GIsTransacting);
 	const double T0 = FPlatformTime::Seconds();
@@ -2644,17 +2650,17 @@ void UTheatreRouteEditService::SchedulePreview()
 		View.PreviewMessage = TEXT("Path prediction is for character, prop and camera takes.");
 		return;
 	}
-	// Doc 95: a one-mark take whose START ends in its paired beat (a standing victim) IS previewed - the solve preview's own rule
-	// (TheatreRouteSolvePreview IsStandingPairTake: the last beat of the only mark is `paired`; it answers with standing_take true). Every
-	// other one-mark take still has nothing to predict. Tray round 2: before, the tray asked for a second mark the preview never needed.
-	// Doc 95 "As built (beats after a get-up)": the one shape rule (the takedown may be followed by turn / idle / look around).
-	TArray<FString> StandingKinds;
+	// A one-mark STANDING take IS previewed - the solve preview's own rule (TheatreRouteTiming::IsStandingTakeBeats, 2026-11-11: no beats,
+	// only in-place beats, or the doc 95 standing victim; it answers with standing_take true). Every other one-mark take still has nothing
+	// to predict. Tray round 2: before, the tray asked for a second mark the preview never needed.
+	TArray<TheatreRouteTiming::FStandingBeat> StandingBeats;
 	for (const FTheatreRouteBeatView& B : View.Marks.Num() == 1 ? View.Marks[0].Beats : TArray<FTheatreRouteBeatView>())
 	{
-		StandingKinds.Add(B.Kind);
+		StandingBeats.Add({ B.Kind, !B.Target.IsEmpty() });
 	}
-	const bool bStandingPairTake = View.Marks.Num() == 1 && TheatreRouteTiming::IsStandingPairBeatKinds(StandingKinds);
-	if (View.Marks.Num() < 2 && !bStandingPairTake)
+	// Characters only (code review 2026-11-11): a one-mark prop / camera take has no kinematic preview - it still asks for a second mark.
+	const bool bStandingTake = View.Body == TEXT("character") && View.Marks.Num() == 1 && TheatreRouteTiming::IsStandingTakeBeats(StandingBeats);
+	if (View.Marks.Num() < 2 && !bStandingTake)
 	{
 		View.PreviewMessage = TEXT("Add a second mark to see a predicted path.");
 		RteClearPreview(View);

@@ -53,6 +53,8 @@ struct THEATRE_API FTheatreRouteBeatView
 	bool bUntilShotEnd = false;
 	/** Doc 103: a turn that starts turning while the character arrives (first beat of a mark after START). */
 	bool bOnArrival = false;
+	/** 2026-11-11: a fall set to already down (lying on the ground at the shot's first frame; a lone START's only beat). */
+	bool bAlreadyDown = false;
 	TOptional<double> TurnDegrees;
 	TOptional<FVector> FaceDirection;
 	FString Target;
@@ -324,6 +326,11 @@ struct THEATRE_API FTheatreRouteHoldView
 	FVector GripRight = FVector::RightVector;
 	FVector GripUp = FVector::UpVector;
 	bool bGripIsIdentity = true;
+	/** 2026-11-10 Weapon pill: this hold's own choice (rifle | pistol | shotgun | none; empty = unset, the prop's tag decides), the
+	 *  prop's own tag (empty = none), and what the bake uses (empty = not a weapon). */
+	FString Weapon;
+	FString WeaponFromProp;
+	FString WeaponResolved;
 	/** HOLD_* problems, their plain sentences. */
 	TArray<FString> Problems;
 };

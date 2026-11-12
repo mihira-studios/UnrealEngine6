@@ -1,0 +1,561 @@
+{
+  "schemaVersion": 1,
+  "notes": "Which animation clip a montage beat plays (doc 84, lead decision 2026-10-13: the clip is chosen at BAKE time and written into the bake record; the beat's own `variant` overrides it). Read by C++ only (TheatreBeatClips), by the preview and the bake through ONE resolver, so they time the same clip. Selection: the beat's `variant` if set (an object path, or the asset name of one clip listed here); otherwise the FIRST clip of the kind's list. Order matters: the first entry is the default. Each entry is an Unreal object path (/Mount/Path/Asset.Asset) to an AnimSequence or AnimMontage on the simulation mesh's skeleton (SK_UEFN_Mannequin). lookAround plays IN PLACE (the character stands on its mark), so a lookAround clip whose root moves more than 2 cm is refused. The lookAround list below is a DEFAULT pending the lead's content call: GASP ships no clip named 'look around'; these are the standing idle breaks. TRAVERSAL ('events' section): Traversal clips per CLASS (doc 89 / 89a; read by TheatreBeatClips' traversal section). Lead 2026-10-13: 'approved for now' - exactly the Neutral clips the montage spikes ran. Bands are GUIDELINES, never rules (lead: 'these sizes should be a guideline and not a rule'): they pick the best clip and warn outside it. Vault/hurdle 70-110 cm high, up to 60 cm deep, are the coordinator's starting guide (GASP's vault/hurdle bands were never decoded; the clips are authored for ~100 cm). Mantle (0,150] and climb (150,275] are GASP's decoded chooser bands (the 150 cm split is the lead's D4 clip selection). Hurdle and climb ship one walk clip each, marked gait 'any' so a run or standing start still finds them (the clip plays at its own entry speed). The hurdle clip has never been run in a spike.",
+  "beats": {
+    "lookAround": {
+      "clips": [
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Idle/M_Neutral_Stand_Idle_Break_v01.M_Neutral_Stand_Idle_Break_v01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Idle/M_Neutral_Stand_Idle_Break_v02.M_Neutral_Stand_Idle_Break_v02",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Idle/M_Neutral_Stand_Idle_Break_v03.M_Neutral_Stand_Idle_Break_v03",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Idle/M_Neutral_Stand_Idle_Break_v04.M_Neutral_Stand_Idle_Break_v04",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Idle/M_Neutral_Stand_Idle_Break_v06.M_Neutral_Stand_Idle_Break_v06",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Idle/M_Relaxed_Stand_Idle_Break_v01.M_Relaxed_Stand_Idle_Break_v01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Idle/M_Relaxed_Stand_Idle_Break_v02.M_Relaxed_Stand_Idle_Break_v02",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Idle/M_Relaxed_Stand_Idle_Break_v03.M_Relaxed_Stand_Idle_Break_v03",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Idle/M_Relaxed_Stand_Idle_Break_v04.M_Relaxed_Stand_Idle_Break_v04",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Idle/M_Relaxed_Stand_Idle_Break_v05.M_Relaxed_Stand_Idle_Break_v05",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Idle/M_Relaxed_Stand_Idle_Break_v06.M_Relaxed_Stand_Idle_Break_v06",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Idle/M_Relaxed_Stand_Idle_Break_v07.M_Relaxed_Stand_Idle_Break_v07",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Idle/M_Relaxed_Stand_Idle_Break_v08.M_Relaxed_Stand_Idle_Break_v08"
+      ]
+    },
+    "perform": {
+      "clips": [
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_IdleBreak_Fidget.MM_Rifle_IdleBreak_Fidget",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_IdleBreak_Scan.MM_Rifle_IdleBreak_Scan",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_IdleBreak_Scan.MM_Pistol_IdleBreak_Scan",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Back_Lgt_01.MM_HitReact_Back_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Back_Med_01.MM_HitReact_Back_Med_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Hvy_01.MM_HitReact_Front_Hvy_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_01.MM_HitReact_Front_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_02.MM_HitReact_Front_Lgt_02",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_03.MM_HitReact_Front_Lgt_03",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_04.MM_HitReact_Front_Lgt_04",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Med_01.MM_HitReact_Front_Med_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Med_02.MM_HitReact_Front_Med_02",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Left_Lgt_01.MM_HitReact_Left_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Left_Med_01.MM_HitReact_Left_Med_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Right_Lgt_01.MM_HitReact_Right_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Right_Med_01.MM_HitReact_Right_Med_01"
+      ],
+      "additiveClips": [
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Back_Lgt_01.MM_HitReact_Back_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Back_Med_01.MM_HitReact_Back_Med_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Hvy_01.MM_HitReact_Front_Hvy_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_01.MM_HitReact_Front_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_02.MM_HitReact_Front_Lgt_02",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_03.MM_HitReact_Front_Lgt_03",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_04.MM_HitReact_Front_Lgt_04",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Med_01.MM_HitReact_Front_Med_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Med_02.MM_HitReact_Front_Med_02",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Left_Lgt_01.MM_HitReact_Left_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Left_Med_01.MM_HitReact_Left_Med_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Right_Lgt_01.MM_HitReact_Right_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Right_Med_01.MM_HitReact_Right_Med_01"
+      ],
+      "laterRootMotion": [
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Death_Back_01.MM_Death_Back_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Death_Front_01.MM_Death_Front_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Death_Front_02.MM_Death_Front_02",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Death_Front_03.MM_Death_Front_03",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Death_Left_01.MM_Death_Left_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Death_Right_01.MM_Death_Right_01"
+      ]
+    },
+    "sitOn": {
+      "_note": "Bench catalogue for a sitOn beat (choreoGRAPH sit v1, 2026-11-11). Read ONLY by TheatreRouteSit::ParseSitCatalogue: one 'into' montage per approach direction relative to the seat's facing; the one whose derived approach point lies nearest (by bearing around the seat) to the previous mark plays, ties to the earlier entry; a beat 'variant' naming a direction or a clip's asset name pins it. The lead foot is FIXED per direction (doc 84 section 5: the preview cannot predict a gait phase). R foot for every direction is a two-way default: F_Rfoot is the only bench clip a spike ran; GASP ships both feet for all five. 'idle' is the seated loop held to the end of the take; 'out' (stand up) is listed for S4/S5 and unused. Not in the beat_clips.json= hash: a sit take carries ';sit=...|clips=<md5 of this block>' instead.",
+      "into": [
+        {
+          "direction": "F",
+          "foot": "R",
+          "clip": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Bench/M_interaction_bench_into_F_Rfoot_Montage.M_interaction_bench_into_F_Rfoot_Montage"
+        },
+        {
+          "direction": "BL",
+          "foot": "R",
+          "clip": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Bench/M_interaction_bench_into_BL_RFoot_Montage.M_interaction_bench_into_BL_RFoot_Montage"
+        },
+        {
+          "direction": "BR",
+          "foot": "R",
+          "clip": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Bench/M_interaction_bench_into_BR_RFoot_Montage.M_interaction_bench_into_BR_RFoot_Montage"
+        },
+        {
+          "direction": "L_090",
+          "foot": "R",
+          "clip": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Bench/M_interaction_bench_into_L_090_Rfoot_Montage.M_interaction_bench_into_L_090_Rfoot_Montage"
+        },
+        {
+          "direction": "R_090",
+          "foot": "R",
+          "clip": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Bench/M_interaction_bench_into_R_090_Rfoot_Montage.M_interaction_bench_into_R_090_Rfoot_Montage"
+        }
+      ],
+      "idle": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Bench/M_interaction_bench_idle_loop_Montage.M_interaction_bench_idle_loop_Montage",
+      "out": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Bench/M_interaction_bench_out_to_stand_Montage.M_interaction_bench_out_to_stand_Montage"
+    }
+  },
+  "events": {
+    "vault": {
+      "clips": [
+        {
+          "path": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Traversal/Vault/AM_M_Neutral_Traversal_Vault_1_0_walk_F_Rfoot.AM_M_Neutral_Traversal_Vault_1_0_walk_F_Rfoot",
+          "gait": "walk",
+          "minHeightCm": 70,
+          "maxHeightCm": 110,
+          "maxClearDepthCm": 60
+        },
+        {
+          "path": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Traversal/Vault/AM_M_Neutral_Traversal_Vault_1_0_run_F_Lfoot.AM_M_Neutral_Traversal_Vault_1_0_run_F_Lfoot",
+          "gait": "run",
+          "minHeightCm": 70,
+          "maxHeightCm": 110,
+          "maxClearDepthCm": 60
+        },
+        {
+          "path": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Traversal/Vault/AM_M_Neutral_Traversal_Vault_1_0_stand_F_Lfoot.AM_M_Neutral_Traversal_Vault_1_0_stand_F_Lfoot",
+          "gait": "stand",
+          "minHeightCm": 70,
+          "maxHeightCm": 110,
+          "maxClearDepthCm": 60
+        }
+      ]
+    },
+    "hurdle": {
+      "clips": [
+        {
+          "path": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Traversal/Hurdle/AM_M_Neutral_Traversal_Hurdle_1_0_walk_F_Rfoot.AM_M_Neutral_Traversal_Hurdle_1_0_walk_F_Rfoot",
+          "gait": "any",
+          "minHeightCm": 70,
+          "maxHeightCm": 110,
+          "maxClearDepthCm": 60
+        }
+      ]
+    },
+    "mantle": {
+      "clips": [
+        {
+          "path": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Traversal/Mantle/AM_M_Neutral_Traversal_Mantle_1_0_walk_F_Rfoot.AM_M_Neutral_Traversal_Mantle_1_0_walk_F_Rfoot",
+          "gait": "walk",
+          "minHeightCm": 0,
+          "maxHeightCm": 150
+        },
+        {
+          "path": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Traversal/Mantle/AM_M_Neutral_Traversal_Mantle_1_0_run_F_Lfoot.AM_M_Neutral_Traversal_Mantle_1_0_run_F_Lfoot",
+          "gait": "run",
+          "minHeightCm": 0,
+          "maxHeightCm": 150
+        },
+        {
+          "path": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Traversal/Mantle/AM_M_Neutral_Traversal_Mantle_1_0_stand_F_Lfoot.AM_M_Neutral_Traversal_Mantle_1_0_stand_F_Lfoot",
+          "gait": "stand",
+          "minHeightCm": 0,
+          "maxHeightCm": 150
+        }
+      ]
+    },
+    "climb": {
+      "clips": [
+        {
+          "path": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Traversal/Climb/AM_M_Neutral_Traversal_Climb_Start_2_5_walk_F_Rfoot.AM_M_Neutral_Traversal_Climb_Start_2_5_walk_F_Rfoot",
+          "gait": "any",
+          "minHeightCm": 150,
+          "maxHeightCm": 275
+        }
+      ]
+    }
+  },
+  "pairs": {
+    "takedown": [
+      {
+        "id": "takedown_stand_front",
+        "label": "Right jab and left hook",
+        "strike": "punch, punch",
+        "psia": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Takedowns/PSIA_M_relaxed_takedown_stand_F.PSIA_M_relaxed_takedown_stand_F",
+        "direction": "front",
+        "entry": "stand",
+        "contactSeconds": 0.64,
+        "victimEnds": "ragdoll",
+        "attackerEnds": "standing",
+        "hits": [
+          {
+            "strike": "punch",
+            "seconds": 0.64
+          },
+          {
+            "strike": "punch",
+            "seconds": 1.37
+          }
+        ],
+        "notes": "first a right jab then a powerful left hook from the front"
+      },
+      {
+        "id": "takedown_stand_back",
+        "label": "Rear punch and knee",
+        "strike": "punch, knee",
+        "psia": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Takedowns/PSIA_M_relaxed_takedown_stand_B.PSIA_M_relaxed_takedown_stand_B",
+        "direction": "back",
+        "entry": "stand",
+        "contactSeconds": 1.03,
+        "victimEnds": "ragdoll",
+        "attackerEnds": "standing",
+        "hits": [
+          {
+            "strike": "punch",
+            "seconds": 1.03
+          },
+          {
+            "strike": "knee",
+            "seconds": 2.08
+          }
+        ],
+        "notes": "first punches, then knees the victim in the back"
+      },
+      {
+        "id": "takedown_stand_left",
+        "label": "Left knee to the ribs and right hook",
+        "strike": "knee, punch",
+        "psia": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Takedowns/PSIA_M_relaxed_takedown_stand_L.PSIA_M_relaxed_takedown_stand_L",
+        "direction": "left",
+        "entry": "stand",
+        "contactSeconds": 1.06,
+        "victimEnds": "ragdoll",
+        "attackerEnds": "standing",
+        "hits": [
+          {
+            "strike": "knee",
+            "seconds": 1.06
+          },
+          {
+            "strike": "punch",
+            "seconds": 2.0
+          }
+        ],
+        "notes": "victim gets kneed in the ribs and then punched"
+      },
+      {
+        "id": "takedown_stand_right",
+        "label": "Right knee to the ribs and left hook",
+        "strike": "knee, punch",
+        "psia": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Takedowns/PSIA_M_relaxed_takedown_stand_R.PSIA_M_relaxed_takedown_stand_R",
+        "direction": "right",
+        "entry": "stand",
+        "contactSeconds": 1.15,
+        "victimEnds": "ragdoll",
+        "attackerEnds": "standing",
+        "hits": [
+          {
+            "strike": "knee",
+            "seconds": 1.15
+          },
+          {
+            "strike": "punch",
+            "seconds": 1.97
+          }
+        ],
+        "notes": "victim gets kneed in the ribs and then punched"
+      },
+      {
+        "id": "takedown_walk_front",
+        "label": "Left hook and right hook",
+        "strike": "punch, punch",
+        "psia": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Takedowns/PSIA_M_relaxed_takedown_Walk_F.PSIA_M_relaxed_takedown_Walk_F",
+        "direction": "front",
+        "entry": "walk",
+        "contactSeconds": 1.3,
+        "victimEnds": "ragdoll",
+        "attackerEnds": "standing",
+        "hits": [
+          {
+            "strike": "punch",
+            "seconds": 1.3
+          },
+          {
+            "strike": "punch",
+            "seconds": 1.9
+          }
+        ],
+        "notes": "victim gets a quick left + right hook punch combo"
+      },
+      {
+        "id": "takedown_walk_back",
+        "label": "Kick from the back",
+        "strike": "kick",
+        "psia": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Takedowns/PSIA_M_relaxed_takedown_Walk_B.PSIA_M_relaxed_takedown_Walk_B",
+        "direction": "back",
+        "entry": "walk",
+        "contactSeconds": 1.48,
+        "victimEnds": "ragdoll",
+        "attackerEnds": "standing",
+        "hits": [
+          {
+            "strike": "kick",
+            "seconds": 1.48
+          }
+        ],
+        "notes": "victim gets kicked from the back"
+      },
+      {
+        "id": "takedown_walk_left",
+        "label": "Left lower kick and right hook",
+        "strike": "kick, punch",
+        "psia": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Takedowns/PSIA_M_relaxed_takedown_Walk_L.PSIA_M_relaxed_takedown_Walk_L",
+        "direction": "left",
+        "entry": "walk",
+        "contactSeconds": 0.94,
+        "victimEnds": "ragdoll",
+        "attackerEnds": "standing",
+        "hits": [
+          {
+            "strike": "kick",
+            "seconds": 0.94
+          },
+          {
+            "strike": "punch",
+            "seconds": 1.75
+          }
+        ],
+        "notes": "victim gets kicked and hooked from the left"
+      },
+      {
+        "id": "takedown_walk_right",
+        "label": "Roundhouse punch",
+        "strike": "punch",
+        "psia": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Takedowns/PSIA_M_relaxed_takedown_Walk_R.PSIA_M_relaxed_takedown_Walk_R",
+        "direction": "right",
+        "entry": "walk",
+        "contactSeconds": 2.06,
+        "victimEnds": "ragdoll",
+        "attackerEnds": "standing",
+        "hits": [
+          {
+            "strike": "punch",
+            "seconds": 2.06
+          }
+        ],
+        "notes": "victim gets punched from the right"
+      },
+      {
+        "id": "takedown_run_front",
+        "label": "Flying kick to the chest",
+        "strike": "kick",
+        "psia": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Takedowns/PSIA_M_relaxed_takedown_Run_F.PSIA_M_relaxed_takedown_Run_F",
+        "direction": "front",
+        "entry": "run",
+        "contactSeconds": 1.51,
+        "victimEnds": "ragdoll",
+        "attackerEnds": "standing",
+        "hits": [
+          {
+            "strike": "kick",
+            "seconds": 1.51
+          }
+        ],
+        "notes": "victim gets kicked in the chest"
+      },
+      {
+        "id": "takedown_run_back",
+        "label": "Flying kick to the back",
+        "strike": "kick",
+        "psia": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Takedowns/PSIA_M_relaxed_takedown_Run_B.PSIA_M_relaxed_takedown_Run_B",
+        "direction": "back",
+        "entry": "run",
+        "contactSeconds": 0.59,
+        "victimEnds": "ragdoll",
+        "attackerEnds": "standing",
+        "hits": [
+          {
+            "strike": "kick",
+            "seconds": 0.59
+          }
+        ],
+        "notes": "victim gets kicked from the back"
+      },
+      {
+        "id": "takedown_run_left",
+        "label": "Left round house kick",
+        "strike": "kick",
+        "psia": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Takedowns/PSIA_M_relaxed_takedown_Run_L.PSIA_M_relaxed_takedown_Run_L",
+        "direction": "left",
+        "entry": "run",
+        "contactSeconds": 0.98,
+        "victimEnds": "ragdoll",
+        "attackerEnds": "standing",
+        "hits": [
+          {
+            "strike": "kick",
+            "seconds": 0.98
+          }
+        ],
+        "notes": "victim gets roundhouse kicked"
+      },
+      {
+        "id": "takedown_run_right",
+        "label": "Powerful left hook",
+        "strike": "punch",
+        "psia": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Takedowns/PSIA_M_relaxed_takedown_Run_R.PSIA_M_relaxed_takedown_Run_R",
+        "direction": "right",
+        "entry": "run",
+        "contactSeconds": 1.21,
+        "victimEnds": "ragdoll",
+        "attackerEnds": "standing",
+        "hits": [
+          {
+            "strike": "punch",
+            "seconds": 1.21
+          }
+        ],
+        "notes": "victim gets punched"
+      }
+    ]
+  },
+  "upper": {
+    "_note": "Doc 108 (merged 2026-11-10 from .crew/scripts/lyra/beat_clips_proposal.verified.json, measured by lyra_05 on the retargeted Lyra clips). upper.<rifle|pistol|shotgun>.<action> = {clips, additive}; upper.<weapon>.stance.<hip|ads|crouch> = {clips} (the first clip loops while that stance is on). The weapon comes from the HELD prop's theatre:hold:weapon. 'additive' is informational: the asset's own flag decides how it plays (a slot plays an additive montage additively). beats.perform: clips[0] is the default (non-additive on purpose); the 13 hit reacts are additive; Fidget / Scan are rifle-holding idles (without a rifle prop the arms mime one); deaths move the root and are listed only as laterRootMotion. Neither beats.perform nor upper is in the beat_clips.json= md5 (takes using them carry ;upperclips=). '_' keys are notes.",
+    "rifle": {
+      "fire": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Fire.MM_Rifle_Fire"
+        ],
+        "additive": true
+      },
+      "reload": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Reload.MM_Rifle_Reload"
+        ],
+        "additive": false
+      },
+      "dryFire": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_DryFire.MM_Rifle_DryFire"
+        ],
+        "additive": false
+      },
+      "equip": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Equip.MM_Rifle_Equip"
+        ],
+        "additive": false
+      },
+      "toss": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_GrenadeToss.MM_Rifle_GrenadeToss"
+        ],
+        "additive": false
+      },
+      "melee": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Melee.MM_Rifle_Melee"
+        ],
+        "additive": false
+      },
+      "stance": {
+        "hip": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Idle_Hipfire.MM_Rifle_Idle_Hipfire",
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Hipfire_OverridePose.MM_Rifle_Hipfire_OverridePose"
+          ]
+        },
+        "ads": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Idle_ADS.MM_Rifle_Idle_ADS"
+          ]
+        },
+        "crouch": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Crouch_Idle.MM_Rifle_Crouch_Idle",
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Crouch_OverridePose.MM_Rifle_Crouch_OverridePose"
+          ]
+        }
+      }
+    },
+    "pistol": {
+      "fire": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Fire.MM_Pistol_Fire"
+        ],
+        "additive": true
+      },
+      "reload": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Reload.MM_Pistol_Reload"
+        ],
+        "additive": false
+      },
+      "dryFire": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_DryFire.MM_Pistol_DryFire"
+        ],
+        "additive": false
+      },
+      "equip": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Equip.MM_Pistol_Equip"
+        ],
+        "additive": false
+      },
+      "melee": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Melee.MM_Pistol_Melee"
+        ],
+        "additive": false
+      },
+      "stance": {
+        "hip": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Idle_Hipfire.MM_Pistol_Idle_Hipfire"
+          ]
+        },
+        "ads": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Idle_ADS.MM_Pistol_Idle_ADS"
+          ]
+        },
+        "crouch": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Crouch_Idle.MM_Pistol_Crouch_Idle",
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Crouch_OverridePose.MM_Pistol_Crouch_OverridePose"
+          ]
+        }
+      }
+    },
+    "shotgun": {
+      "fire": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Shotgun_Fire.MM_Shotgun_Fire"
+        ],
+        "additive": true
+      },
+      "reload": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Shotgun_Reload.MM_Shotgun_Reload"
+        ],
+        "additive": false
+      },
+      "melee": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Shotgun_Melee.MM_Shotgun_Melee"
+        ],
+        "additive": false
+      },
+      "stance": {
+        "hip": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Shotgun_Idle_Hipfire.MM_Shotgun_Idle_Hipfire"
+          ]
+        },
+        "ads": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Shotgun_Idle_ADS.MM_Shotgun_Idle_ADS"
+          ]
+        }
+      }
+    },
+    "_aim_offsets": {
+      "_note": "ABP Blend Poses by Int (GetAimOffsetIndex): 1 rifle hip, 2 rifle ADS, 3 rifle crouch, 4 pistol ADS",
+      "1": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/AO_MM_Rifle_Idle_Hipfire.AO_MM_Rifle_Idle_Hipfire",
+      "2": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/AO_MM_Rifle_Idle_ADS.AO_MM_Rifle_Idle_ADS",
+      "3": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/AO_MM_Rifle_Crouch_Idle.AO_MM_Rifle_Crouch_Idle",
+      "4": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/AO_MM_Pistol_Idle_ADS.AO_MM_Pistol_Idle_ADS"
+    }
+  }
+}

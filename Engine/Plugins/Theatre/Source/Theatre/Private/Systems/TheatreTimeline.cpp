@@ -45,6 +45,7 @@
 #include "UsdWrappers/SdfPath.h"
 #include "UsdWrappers/UsdPrim.h"
 #include "UnrealUSDWrapper.h"
+#include "Usd/TheatreSceneFormat.h"
 
 
 void UTheatreTimeline::Initialize(FSubsystemCollectionBase& Collection)
@@ -515,7 +516,10 @@ void UTheatreTimeline::AddPrimToCurrentShot(const FString& PrimPath)
 	CurrentShot->MarkPackageDirty();	
 	TArray<UPackage*> PaksToSave;
 	PaksToSave.Add(CurrentShot->GetPackage());
-	UEditorLoadingAndSavingUtils::SavePackages(PaksToSave, false);
+	if (!TheatreSceneFormat::RefuseSaveIfReadOnly(TEXT("UTheatreTimeline::AddPrimToCurrentShot (shot asset)")))
+	{
+		UEditorLoadingAndSavingUtils::SavePackages(PaksToSave, false);
+	}
 }
 
 void UTheatreTimeline::OnSectionSelected(const FStructView& Section)
@@ -776,6 +780,10 @@ void UTheatreTimeline::SaveScenePackage()
 	
 	TArray<UPackage*> PaksToSave;
 	PaksToSave.Add(CurrentScene->GetPackage());
+	if (TheatreSceneFormat::RefuseSaveIfReadOnly(TEXT("UTheatreTimeline::SaveScenePackage (scene asset)")))
+	{
+		return;
+	}
 	UEditorLoadingAndSavingUtils::SavePackages(PaksToSave, false);
 }
 
@@ -2437,7 +2445,10 @@ void UTheatreTimeline::SyncMissingPrimsToShot()
 		CurrentShot->PopulateInitialPrims(MissingPrims);
 		CurrentShot->MarkPackageDirty();
 		TArray<UPackage*> PkgsToSave = { CurrentShot->GetPackage() };
-		UEditorLoadingAndSavingUtils::SavePackages(PkgsToSave, false);
+		if (!TheatreSceneFormat::RefuseSaveIfReadOnly(TEXT("UTheatreTimeline shot asset populate")))
+		{
+			UEditorLoadingAndSavingUtils::SavePackages(PkgsToSave, false);
+		}
 	}
 }
 

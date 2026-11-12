@@ -98,6 +98,15 @@ namespace TheatreRoutePropTray
 		return FString::Printf(TEXT("Held by %s - %s"), *HolderName, *Words);
 	}
 
+	FString WeaponPillLabel(const FString& HoldWeapon, const FString& FromProp)
+	{
+		if (HoldWeapon.IsEmpty())
+		{
+			return FromProp.IsEmpty() ? FString(TEXT("as: not a weapon")) : FString::Printf(TEXT("as: %s (the prop's)"), *FromProp);
+		}
+		return HoldWeapon == TEXT("none") ? FString(TEXT("as: not a weapon")) : FString::Printf(TEXT("as: %s"), *HoldWeapon);
+	}
+
 	FString HoldsLine(const TArray<TPair<FString, FString>>& PropsAndJoints)
 	{
 		if (PropsAndJoints.Num() == 0)

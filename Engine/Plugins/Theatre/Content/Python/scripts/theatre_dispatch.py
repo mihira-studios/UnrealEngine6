@@ -117,6 +117,37 @@ _LOADED:        dict[str, Callable] = {}        # cmd -> resolved <callable> (la
 _COLLISIONS:    dict[str, list[str]] = {}       
 
 
+_UPLUGIN_PATH = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..",
+                                              "Theatre.uplugin"))
+
+
+def theatre_build(uplugin_path: str = _UPLUGIN_PATH) -> int:
+    """This Theatre build's number: the integer "Version" of Theatre.uplugin (Content/Python/scripts -> plugin root).
+    Raises RuntimeError when it cannot be read: a build that cannot say what it is cannot check compatibility."""
+    try:
+        with open(uplugin_path, encoding="utf-8-sig") as handle:
+            version = json.load(handle).get("Version")
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"theatre_dispatch: cannot read the Theatre build number from {uplugin_path}: {exc}") from exc
+    if isinstance(version, bool) or not isinstance(version, int):
+        raise RuntimeError(f"theatre_dispatch: {uplugin_path} has no integer \"Version\" (got {version!r})")
+    return version
+
+
+def _check_theatre_py_compat(uplugin_path: str = _UPLUGIN_PATH) -> None:
+    """Refuse to load a theatre_py that does not support this Theatre build (lead ruling 2026-11-11, doc 115 section 9
+    ruling 6: theatre_py is patched and shipped on its own, so it declares the builds it supports). A theatre_py with no
+    declaration predates the rule and is refused too."""
+    try:
+        from theatre_py.python.utils import theatre_compat
+    except ImportError as exc:
+        raise RuntimeError(
+            "theatre_dispatch: the theatre_py at THEATRE_PY_API declares no supported Theatre builds "
+            "(theatre_py/python/utils/theatre_compat.py is missing): it is older than this Theatre build. Install the "
+            f"theatre_py that ships with this build. ({exc})") from exc
+    theatre_compat.check_theatre_build(theatre_build(uplugin_path))
+
+
 def _build_index() -> None:
     """
     Scan each lib subpackage for dipatchable modules.
@@ -135,6 +166,8 @@ def _build_index() -> None:
 
     if ttr_py_api_loc not in sys.path:
         sys.path.append(ttr_py_api_loc)
+
+    _check_theatre_py_compat()
 
     for lib in _LIBS:
         try:

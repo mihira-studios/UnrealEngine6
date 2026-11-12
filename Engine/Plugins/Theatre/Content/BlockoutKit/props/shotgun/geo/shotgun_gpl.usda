@@ -1,0 +1,16 @@
+#usda 1.0
+(
+    defaultPrim = "shotgun"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "shotgun"
+{
+    def Mesh "shotgun" (
+        payload = @shotgun_geo.usd@</shotgun>
+    )
+    {
+    }
+}
+

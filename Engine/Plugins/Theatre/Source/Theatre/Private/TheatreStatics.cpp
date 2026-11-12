@@ -48,6 +48,7 @@
 #include "Widgets/STheatreToast.h"
 #include "Framework/Application/SlateApplication.h"
 #include "TheatreRecomposeMetrics.h"	// measurement only — gated by Theatre.Recompose.LogTimings
+#include "Usd/TheatreSceneFormat.h"
 
 
 FString UTheatreStatics::TheatreExecutePythonCmd(const FString& PythonCmd, const TArray<FPythonArg>& Args, const TMap<FString, FPythonArg>& KeyArgs)
@@ -466,6 +467,13 @@ void UTheatreStatics::SaveStage(const AUsdStageActor* Stage)
 	if (IsShotDesignSceneView())
 	{
 		UE_LOG(LogTemp, Display, TEXT("[save] scene view is view-only - nothing saved (enter a shot or use Set Design)."));
+		return;
+	}
+
+	// A scene made with a newer Theatre is open read-only (slice A0): the layers refuse Save() too, this is the logged refusal.
+	if (TheatreSceneFormat::IsStageReadOnly(Stage))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("REFUSED: SaveStage - this scene was made with a newer Theatre and is open READ-ONLY; nothing saved. Update Theatre to edit it."));
 		return;
 	}
 

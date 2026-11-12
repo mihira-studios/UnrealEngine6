@@ -300,7 +300,21 @@ proper backwards compatibility for all usds generated, esp for stuff like choreo
   `querylib.list_direction_kinds`): beats `idle`, `turn` (not toward a `target`), `lookAround` (in-place overlay clip, chosen at
   bake and recorded, `variant` overrides); leg events `vault`, `hurdle`, `mantle`, `jump` (the table says bakeable; see "Status"
   under Traversals); and **"Arrive with"** on a mark (a take mark rule, not a kind: the follower is re-timed against its leader's
-  recording). Not yet: `sitOn`, `standUp`, `lookAt`, `fall`, **`paired`** (takedown beat, doc 95), moments, islands
+  recording); **`fall`** (v1, 2026-11-11, unbuilt at the time of writing: STAYS DOWN only - the last beat of the last mark, the
+  character stops on the mark then goes ragdoll with no clip, recorded to the take's end; no get-up; a fall with `provider` /
+  `variant` is refused; fingerprint `;fall=route-fall/1` only on takes with a fall; `FRouteFallPlay`, `SimFallStep`, tests
+  `Theatre.Route.Fall.*`). **One-mark STANDING takes** (lead 2026-11-11, unbuilt at the time of writing): a take whose only mark is
+  START bakes with no route when START has no beats, only in-place beats (idle, turn not toward a target, lookAround, perform,
+  fall) or ends in a takedown - ONE rule, `TheatreRouteTiming::IsStandingTakeBeats` / `IsStandingTakeJson` (bake, preview, tray,
+  cast view) = theatre_py `is_standing_take` / `TAKE_RULES`. **Already down**: a fall that is a lone START's only beat may carry
+  `theatre:route:beat:alreadyDown` (Bool, authored only as true; ADDITIVE - an older build ignores it and bakes a plain fall at the
+  shot start; no schema bump): the ragdoll starts 3.0 s before the shot (`AlreadyDownStartStep`, inside the stored pre-roll, via
+  doc 103's `DepartStep`), the bake logs `ALREADY DOWN` and the pelvis speed at t = 0 and warns when it is not at rest. Anywhere else
+  it reads INVALID, `FALL_ALREADY_DOWN_NOT_START`. **`sitOn`** (v1, 2026-11-11, VERIFIED by an unattended bake on sh003 the same day: pelvis 0.13 cm from the seat point, start 0.06 cm off the approach; the plan uses the SEATED pelvis (settle pos), not the warp-end one, and SIT_APPROACH_OFF_NAV allows agent radius + 10 = 44 cm (the navmesh's erosion round the bench); the tray's sit beat arms **Pick the seat** (click the seat: the click point is the seat point, facing defaults toward the mark before) -> ONE `animlib.add_route_sit` manual edit = a sit place on the clicked prim (reused within 30 cm) + the sitOn beat, one Ctrl+Z; `FTheatreBlockingMode::GetLastPrimPickHit` gives the click point; `TheatreRouteSit`, tests
+  `Theatre.Route.Sit.*` + `test_route_sit.py`): ONLY the GOAL's last beat (else `SIT_NOT_LAST`: not bakeable, not INVALID) - seat
+  height probed on the anchor (`probed` kwarg, hashed; none = `SIT_NO_SURFACE`), bench clip by approach side (`beat_clips.json`
+  `beats.sitOn`, outside the `beat_clips.json=` hash), the GOAL's position derived, seated idle to the end; `;sit=` only on sit takes.
+  Not yet: `standUp`, `lookAt`, **`paired`** (takedown beat, doc 95), moments, islands
   (multi-character simulation, F1 parked). Change the table in the same change as the C++ refusal.
 
 ### Several characters (side by side, rows, takedowns)
@@ -418,6 +432,21 @@ Design: docs 89 (+ its "Lead rulings" block) and 89a; code `TheatreRouteCrossing
   clip at its window start, like a held stick. The planner reads the stop the same way (`FResolvedTraversal::bMovementInput`). A top
   that is the GOAL or carries beats gets no input: the clip runs to its auto blend-out.
 - **Jump-across is automatic** (lead, 2026-10-14: "jump across should be automatic"), like jump-down and climb.
+- **Vault-then-drop** (2026-11-11, lead: "do the vault then drop now"; UNBUILT at the time of writing): a vault / hurdle whose far floor
+  (under the clip's flat landing) is more than 45 cm (`TheatreRouteJump::GVaultDropMinCm`) below the take-off plays its clip to C (its
+  hand-back, root back at take-off height), then FALLS on the jump's arc seeded with the clip root's measured velocity at C
+  (`TheatreRouteJump::PlanVaultDrop`; `FTraversalFacts::HandBackVelocityCs`). Piece = round(clip s / dt) + N steps. Bake:
+  `UTheatreGenAnimBaker::VaultDropToFall` stops the clip on the planned step, `ReplanFromTakeOff` from the real feet, the jump owner
+  flies it (seam InAir); a hurdle's BackFloor is warped to the TAKE-OFF surface. No ground / wrong level = NO_ROOM_TO_LAND, a blocked arc
+  = JUMP_ARC_BLOCKED, no speed = VAULT_DROP_NO_SPEED. Decision gets `|vaultdrop=...`, fingerprint `;vaultdrop=route-vaultdrop/1 ...`
+  (after `;fall=`), record rows carry the fall's numbers (theatre_py `VAULT_DROP_DECISION_MARK`). Every clip traversal now logs a
+  `LANDING CHECK` (warn > 3 cm). Grep keys: `VAULT-DROP HAND-OFF`, `JUMP TOUCHDOWN`, `LANDING CHECK`. VERIFIED 2026-11-11 by an
+  unattended Play of trailer_1 m013 (cor sc_02 sh002, jump then railing vault over a 350 cm drop): hand-off 2.15 cm from plan, touchdown
+  0.00 cm. **Take-off off the edge** (same day, found by that run): when the approach comes along a raised floor (the mark before stands
+  on the floor in front of the face) but the clip's take-off falls off that floor's edge (> 45 cm lower; the run vault takes off ~4.9 m
+  out), `TheatreRouteTraversal::ResolveTraversal` re-chooses the class's STANDING clip; if even that falls off: `NO_RUN_UP`. It used to
+  measure the obstacle from the street (450 cm), drop the vault and walk onto the railing. Console twin of the traversal pill:
+  `Theatre.Blocking.Traversal <mark> <vault|hurdle|mantle> [obstacle]` (on the open tab's selected take; `TheatreBlockingTraversalConsole.cpp`).
 - **Flight rule (REVISED 2026-10-14 after the lead saw a 375 cm walk hop):** "you need to boost the guy in the direction of travel +
   jump apex. don't worry if the jump apex carries it a little over the target area." A natural apex (~40 cm) sets the flight; the
   horizontal launch speed = max(approach speed, what the gap needs at that apex); the landing may carry past the target (planned

@@ -357,20 +357,6 @@ namespace TheatreJumpSpike
 	static const TCHAR* GaitName(int32 Gait) { return Gait == 1 ? TEXT("run") : TEXT("walk"); }
 	static const TCHAR* GaitClip(int32 Gait) { return Gait == 1 ? TEXT("Run") : TEXT("Walk"); }
 
-	static bool TouchesSq01(const FString& Path)
-	{
-		TArray<FString> Parts;
-		Path.Replace(TEXT("\\"), TEXT("/")).ParseIntoArray(Parts, TEXT("/"), true);
-		for (const FString& Part : Parts)
-		{
-			if (Part.Equals(TEXT("sq01"), ESearchCase::IgnoreCase) || Part.StartsWith(TEXT("sq01_"), ESearchCase::IgnoreCase))
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
 	/** Display names compared without spaces, case-insensitively ("In Air" == "InAir"). */
 	static bool SameMode(const FString& A, const FString& B)
 	{
@@ -1710,11 +1696,6 @@ namespace TheatreJumpSpike
 		AUsdStageActor* Stage = nullptr;
 		for (TActorIterator<AUsdStageActor> It(World); It; ++It)
 		{
-			if (TouchesSq01(It->RootLayer.FilePath))
-			{
-				UE_LOG(LogTheatreJumpSpike, Error, TEXT("REFUSED: the loaded stage %s is under sq01 - sq01 is off-limits."), *It->RootLayer.FilePath);
-				return;
-			}
 			Stage = Stage ? Stage : *It;
 		}
 		if (!Stage)

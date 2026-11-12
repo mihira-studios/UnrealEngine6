@@ -3,6 +3,7 @@
 #include "Blocking/TheatreRouteTakeReader.h"
 
 #include "Blocking/TheatreGenAnimDispatch.h"
+#include "Blocking/TheatreRouteSit.h"
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreGenAnimTake.h"
 #include "TimelineObjects/TheatreShots.h"
@@ -41,6 +42,7 @@ namespace TheatreRouteTakeReader
 		Kwargs->SetStringField(TEXT("stage_path"), StagePath);
 		Kwargs->SetStringField(TEXT("shot"), ShotId);
 		Kwargs->SetStringField(TEXT("take_path"), TakePath);
+		TheatreRouteSit::AddProbedKwarg(*Kwargs, StagePath, ShotId); // sitOn S1: the projection's seat heights (nothing on a shot without sits)
 		TSharedPtr<FJsonValue> Result;
 		FString PyError;
 		if (!TheatreGenAnim::CallPython(TEXT("querylib.get_route_take"), Kwargs, Result, PyError))

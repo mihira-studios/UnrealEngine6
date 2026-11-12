@@ -290,6 +290,14 @@ Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/**
 /Engine/Plugins/Theatre/Content/*
 !/Engine/Plugins/Theatre/Content/BlockoutKit/
 !/Engine/Plugins/Theatre/Content/BlockoutKit/**
+!/Engine/Plugins/Theatre/Content/Direction/
+!/Engine/Plugins/Theatre/Content/Direction/**
+!/Engine/Plugins/Theatre/Content/Modifiers/
+!/Engine/Plugins/Theatre/Content/Modifiers/**
+!/Engine/Plugins/Theatre/Content/Slate/
+!/Engine/Plugins/Theatre/Content/Slate/**
+!/Engine/Plugins/Theatre/Content/Resources/
+!/Engine/Plugins/Theatre/Content/Resources/**
 # Plugin-owned materials the C++ loads by path (M_WaypointGhost). Loaded with
 # LOAD_NoWarn|LOAD_Quiet, so a missing one falls back silently to an engine material -
 # it has to travel with the source that references it.
