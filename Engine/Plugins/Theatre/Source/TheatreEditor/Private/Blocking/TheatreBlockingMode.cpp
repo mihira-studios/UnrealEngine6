@@ -8,6 +8,10 @@
 #include "TheatreBlockingTieService.h"
 
 #include "Editor.h"
+#include "EditorViewportClient.h"
+#include "LevelEditorViewport.h"
+#include "Engine/World.h"
+#include "CollisionQueryParams.h"
 #include "EngineUtils.h"
 #include "GameFramework/Actor.h"
 #include "Components/SceneComponent.h"
@@ -1548,6 +1552,58 @@ bool FTheatreBlockingMode::ProcessPendingPick(float /*DeltaTime*/)
 			// e.g. a ground slab or a building for the obstacle pick: say why, stay armed for the right click.
 			STheatreToast::Show(Refusal);
 			return false; // still armed
+		}
+		// Where the click hit the picked prim (the seat pick needs the point, not only the prim): the cursor ray, first hit on Picked.
+		LastPrimPickHit.Reset();
+		// The viewport the click was made in: the editor viewport client whose FViewport is the active one (Theatre.exe's own
+		// FTheatreViewportClient is an FEditorViewportClient too), else the level editor's current one.
+		FEditorViewportClient* ClickClient = nullptr;
+		if (GEditor)
+		{
+			const FViewport* Active = GEditor->GetActiveViewport();
+			for (FEditorViewportClient* C : GEditor->GetAllViewportClients())
+			{
+				if (C && Active && C->Viewport == Active)
+				{
+					ClickClient = C;
+					break;
+				}
+			}
+		}
+		if (!ClickClient)
+		{
+			ClickClient = GCurrentLevelEditingViewportClient;
+		}
+		if (FEditorViewportClient* Client = ClickClient)
+		{
+			if (UWorld* World = Client->GetWorld())
+			{
+				const FViewportCursorLocation Cursor = Client->GetCursorWorldLocationFromMousePos();
+				FCollisionQueryParams Params(SCENE_QUERY_STAT(TheatreSeatPick), /*bTraceComplex*/ true);
+				const FVector From = Cursor.GetOrigin();
+				const FVector To = From + Cursor.GetDirection() * 1000000.0;
+				// Up to 8 surfaces along the ray (a mark handle, a ghost or a nearer prop in front): each one that is not the picked
+				// prim is ignored and the trace repeated.
+				for (int32 Try = 0; Try < 8; ++Try)
+				{
+					FHitResult Hit;
+					if (!World->LineTraceSingleByChannel(Hit, From, To, ECC_Visibility, Params) || !Hit.GetComponent())
+					{
+						break;
+					}
+					FString HitPrim;
+					for (const USceneComponent* C = Hit.GetComponent(); C && StageActor && HitPrim.IsEmpty(); C = C->GetAttachParent())
+					{
+						HitPrim = StageActor->GetSourcePrimPath(C);
+					}
+					if (!HitPrim.IsEmpty() && (bAimPick ? ResolveAimTargetPrimPath(HitPrim) : ResolveObstaclePrimPath(HitPrim)) == Picked)
+					{
+						LastPrimPickHit = Hit.ImpactPoint;
+						break;
+					}
+					Params.AddIgnoredComponent(Hit.GetComponent());
+				}
+			}
 		}
 		// One-shot: disarm first (that clears the handler), then hand the path over.
 		const TFunction<void(const FString&)> Handler = PrimPickHandler;

@@ -29,6 +29,7 @@
 #include "UsdWrappers/SdfPath.h"
 #include "UsdWrappers/UsdAttribute.h"
 #include "UsdWrappers/UsdStage.h"
+#include "Usd/TheatreSceneFormat.h"
 
 
 
@@ -335,6 +336,10 @@ void UTheatreShots::SaveShot()
 	MarkPackageDirty();
 	TArray<UPackage*> PaksToSave;
 	PaksToSave.Add(GetPackage());
+	if (TheatreSceneFormat::RefuseSaveIfReadOnly(TEXT("UTheatreShots::SaveShot (shot asset)")))
+	{
+		return;
+	}
 	UEditorLoadingAndSavingUtils::SavePackages(PaksToSave, false);
 }
 

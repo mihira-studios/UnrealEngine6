@@ -17,6 +17,7 @@
 #include "Blocking/TheatreRouteTiming.h"
 #include "Blocking/TheatreRouteTraversal.h"
 #include "Blocking/TheatreRouteInStride.h"
+#include "Blocking/TheatreRouteSit.h"
 #include "Blocking/TheatreShotSimCommon.h"
 #include "Components/TheatreNavDriverComponent.h"
 #include "Dom/JsonObject.h"
@@ -352,28 +353,6 @@ namespace TheatreRouteSolvePreview
 			}
 		}
 
-		/** A single-mark take whose START's LAST beat is a paired beat (doc 95: a standing victim usually never leaves START; the
-		 *  takedown is the last beat). The ONLY one-mark take the preview solves - every other one keeps the "need two marks" refusal. */
-		bool IsStandingPairTake(const TArray<TSharedPtr<FJsonValue>>& Marks)
-		{
-			if (Marks.Num() != 1 || !Marks[0].IsValid() || Marks[0]->Type != EJson::Object)
-			{
-				return false;
-			}
-			const TArray<TSharedPtr<FJsonValue>>* Beats = nullptr;
-			if (!Marks[0]->AsObject()->TryGetArrayField(TEXT("beats"), Beats) || !Beats || Beats->Num() == 0)
-			{
-				return false;
-			}
-			// Doc 95 "As built (beats after a get-up)": the one shape rule - the takedown may be followed by turn / idle / look around.
-			TArray<FString> Kinds;
-			for (const TSharedPtr<FJsonValue>& B : *Beats)
-			{
-				Kinds.Add(B.IsValid() && B->Type == EJson::Object ? ReadString(B->AsObject(), TEXT("kind")) : FString());
-			}
-			return TheatreRouteTiming::IsStandingPairBeatKinds(Kinds);
-		}
-
 		/** The attacker's approach (doc 95 "As built (no wait at contact)") against one solve: the leg into mark I, its paired beat B. THE
 		 *  rule is TheatreFight::PlanApproach fed by TheatreFightPairs::MakeApproachInput / DepartureMarksFromPlan - the bake's very calls. */
 		TheatreFight::FApproachPlan PreviewPairApproach(const TheatreRouteTraversal::FRouteSolveResult& Route, const TheatreRouteTraversal::FRouteSolveRequest& Request,
@@ -444,10 +423,10 @@ namespace TheatreRouteSolvePreview
 			return true;
 		};
 
-		// Doc 95: a one-mark take whose START ends in a takedown (the standing victim) is previewed without a solve; any other one-mark take
-		// keeps the refusal, so its result is exactly what it was.
-		const bool bStandingPair = IsStandingPairTake(*MarkValues);
-		if (MarkValues->Num() < 2 && !bStandingPair)
+		// A one-mark STANDING take (TheatreRouteTiming::IsStandingTakeJson, the bake's rule: no beats, only in-place beats, or the doc 95
+		// standing victim) is previewed without a solve; any other one-mark take keeps the refusal, so its result is exactly what it was.
+		const bool bStandingTake = TheatreRouteTiming::IsStandingTakeJson(*MarkValues);
+		if (MarkValues->Num() < 2 && !bStandingTake)
 		{
 			return Emit(MakeFailure(TEXT("input"), FString::Printf(TEXT("need a START and at least one more mark; got %d."), MarkValues->Num())));
 		}
@@ -491,12 +470,46 @@ namespace TheatreRouteSolvePreview
 				UE_LOG(LogTheatreRoutePreview, Log, TEXT("%s"), *Line);
 			}
 		}
+		// ---- sitOn S1-S3 (2026-11-11): THE sit resolver the bake runs (TheatreRouteSit::ResolveSitTake) - the seat probed, the bench clip
+		// chosen by approach side, the GOAL's location (null for a place-ref mark) set to the approach point the clip starts from. Only a take
+		// whose GOAL ends in a sitOn enters; every other take's payload and result are exactly what they were.
+		TheatreRouteSit::FSitPlan SitPlan;
+		if (TheatreRouteSit::IsSitAtGoalEnd(*MarkValues))
+		{
+			const AUsdStageActor* SitStage = nullptr;
+			if (UWorld* SitWorld = GEditor->GetEditorWorldContext().World())
+			{
+				for (TActorIterator<AUsdStageActor> It(SitWorld); It && !SitStage; ++It)
+				{
+					const UE::FUsdStage& Stage = static_cast<const AUsdStageActor*>(*It)->GetUsdStage();
+					if (StagePath.IsEmpty() || (Stage && FPaths::IsSamePath(NormalizePath(Stage.GetRootLayer().GetRealPath()), NormalizePath(StagePath))))
+					{
+						SitStage = *It;
+					}
+				}
+			}
+			const USkeletalMeshComponent* CdoMesh = Cdo ? Cdo->GetSimMesh() : nullptr;
+			if (!CdoMesh)
+			{
+				return Emit(MakeFailure(TEXT("sit"), FString::Printf(TEXT("cannot read the proxy CDO's sim mesh (%s), so the bench clip cannot be placed."), *ProxyClass->GetName())));
+			}
+			FString SitRefusal;
+			if (!TheatreRouteSit::ResolveSitTake(SitStage, *MarkValues, CdoMesh->GetRelativeRotation().Yaw, SitPlan, SitRefusal))
+			{
+				return Emit(MakeFailure(TEXT("sit"), SitRefusal));
+			}
+			for (const FString& Line : SitPlan.Log)
+			{
+				UE_LOG(LogTheatreRoutePreview, Log, TEXT("%s"), *Line);
+			}
+		}
 		TArray<TheatreRouteTiming::FMarkInput> TimingMarks;
 		FString TimingError;
 		if (!TheatreRouteTiming::ParseMarksJson(*MarkValues, TimingMarks, TimingError))
 		{
 			return Emit(MakeFailure(TEXT("input"), TimingError));
 		}
+		TheatreRouteSit::ApplyToTimingMarks(SitPlan, TimingMarks); // nothing on a take without a sit
 		// Doc 95: theatre_py sends the character's placed yaw ("start_yaw_deg", the slot's rig-convention facing - the bake measures its own)
 		// ONLY for a take with a paired beat, so the victim's pose at a START takedown is known. Every other take: START's facing stays
 		// unknown here, exactly as before.
@@ -686,15 +699,15 @@ namespace TheatreRouteSolvePreview
 		// standing turn is ~0. The bake's rule (TheatreFightPairs::MakeContactApproach); every take without an attacker beat adds nothing.
 		TheatreGenAnimSolveWorld::FLegApproach ContactApproach;
 		FString ContactApproachWhyNot;
-		const bool bContactApproach = !bStandingPair && TheatreFightPairs::MakeContactApproach(TimingMarks, SolverMarks, ContactApproach, ContactApproachWhyNot);
+		const bool bContactApproach = !bStandingTake && TheatreFightPairs::MakeContactApproach(TimingMarks, SolverMarks, ContactApproach, ContactApproachWhyNot);
 		if (bContactApproach)
 		{
 			Request.Approaches.Add(ContactApproach);
 		}
 		TheatreRouteTraversal::FRouteSolveResult Route;
-		if (bStandingPair)
+		if (bStandingTake)
 		{
-			// Doc 95: the standing victim (one mark, START ending in its takedown). Nothing moves, so there is no navmesh and no solve: the
+			// A standing take (one mark: the doc 95 victim, or START's in-place beats only). Nothing moves, so there is no navmesh and no solve: the
 			// plan alone, START arriving at 0 and leaving after its beats. Filled into the solve's shape so every field below reads as usual.
 			Route.bOk = true;
 			Route.Solve.bOk = true;
@@ -750,7 +763,7 @@ namespace TheatreRouteSolvePreview
 		int32 PairSlowedMark = INDEX_NONE;
 		FString PairSlowNote;
 		TMap<FIntPoint, TheatreFight::FApproachPlan> PairApproaches;
-		if (Route.bOk && !bStandingPair)
+		if (Route.bOk && !bStandingTake)
 		{
 			TArray<int32> SyncedMarks;
 			for (const TheatreRouteSyncPreview::FMarkSync& S : MarkSyncs)
@@ -941,9 +954,9 @@ namespace TheatreRouteSolvePreview
 		{
 			Warnings.AddUnique(PairSlowNote);
 		}
-		if (bStandingPair)
+		if (bStandingTake)
 		{
-			R->SetBoolField(TEXT("standing_take"), true); // doc 95, additive: a one-mark take ending in its takedown - no navmesh, no solve
+			R->SetBoolField(TEXT("standing_take"), true); // additive: a one-mark standing take (doc 95 victim, or in-place beats) - no navmesh, no solve
 		}
 
 		// legs (index 0 is a placeholder: Legs[i] is the leg INTO mark i)
@@ -1410,6 +1423,41 @@ namespace TheatreRouteSolvePreview
 			R->SetBoolField(TEXT("traversal_gait_reselected"), Route.bGaitReselected);
 			R->SetNumberField(TEXT("navmesh_builds"), Route.NumNavBuilds);
 			R->SetStringField(TEXT("traversal_note"), GTraversalNote);
+		}
+
+		if (SitPlan.IsSet())
+		{
+			// sitOn S3 (additive, present only for a take that sits): what the bake will play and where, with the bake's own checks - the
+			// approach point against the SOLVE (SIT_APPROACH_OFF_NAV, which the bake refuses) and the seat-height warning.
+			for (const FString& W : SitPlan.Warnings)
+			{
+				Warnings.AddUnique(W);
+			}
+			const FString OffNav = TheatreRouteSit::CheckApproachOnNav(SitPlan.MarkName, SitPlan.Geometry.ApproachFeet,
+				Solved.DrivenPoints.Num() > 0 ? Solved.DrivenPoints.Last() : SitPlan.Geometry.ApproachFeet);
+			const TSharedRef<FJsonObject> Sit = MakeShared<FJsonObject>();
+			Sit->SetStringField(TEXT("mark"), SitPlan.MarkName);
+			Sit->SetStringField(TEXT("beat"), SitPlan.BeatName);
+			Sit->SetStringField(TEXT("place_id"), SitPlan.PlaceId);
+			Sit->SetNumberField(TEXT("slot"), SitPlan.Slot);
+			Sit->SetNumberField(TEXT("seat_z"), SitPlan.Seat.Location.Z);
+			Sit->SetNumberField(TEXT("floor_z"), SitPlan.Seat.FloorZ);
+			Sit->SetNumberField(TEXT("seat_yaw_deg"), SitPlan.Seat.YawDeg);
+			Sit->SetStringField(TEXT("direction"), SitPlan.Chosen().Direction);
+			Sit->SetStringField(TEXT("foot"), SitPlan.Chosen().Foot);
+			Sit->SetStringField(TEXT("clip"), SitPlan.Clip.IntoPath);
+			Sit->SetStringField(TEXT("chosen_how"), SitPlan.EntryHow);
+			Sit->SetNumberField(TEXT("clip_start_pos"), SitPlan.Clip.TurnPos);
+			Sit->SetNumberField(TEXT("clip_seconds"), SitPlan.Clip.PlaySeconds);
+			Sit->SetNumberField(TEXT("clip_seat_height_cm"), SitPlan.Clip.ClipSeatHeightCm);
+			Sit->SetField(TEXT("approach"), JVec(SitPlan.Geometry.ApproachFeet));
+			Sit->SetNumberField(TEXT("approach_yaw_deg"), SitPlan.Geometry.ApproachYawDeg);
+			Sit->SetField(TEXT("problem"), OffNav.IsEmpty() ? TSharedRef<FJsonValue>(MakeShared<FJsonValueNull>()) : JStr(OffNav));
+			if (!OffNav.IsEmpty())
+			{
+				Warnings.AddUnique(OffNav);
+			}
+			R->SetObjectField(TEXT("sit"), Sit);
 		}
 
 		if (bSynced)

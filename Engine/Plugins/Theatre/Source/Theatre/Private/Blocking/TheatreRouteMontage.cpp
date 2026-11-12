@@ -785,12 +785,14 @@ namespace TheatreRouteMontage
 		KinFirstStep = 0;
 		KinStartPos = 0.0f;
 		Played.Reset();
+		bForceAirborne = false;
 	}
 
 	void FRootMotionConsumer::EndRun()
 	{
 		UninstallStopperHook();
 		bOwnsRoot = false;
+		bForceAirborne = false;
 		Proxy.Reset();
 		Adapter.Reset();
 	}
@@ -1067,6 +1069,15 @@ namespace TheatreRouteMontage
 		DescentState.bBallistic = false;
 	}
 
+	void FRootMotionConsumer::ClearDescentAfterFallHandOff()
+	{
+		FinishDescent();
+		DescentState.bSuppressed = false;
+		DescentState.GroundedStep = INDEX_NONE;
+		DescentState.Src = nullptr;
+		bForceAirborne = false;
+	}
+
 	void FRootMotionConsumer::NoteRootMotionInstance(UAnimInstance& Anim)
 	{
 		const FAnimMontageInstance* RmInst = Anim.GetRootMotionMontageInstance();
@@ -1114,7 +1125,8 @@ namespace TheatreRouteMontage
 					const FAnimMontageInstance* RmInst = Anim ? Anim->GetRootMotionMontageInstance() : nullptr;
 					const UObject* Mesh = D.MeshParam->GetObjectPropertyValue_InContainer(Stack.Locals);
 					const UObject* Asset = D.AnimParam->GetObjectPropertyValue_InContainer(Stack.Locals);
-					if (Skel && Mesh == Skel && RmInst && RmInst->Montage.Get() == Asset && D.bAirborne)
+					// (2026-11-11: or the owner forces it - a vault-then-drop's clip plays to its planned hand-off to the fall.)
+					if (Skel && Mesh == Skel && RmInst && RmInst->Montage.Get() == Asset && (D.bAirborne || Owner->bForceAirborne))
 					{
 						bSuppress = true;
 						++D.Suppressions;

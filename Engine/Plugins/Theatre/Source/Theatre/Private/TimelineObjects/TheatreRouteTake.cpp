@@ -17,6 +17,7 @@
 #include "Blocking/TheatreGenAnimDispatch.h"
 #include "Blocking/TheatreGenAnimEdit.h"
 #include "Blocking/TheatreRouteKinematic.h"
+#include "Blocking/TheatreRouteSit.h"
 #include "Blocking/TheatreUpperBody.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
@@ -480,11 +481,16 @@ namespace TheatreRoute
 			return false;
 		}
 
-		// ONE read of the shot's direction (doc 66 section 5 step 3). No probed seat heights yet (C1): a take that sits
-		// reads UNVERIFIED, never FRESH - Python's documented behaviour, surfaced as data.
+		// ONE read of the shot's direction (doc 66 section 5 step 3). sitOn S1 (2026-11-11): a take that sits needs its seat heights
+		// (R67-1, `probed`) or it reads UNVERIFIED. The read carries the heights remembered for the shot; after it, every seat a take is
+		// MISSING or was given is probed afresh (TheatreRouteSit::ProbePlaces, against each anchor only - traces, no Python) and the
+		// direction is read ONCE more only when the fresh heights differ (a moved / swept bench). The fresh heights are remembered, so every
+		// other route read (the tray, the bake's snapshot, Play / Record) hashes the same ones. A shot without sits: one read, as before.
 		const TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
 		Kwargs->SetStringField(TEXT("stage_path"), StagePath);
 		Kwargs->SetStringField(TEXT("shot"), ShotId);
+		const TSharedPtr<FJsonObject> Remembered = TheatreRouteSit::RememberedProbed(StagePath, ShotId);
+		TheatreRouteSit::AddProbedKwarg(*Kwargs, StagePath, ShotId);
 		TSharedPtr<FJsonValue> Result;
 		const TSharedPtr<FJsonObject>* View = nullptr;
 		const TArray<TSharedPtr<FJsonValue>>* Entries = nullptr;
@@ -513,6 +519,65 @@ namespace TheatreRoute
 		if (!ReadDirection())
 		{
 			return false;
+		}
+		{
+			// The seats to (re)probe: what a take is missing + what was remembered (a remembered seat may have moved since).
+			TMap<FString, TSet<int32>> Wanted;
+			for (const TSharedPtr<FJsonValue>& Entry : *Entries)
+			{
+				const TSharedPtr<FJsonObject>* Summary = nullptr;
+				const TArray<TSharedPtr<FJsonValue>>* Missing = nullptr;
+				if (Entry.IsValid() && Entry->TryGetObject(Summary) && Summary && (*Summary)->TryGetArrayField(TEXT("missing_probes"), Missing) && Missing)
+				{
+					TheatreRouteSit::CollectMissingProbes(*Missing, Wanted);
+				}
+			}
+			if (Remembered.IsValid())
+			{
+				for (const TPair<FString, TSharedPtr<FJsonValue>>& Place : Remembered->Values)
+				{
+					const TSharedPtr<FJsonObject> Row = Place.Value.IsValid() ? Place.Value->AsObject() : nullptr;
+					if (!Row.IsValid())
+					{
+						continue;
+					}
+					for (const TPair<FString, TSharedPtr<FJsonValue>>& Slot : Row->Values)
+					{
+						Wanted.FindOrAdd(Place.Key).Add(FCString::Atoi(*Slot.Key));
+					}
+				}
+			}
+			const TArray<TSharedPtr<FJsonValue>>* Places = nullptr;
+			if (Wanted.Num() == 0)
+			{
+				TheatreRouteSit::RememberProbed(StagePath, ShotId, nullptr); // nothing sits here: nothing to add to other reads
+			}
+			else if ((*View)->TryGetArrayField(TEXT("places"), Places) && Places)
+			{
+				TArray<TheatreRouteSit::FSeatProbe> Probes;
+				const TSharedRef<FJsonObject> Probed = TheatreRouteSit::ProbePlaces(Shot->GetUsdStageActor(), *Places, Wanted, Probes);
+				for (const TheatreRouteSit::FSeatProbe& P : Probes)
+				{
+					UE_LOG(LogTheatreRouteTake, Log, TEXT("route refresh: seat probe place %s slot %d (anchor %s): %s"), *P.PlaceName, P.Slot, *P.AnchorPath,
+						P.bHit ? *FString::Printf(TEXT("seat top Z %.2f"), P.SeatZ) : *P.Why);
+				}
+				if (!TheatreRouteSit::SameProbed(Remembered, Probed))
+				{
+					if (Probed->Values.Num() > 0)
+					{
+						Kwargs->SetObjectField(TEXT("probed"), Probed);
+					}
+					else
+					{
+						Kwargs->RemoveField(TEXT("probed"));
+					}
+					if (!ReadDirection())
+					{
+						return false;
+					}
+				}
+				TheatreRouteSit::RememberProbed(StagePath, ShotId, Probed);
+			}
 		}
 
 		// Arc repair (2026-10-12). create_route_take / create_place author the edits-layer arcs IN MEMORY and never save
@@ -628,6 +693,7 @@ namespace TheatreRoute
 				GetKwargs->SetStringField(TEXT("stage_path"), StagePath);
 				GetKwargs->SetStringField(TEXT("shot"), ShotId);
 				GetKwargs->SetStringField(TEXT("take_path"), Take->GetTakePath());
+				TheatreRouteSit::AddProbedKwarg(*GetKwargs, StagePath, ShotId); // sitOn S1: the heights just probed (nothing without sits)
 				TSharedPtr<FJsonValue> TakeResult;
 				FString TakeError;
 				const TSharedPtr<FJsonObject>* TakeView = nullptr;
@@ -708,6 +774,17 @@ namespace TheatreRoute
 								CurrentFull = TheatreGenAnim::WithRouteUpperPart(CurrentFull, true, TheatreUpperBody::UpperClipsHash(UpperRefs));
 							}
 						}
+						// Fall v1 (2026-11-11): a take that baked a fall carries ";fall=" (a CODE key), LAST - after the upper part, the
+						// baker's order. Every other take: unchanged.
+						CurrentFull = TheatreGenAnim::WithRouteFallPart(CurrentFull, TheatreGenAnim::RouteFingerprintHasFall(Take->GetBakeSolverFingerprint()));
+						// 2026-11-11: a take that baked a vault / hurdle over a lower far side carries ";vaultdrop=" (a CODE key), LAST - after
+						// the fall part, the baker's order. Every other take: unchanged.
+						CurrentFull = TheatreGenAnim::WithRouteVaultDropPart(CurrentFull, TheatreGenAnim::RouteFingerprintHasVaultDrop(Take->GetBakeSolverFingerprint()));
+						// sitOn S3 (2026-11-11): a take that baked a sit carries ";sit=<code>|pw=<engine edit>|clips=<bench catalogue md5>" (a CODE
+						// key), LAST - after the vault-then-drop part, the baker's order; recomputed from the CURRENT catalogue, so editing the
+						// bench clips reads the take out of date. Every other take: unchanged.
+						const bool bSat = TheatreGenAnim::RouteFingerprintHasSit(Take->GetBakeSolverFingerprint());
+						CurrentFull = TheatreGenAnim::WithRouteSitPart(CurrentFull, bSat, bSat ? TheatreRouteSit::CurrentSitFingerprintValue() : FString());
 						const TheatreGenAnim::FSolverDrift Drift = TheatreGenAnim::CompareSolverFingerprints(Take->GetBakeSolverFingerprint(), CurrentFull);
 						Take->ApplySolverDrift(Drift.bDrift, Drift.bBakeCodeChanged, Drift.Reason);
 						NumDrifted += Drift.bDrift ? 1 : 0;

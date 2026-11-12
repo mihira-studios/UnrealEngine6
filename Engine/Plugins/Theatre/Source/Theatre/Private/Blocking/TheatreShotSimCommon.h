@@ -99,7 +99,22 @@ namespace TheatreShotSim
 	 *  (TheatreGenAnim::WithRouteUpperPart), appended LAST (after the stride part); "upper" is a CODE key, "upperclips" a settings key.
 	 *  Every other take - and every GenAnim take - never carries either, so neither this addition nor a later bump flips them. A take that
 	 *  HAS items / a perform beat but whose record LACKS the key (an older build ignored them) reads BAKE CODE CHANGED by the code-key rule. */
-	inline constexpr const TCHAR* GRouteUpperCodeVersion = TEXT("route-upper/2 2026-11-10"); // /2: additive actions play in their own slot (UpperBodyAdditive)
+	inline constexpr const TCHAR* GRouteUpperCodeVersion = TEXT("route-upper/5 2026-11-11"); // /2: additive slot; /3: support-hand orientation from the prop; /4: grip into UE's bone frame; /5: support goal corrected for the sim->visible retarget
+
+	/** Fall v1 (stays down, 2026-11-11): the HAND-BUMPED code version of the Route fall - the ragdoll started on the fall beat's start
+	 *  (no clip, the motion it had handed to the bodies) and recorded to the end of the take. Printed as ";fall=<this>" ONLY into the
+	 *  fingerprints of takes that baked a fall (TheatreGenAnim::WithRouteFallPart), appended LAST (after the upper part); "fall" is a CODE
+	 *  key. Every other take - and every GenAnim take - never carries it, so neither this addition nor a later bump flips them. Bump it
+	 *  whenever the fall's semantics change (a clip before the ragdoll, a get-up, a trigger rule). */
+	inline constexpr const TCHAR* GRouteFallCodeVersion = TEXT("route-fall/1 2026-11-11");
+
+	/** 2026-11-11 (lead: "do the vault then drop now"): the HAND-BUMPED code version of the VAULT-THEN-DROP - a vault / hurdle over a lower
+	 *  far side whose clip hands the root, at C, to the jump's fall (TheatreRouteJump::PlanVaultDrop, UTheatreGenAnimBaker::VaultDropToFall).
+	 *  Printed as ";vaultdrop=<this>" ONLY into the fingerprints of takes that baked at least one (TheatreGenAnim::WithRouteVaultDropPart),
+	 *  appended LAST (after the fall part); "vaultdrop" is a CODE key. Every other take - and every GenAnim take - never carries it, so
+	 *  neither this addition nor a later bump flips them. Bump it whenever the vault-then-drop's semantics change (the trigger, C, the seed,
+	 *  the hand-off step, the hurdle's floor). */
+	inline constexpr const TCHAR* GRouteVaultDropCodeVersion = TEXT("route-vaultdrop/1 2026-11-11");
 
 	/**
 	 * Route bakes: the ABP warm-up held BEFORE the stored 5 s pre-roll. The cache stores [shot start - 5 s, ...] (lead ruling,

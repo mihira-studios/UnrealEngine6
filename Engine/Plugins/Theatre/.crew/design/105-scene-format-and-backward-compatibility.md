@@ -17,8 +17,11 @@ Main agent's calls (two-way doors): keep a backup copy of every file the upgrade
 ## 1. The rule
 
 1. **Theatre READS every older format and WRITES only the current one.** An old file either loads as it is, or loads
-   through an upgrade step. It never misbehaves and never fails silently. A file from a NEWER Theatre is refused
-   loudly: it cannot be read correctly.
+   through an upgrade step. It never misbehaves and never fails silently. A file from a NEWER Theatre opens
+   **READ-ONLY with a loud, persistent notice** (every layer of its stack locked against saving, Theatre's own save
+   paths refusing with a log line): it cannot be read or written correctly, so nothing may be saved over it. It is
+   never opened silently. *(Amended 2026-11-11, lead ruling 1 of doc 115 section 9: this replaces the earlier
+   "refused" wording. Ships ahead of format 3 as slice A0, with `CurrentVersion` still 2.)*
 2. **Every change to what Theatre authors in USD bumps a version**: `SCENE_FORMAT_VERSION` for sequence-wide
    authoring conventions, or the version of the file type it changes (section 5). Same change, not a follow-up.
 3. **The same change ships an upgrade step and an old-format fixture test.** The fixture is a file in the OLD shape,
@@ -145,7 +148,7 @@ the `!=` check with read-old-or-upgrade.** That is rule 1, and the fixture is wh
 ## 6. Checklist for a change that alters authored USD
 
 - [ ] Which row of section 5 does it change? Bump that version (or `SCENE_FORMAT_VERSION` plus a new row in section 2).
-- [ ] Readers accept every older version (upgrade in memory, or a per-version path). A newer version is refused loudly.
+- [ ] Readers accept every older version (upgrade in memory, or a per-version path). A newer version opens read-only with a loud notice (2026-11-11, slice A0; C++ `TheatreSceneFormat::ClassifyFormat` / `OfferUpgradeIfOlder`), never silently and never writable.
 - [ ] An upgrade step for files on disk: explicit, backed up, idempotent, reported. For the scene format, extend
       `upgrade_scene_format` with a `previous == N` step, and bump the C++ `CurrentVersion` in the same change.
 - [ ] An old-format fixture test, checked in, in the real old shape.

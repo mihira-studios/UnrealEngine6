@@ -317,6 +317,65 @@ bool FUpperBodyPurityTest::RunTest(const FString&)
 	// Without the weapon hand's bone, the support hand is not placed (never a guess).
 	TestEqual(TEXT("no weapon hand: support off"), TUB::Evaluate(Track, 1.0, In).HandAlpha[0], 0.0f);
 
+	// 2026-11-11: a prop with its own support-hand orientation sets the goal's ROTATION (the weapon hand's world rotation x that
+	// orientation, in the mesh's frame); without one the wrist stays straight on its forearm (unchanged above).
+	{
+		TUB::FTrack WithRot = Track;
+		const FQuat OnHand = FQuat(FRotator(10.0, 80.0, -30.0));
+		WithRot.Weapon.SupportRotInHand = OnHand;
+		TUB::FFrameInput Turned = WithHand;
+		Turned.WeaponHandWorld = FTransform(FRotator(0.0, 45.0, 20.0), FVector(130.0, 210.0, 120.0));
+		const FQuat Want = Turned.MeshToWorld.InverseTransformRotation(Turned.WeaponHandWorld.GetRotation() * OnHand);
+		const FQuat Got = TUB::Evaluate(WithRot, 1.0, Turned).HandGoal[0].GetRotation();
+		TestTrue(TEXT("support rotation from the prop"), Got.Equals(Want, 1e-5) || Got.Equals(-Want, 1e-5));
+		TestTrue(TEXT("same point either way"), TUB::Evaluate(WithRot, 1.0, Turned).HandGoal[0].GetTranslation().Equals(
+			TUB::Evaluate(Track, 1.0, Turned).HandGoal[0].GetTranslation(), 1e-4));
+		// The retarget correction: the sim goal moves by minus the visible-minus-sim offset (here inside the reach envelope).
+		TUB::FFrameInput Corrected = Turned;
+		Corrected.bHasSupportRetargetDelta = true;
+		Corrected.SupportVisibleMinusSimWorld = FVector(0.0, 0.0, 2.0);
+		const FVector Shift = TUB::Evaluate(WithRot, 1.0, Corrected).HandGoal[0].GetTranslation() - TUB::Evaluate(WithRot, 1.0, Turned).HandGoal[0].GetTranslation();
+		TestTrue(TEXT("retarget correction shifts the goal by -delta (mesh frame)"),
+			Shift.Equals(Corrected.MeshToWorld.InverseTransformVector(FVector(0.0, 0.0, -2.0)), 1e-3));
+	}
+
+	// ParseWeaponJson: foregrip_forward / foregrip_up (both) give the orientation; a row without them leaves it unset.
+	{
+		auto Row = [](bool bFrame)
+		{
+			const TSharedRef<FJsonObject> R = MakeShared<FJsonObject>();
+			R->SetStringField(TEXT("joint"), TEXT("hand_r"));
+			R->SetStringField(TEXT("weapon"), TEXT("rifle"));
+			R->SetStringField(TEXT("prop"), TEXT("/world/sc_99/prp/rifle_1"));
+			auto Vec = [](double X, double Y, double Z)
+			{
+				return TArray<TSharedPtr<FJsonValue>>{ MakeShared<FJsonValueNumber>(X), MakeShared<FJsonValueNumber>(Y), MakeShared<FJsonValueNumber>(Z) };
+			};
+			R->SetArrayField(TEXT("foregrip"), Vec(0.0, 20.0, 5.0));
+			if (bFrame)
+			{
+				R->SetArrayField(TEXT("foregrip_forward"), Vec(0.0, 1.0, 0.0));
+				R->SetArrayField(TEXT("foregrip_up"), Vec(0.0, 0.0, 1.0));
+			}
+			return TArray<TSharedPtr<FJsonValue>>{ MakeShared<FJsonValueObject>(R) };
+		};
+		TUB::FWeapon W;
+		FString Err;
+		TestTrue(TEXT("row with an orientation parses"), TUB::ParseWeaponJson(Row(true), W, Err));
+		TestTrue(TEXT("orientation set"), W.SupportRotInHand.IsSet());
+		if (W.SupportRotInHand.IsSet())
+		{
+			// No grip = identity in the Python bone basis, which is a 90 deg turn about X in UE's bone frame: the prop's +Y lands on +Z.
+			TestTrue(TEXT("hand +X = the given forward, through the basis turn"),
+				W.SupportRotInHand->RotateVector(FVector::ForwardVector).Equals(TUB::PyBoneVectorToUe(FVector(0.0, 1.0, 0.0)), 1e-6));
+		}
+		// The support point goes through the same turn (the grip carries it): the foregrip (0, 20, 5) -> (0, -5, 20).
+		TestTrue(TEXT("support point in UE's bone frame"), W.SupportPointInHandCm.IsSet() && W.SupportPointInHandCm->Equals(FVector(0.0, -5.0, 20.0), 1e-6));
+		TestTrue(TEXT("basis turn: (x, y, z) -> (x, -z, y)"), TUB::PyBoneVectorToUe(FVector(1.0, 2.0, 3.0)).Equals(FVector(1.0, -3.0, 2.0)));
+		TestTrue(TEXT("row without parses"), TUB::ParseWeaponJson(Row(false), W, Err));
+		TestFalse(TEXT("orientation unset without"), W.SupportRotInHand.IsSet());
+	}
+
 	// The gestures: wave (right) and point (left) fully on mid-span, with their curls; the point's index finger stays open.
 	TestEqual(TEXT("wave alpha"), B.HandAlpha[1], 1.0f);
 	TestEqual(TEXT("point alpha"), B.HandAlpha[0], 1.0f);

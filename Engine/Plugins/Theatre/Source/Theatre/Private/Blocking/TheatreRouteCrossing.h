@@ -173,6 +173,10 @@ namespace TheatreRouteCrossing
 		double SecondsToLedge = 0.0;
 		/** Play time from the take-off to the hand-back. */
 		double SecondsToHandBack = 0.0;
+		/** 2026-11-11 (vault-then-drop): the clip root's velocity at the hand-back, play-time cm/s - along the walk-in (horizontal) and up.
+		 *  Read only by a vault / hurdle over a lower far side (TheatreRouteJump::PlanVaultDrop's seed); nothing else uses them. */
+		double HandBackHorizontalSpeedCmS = 0.0;
+		double HandBackVerticalSpeedCmS = 0.0;
 		/** Vault / hurdle: the deepest obstacle (along the crossing) the clip is listed to clear; <= 0 = not listed. A GUIDELINE (warning). */
 		double MaxClearDepthCm = 0.0;
 		/** The clip's listed height band, inclusive (from the clip list) - a GUIDELINE (warning). */
@@ -235,6 +239,9 @@ namespace TheatreRouteCrossing
 		/** The landing has no stage ground, lands inside a vault obstacle's depth, or (mantle / climb) is too near the top's edge for
 		 *  the character - the walk on from it cannot be planned. */
 		inline constexpr const TCHAR* NoRoomToLand = TEXT("NO_ROOM_TO_LAND");
+		/** 2026-11-11: the approach comes along a raised floor (a balcony) but the clip's take-off falls off that floor's edge - even the
+		 *  standing clip's (TheatreRouteTraversal::ResolveTraversal). */
+		inline constexpr const TCHAR* NoRunUp = TEXT("NO_RUN_UP");
 	}
 
 	/** Rules 1-5: everything that does not need a clip. */

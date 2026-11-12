@@ -397,6 +397,54 @@ namespace TheatreGenAnim
 
 	namespace
 	{
+		/** Fall v1 (2026-11-11): the Route fall's code key (CODE, CompareSolverFingerprints). */
+		const TCHAR* const RouteFallFingerprintKey = TEXT("fall");
+	}
+
+	FString WithRouteFallPart(const FString& Fingerprint, bool bFall)
+	{
+		return bFall ? FString::Printf(TEXT("%s;%s=%s"), *Fingerprint, RouteFallFingerprintKey, TheatreShotSim::GRouteFallCodeVersion) : Fingerprint;
+	}
+
+	bool RouteFingerprintHasFall(const FString& Fingerprint)
+	{
+		return Fingerprint.Contains(FString::Printf(TEXT(";%s="), RouteFallFingerprintKey));
+	}
+
+	namespace
+	{
+		/** 2026-11-11: the vault-then-drop's code key (CODE, CompareSolverFingerprints). */
+		const TCHAR* const RouteVaultDropFingerprintKey = TEXT("vaultdrop");
+	}
+
+	FString WithRouteVaultDropPart(const FString& Fingerprint, bool bVaultDrop)
+	{
+		return bVaultDrop ? FString::Printf(TEXT("%s;%s=%s"), *Fingerprint, RouteVaultDropFingerprintKey, TheatreShotSim::GRouteVaultDropCodeVersion) : Fingerprint;
+	}
+
+	bool RouteFingerprintHasVaultDrop(const FString& Fingerprint)
+	{
+		return Fingerprint.Contains(FString::Printf(TEXT(";%s="), RouteVaultDropFingerprintKey));
+	}
+
+	namespace
+	{
+		/** 2026-11-11 (choreoGRAPH sitOn, S3): the Route sit's code key (CODE, CompareSolverFingerprints). */
+		const TCHAR* const RouteSitFingerprintKey = TEXT("sit");
+	}
+
+	FString WithRouteSitPart(const FString& Fingerprint, bool bSit, const FString& SitValue)
+	{
+		return bSit ? FString::Printf(TEXT("%s;%s=%s"), *Fingerprint, RouteSitFingerprintKey, *SitValue) : Fingerprint;
+	}
+
+	bool RouteFingerprintHasSit(const FString& Fingerprint)
+	{
+		return Fingerprint.Contains(FString::Printf(TEXT(";%s="), RouteSitFingerprintKey));
+	}
+
+	namespace
+	{
 		/** "key=value;key=value;..." -> ordered keys + map. A part with no '=' is its own key with an empty value (e.g. "genanim-fp/1"). */
 		void SplitFingerprint(const FString& Fingerprint, TArray<FString>& OutKeys, TMap<FString, FString>& OutValues)
 		{
@@ -442,7 +490,10 @@ namespace TheatreGenAnim
 			TEXT("ground"), TEXT("hold"), TEXT("face"), TEXT("camfollow"), TEXT("convoy"), // convoy: doc 101 follower props only
 			TEXT("stride"), // stride: doc 103 pre-shot start / turn on arrival takes only
 			TEXT("clear"), TEXT("bank"), TEXT("tuck"), // tuck: doc 101 hairpin tuck, every follower with a lateral offset (2026-11-05)
-			TEXT("upper") }; // upper: doc 108 the upper-body driver, every take with upper-body items or a perform beat (2026-11-06)
+			TEXT("upper"), // upper: doc 108 the upper-body driver, every take with upper-body items or a perform beat (2026-11-06)
+			TEXT("fall"), // fall: fall v1 (stays down), every take that baked a fall beat (2026-11-11)
+			TEXT("vaultdrop"), // vaultdrop: every take that baked a vault / hurdle over a lower far side (2026-11-11)
+			TEXT("sit") }; // sit: every take that baked a sit (the seat montage, seated to the end; 2026-11-11)
 		auto IsCodeKey = [](const FString& Key)
 		{
 			for (const TCHAR* Code : CodeKeys)

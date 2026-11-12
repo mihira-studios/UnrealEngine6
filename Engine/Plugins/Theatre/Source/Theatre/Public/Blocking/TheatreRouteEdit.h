@@ -53,6 +53,8 @@ struct THEATRE_API FTheatreRouteBeatView
 	bool bUntilShotEnd = false;
 	/** Doc 103: a turn that starts turning while the character arrives (first beat of a mark after START). */
 	bool bOnArrival = false;
+	/** 2026-11-11: a fall set to already down (lying on the ground at the shot's first frame; a lone START's only beat). */
+	bool bAlreadyDown = false;
 	TOptional<double> TurnDegrees;
 	TOptional<FVector> FaceDirection;
 	FString Target;

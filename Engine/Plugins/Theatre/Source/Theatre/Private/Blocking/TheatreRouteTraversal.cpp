@@ -92,6 +92,10 @@ namespace TheatreRouteTraversal
 		void ResolveJumpItem(const AUsdStageActor* StageActor, const TArray<FMarkFacts>& Marks, FTakeTraversal& Item, const FString& Gait,
 			double StepSeconds);
 
+		/** 2026-11-11 (vault-then-drop): the fall's arc swept like a jump's (defined after the world probes it needs). False = blocked
+		 *  (Item.Resolved is then INVALID JUMP_ARC_BLOCKED). */
+		bool SweepVaultDropItem(const AUsdStageActor* StageActor, FTakeTraversal& Item);
+
 		/** Resolve one item with Gait and decide whether it is used (everything but the stitch pre-flight). */
 		void ResolveItem(const AUsdStageActor* StageActor, const TArray<FMarkFacts>& Marks, FTakeTraversal& Item, const FString& Gait,
 			double StepSeconds = 0.0)
@@ -121,7 +125,11 @@ namespace TheatreRouteTraversal
 			In.StoredPinPoint = Item.Event.CrossPoint;
 			In.StoredPinDirection = Item.Event.CrossDirection;
 			In.ForcedClass = Item.Event.ForcedClass; // an automatic climb's decided class (unset for a stored event)
-			Item.Resolved = ResolveTraversal(In, Item.Event.Variant, Gait, ContinuesFromTop(Next.IsSet(), Marks[M].NumBeats));
+			Item.Resolved = ResolveTraversal(In, Item.Event.Variant, Gait, ContinuesFromTop(Next.IsSet(), Marks[M].NumBeats), StepSeconds);
+			if (Item.Resolved.bValid && Item.Resolved.VaultDrop.bVaultDrop)
+			{
+				SweepVaultDropItem(StageActor, Item); // 2026-11-11: the fall's arc must be clear (JUMP_ARC_BLOCKED otherwise)
+			}
 			if (!Item.Resolved.bValid)
 			{
 				Ignore(Item, Item.Resolved.Code, Item.Resolved.Reason);
@@ -152,6 +160,14 @@ namespace TheatreRouteTraversal
 			Leg.ExitSpeedCmS = WalkAfterHandBackStartCmS(Item.Resolved.ExitSpeedCmS);
 			Leg.ClipGaitIndex = GaitIndexOf(Item.Resolved.Entry.Gait);
 			Leg.Label = FString::Printf(TEXT("%s over %s"), RC::TraversalClassName(G.Class), *LastSegment(Item.Event.ObstaclePath));
+			if (Item.Resolved.VaultDrop.bVaultDrop)
+			{
+				// 2026-11-11 (vault-then-drop): the piece is the clip to its hand-back C plus the fall, in whole steps (the bake stops the clip
+				// on step hand-off + ClipSteps and lands on step hand-off + ClipSteps + N); the landing is the fall's (Crossing.Landing).
+				Leg.SecondsToHandBack = TheatreRouteJump::VaultDropPieceSeconds(Item.Resolved.VaultDrop);
+				Leg.Label = FString::Printf(TEXT("%s over %s, drop %.0f cm"), RC::TraversalClassName(G.Class), *LastSegment(Item.Event.ObstaclePath),
+					Item.Resolved.VaultDrop.DropCm);
+			}
 			Item.bUsed = true;
 		}
 
@@ -475,12 +491,93 @@ namespace TheatreRouteTraversal
 		FResolvedTraversal ResolveTraversalOnce(const RC::FCrossingInput& In, const FString& Variant, const FString& Gait, bool bContinuesFromTop);
 	}
 
-	FResolvedTraversal ResolveTraversal(const RC::FCrossingInput& In, const FString& Variant, const FString& Gait, bool bContinuesFromTop)
+	namespace
+	{
+		/** 2026-11-11 - VAULT-THEN-DROP (lead: "do the vault then drop now"; TheatreRouteJump::PlanVaultDrop). A VALID vault / hurdle whose
+		 *  far floor is more than GVaultDropMinCm below its take-off: the clip hands the root to a fall at its hand-back (C), the fall's
+		 *  landing becomes the traversal's landing and its horizontal speed the walk on's carry. Refused = the item is INVALID with the
+		 *  fall's code (NO_ROOM_TO_LAND, VAULT_DROP_NO_SPEED, JUMP_FLIGHT_TOO_LONG) - never the old silent hand-back in mid-air. Every
+		 *  other result (mantle / climb, a level or higher far side, an invalid crossing) returns untouched. */
+		void ApplyVaultDrop(FResolvedTraversal& R, const RC::FCrossingInput& In, double StepSeconds)
+		{
+			if (!R.bValid || R.bJump || RC::EndsOnTop(R.Geometry.Class)
+				|| !TheatreRouteJump::IsVaultThenDrop(R.Geometry.Class, R.Crossing.TakeOff.Z, R.Crossing.Landing.Z))
+			{
+				return;
+			}
+			TheatreRouteJump::FVaultDropInput V;
+			V.Class = R.Geometry.Class;
+			V.TakeOff = R.Crossing.TakeOff;
+			V.FlatLanding = R.Crossing.Landing;
+			V.Direction = R.Geometry.CrossDirection;
+			V.HandBackHorizontalSpeedCmS = R.Clip.HandBackHorizontalSpeedCmS;
+			V.HandBackVerticalSpeedCmS = R.Clip.HandBackVerticalSpeedCmS;
+			V.ClipSecondsToHandBack = R.Clip.SecondsToHandBack;
+			V.GroundAt = In.GroundZAt;
+			V.ObstacleName = In.ObstacleName;
+			V.ClipName = R.Entry.ObjectPath;
+			V.Next = In.Next;
+			V.Dt = StepSeconds > 0.0 ? StepSeconds : TheatreRouteJump::RouteStepSeconds();
+			R.VaultDrop = TheatreRouteJump::PlanVaultDrop(V);
+			R.Warnings.Append(R.VaultDrop.Warnings);
+			if (!R.VaultDrop.bValid)
+			{
+				R.bValid = false;
+				R.Code = R.VaultDrop.Code;
+				R.Reason = R.VaultDrop.Reason;
+				R.Crossing.bValid = false;
+				R.Crossing.Code = R.VaultDrop.Code;
+				R.Crossing.Reason = R.VaultDrop.Reason;
+				return;
+			}
+			R.Crossing.Landing = R.VaultDrop.Landing;
+			R.ExitSpeedCmS = R.VaultDrop.Plan.HorizontalSpeedCmS;
+		}
+	}
+
+	FResolvedTraversal ResolveTraversal(const RC::FCrossingInput& In, const FString& Variant, const FString& Gait, bool bContinuesFromTop, double StepSeconds)
 	{
 		FResolvedTraversal First = ResolveTraversalOnce(In, Variant, Gait, bContinuesFromTop);
+
+		// 2026-11-11 (the sh002 balcony: jump across, then vault the railing over the drop). The approach comes along a RAISED floor - the
+		// mark before stands on the floor in front of the face - but the clip's take-off falls off that floor's edge onto the level below
+		// (the run vault takes off ~4.9 m out; the balcony had ~4.3 m). The second pass below would then measure the obstacle from the
+		// street (450 cm) and the leg would try to walk ONTO the railing. Instead: the class's standing clip (its take-off is near the
+		// face); if even that falls off, refuse in plain words (NO_RUN_UP). Not for a take-off ABOVE the face floor, nor for an approach
+		// that comes from the lower level (the mark before is not on the face's floor): those keep the second pass, unchanged.
+		auto TakeOffOffTheEdge = [&In](const FResolvedTraversal& R) -> bool
+		{
+			return R.bGeometryValid && R.Crossing.TakeOffSurfaceZ.IsSet()
+				&& R.Geometry.FaceGroundZ - *R.Crossing.TakeOffSurfaceZ > TheatreRouteJump::GVaultDropMinCm
+				&& FMath::Abs(In.Prev.Z - R.Geometry.FaceGroundZ) <= TheatreRouteJump::GVaultDropMinCm;
+		};
+		if (!In.TakeOffSurfaceZ.IsSet() && TakeOffOffTheEdge(First))
+		{
+			const FString Obstacle = In.ObstacleName.IsEmpty() ? FString(TEXT("the obstacle")) : In.ObstacleName;
+			const double RunTakeOffCm = First.Clip.TakeOffToLedgeCm;
+			if (!Gait.Equals(GStandGait, ESearchCase::IgnoreCase))
+			{
+				FResolvedTraversal Stand = ResolveTraversalOnce(In, Variant, GStandGait, bContinuesFromTop);
+				if (Stand.bValid && Stand.Entry.Gait.Equals(GStandGait, ESearchCase::IgnoreCase) && !TakeOffOffTheEdge(Stand))
+				{
+					Stand.Warnings.Insert(FString::Printf(TEXT("%s takes off %.0f cm before %s's face - off the edge of the floor in front of it (%.0f cm lower there) - so the standing clip plays: the character stops before the obstacle"),
+						*First.Entry.ObjectPath, RunTakeOffCm, *Obstacle, Stand.Geometry.FaceGroundZ - *First.Crossing.TakeOffSurfaceZ), 0);
+					ApplyVaultDrop(Stand, In, StepSeconds);
+					return Stand;
+				}
+			}
+			First.bValid = false;
+			First.Crossing.bValid = false;
+			First.Code = First.Crossing.Code = RC::Codes::NoRunUp;
+			First.Reason = First.Crossing.Reason = FString::Printf(TEXT("there is not enough floor in front of %s: %s takes off %.0f cm before its face, off the edge (%.0f cm lower there), and no standing clip fits either - move the mark before it back from the edge, or give the floor more room"),
+				*Obstacle, *First.Entry.ObjectPath, RunTakeOffCm, First.Geometry.FaceGroundZ - *First.Crossing.TakeOffSurfaceZ);
+			return First;
+		}
+
 		double TakeOffSurfaceZ = 0.0;
 		if (!RC::WantsTakeOffSurfacePass(In, First.Crossing, TakeOffSurfaceZ))
 		{
+			ApplyVaultDrop(First, In, StepSeconds); // 2026-11-11: a no-op unless the far floor is lower than the take-off (vault / hurdle)
 			return First; // the take-off stands on the surface the height was measured from: every floor crossing, unchanged
 		}
 		// The height is "top minus the surface the take-off stands on" (lead 2026-10-14): measure again from there - the class, the clip
@@ -497,6 +594,7 @@ namespace TheatreRouteTraversal
 			Out.Warnings.Add(FString::Printf(TEXT("the re-chosen clip %s takes off on a surface %.0f cm from the one the height was measured from - it plays as chosen (re-measured once only)"),
 				*Out.Entry.ObjectPath, FMath::Abs(*Out.Crossing.TakeOffSurfaceZ - TakeOffSurfaceZ)));
 		}
+		ApplyVaultDrop(Out, Second, StepSeconds); // 2026-11-11: a no-op unless the far floor is lower than the take-off (vault / hurdle)
 		return Out;
 	}
 
@@ -931,6 +1029,85 @@ namespace TheatreRouteTraversal
 			}
 			Leg.Label = FString::Printf(TEXT("%s to %s"), RJ::JumpClassName(R), Marks.IsValidIndex(M) && !Marks[M].Name.IsEmpty() ? *Marks[M].Name : *FString::FromInt(M));
 			Item.bUsed = true;
+		}
+
+		bool SweepVaultDropItem(const AUsdStageActor* StageActor, FTakeTraversal& Item)
+		{
+			UWorld* World = StageActor ? StageActor->GetWorld() : nullptr;
+			TheatreRouteJump::FVaultDropResult& V = Item.Resolved.VaultDrop;
+			if (!World || !V.bVaultDrop || !V.bValid)
+			{
+				return true; // no world (nothing to sweep against) or nothing planned
+			}
+			// Never "in the way": the obstacle the clip has just cleared and the floor the fall leaves over / lands on.
+			TSet<FString> Ignored;
+			if (!Item.Event.ObstaclePath.IsEmpty())
+			{
+				Ignored.Add(Item.Event.ObstaclePath);
+			}
+			for (const FVector& P : { V.HandOff, V.Landing })
+			{
+				const FString Prim = SurfacePrimUnder(World, StageActor, P);
+				if (!Prim.IsEmpty())
+				{
+					Ignored.Add(Prim);
+				}
+			}
+			if (TheatreRouteJump::SweepVaultDrop(V, MakeArcSweep(World, StageActor, Ignored)))
+			{
+				return true;
+			}
+			Item.Resolved.bValid = false;
+			Item.Resolved.Code = V.Code;
+			Item.Resolved.Reason = V.Reason;
+			Item.Resolved.Crossing.bValid = false;
+			Item.Resolved.Crossing.Code = V.Code;
+			Item.Resolved.Crossing.Reason = V.Reason;
+			return false;
+		}
+
+		/** 2026-11-11 (additive): a vault-then-drop's fall - {hand_off (C), far_floor_z, landing, drop_cm, carry_cm, clip_steps, steps,
+		 *  step_seconds, flight_seconds, seed_horizontal_cm_s, seed_vertical_cm_s, launch_speed_cm_s, launch_vz_cm_s, touchdown_vz_cm_s,
+		 *  valid, code, reason, text, fingerprint, arc}; null for every other traversal. */
+		TSharedRef<FJsonValue> VaultDropToJson(const FTakeTraversal* Item)
+		{
+			if (!Item || Item->Resolved.bJump || !Item->Resolved.VaultDrop.bVaultDrop)
+			{
+				return JNull();
+			}
+			namespace RJ = TheatreRouteJump;
+			const RJ::FVaultDropResult& V = Item->Resolved.VaultDrop;
+			const bool bPlanned = V.Plan.Steps > 0;
+			const TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
+			J->SetField(TEXT("hand_off"), JVec(V.HandOff));
+			J->SetNumberField(TEXT("far_floor_z"), V.FarFloorZ);
+			J->SetField(TEXT("landing"), bPlanned ? JVec(V.Landing) : JNull());
+			J->SetField(TEXT("drop_cm"), bPlanned ? JNum(V.DropCm) : JNull());
+			J->SetField(TEXT("carry_cm"), bPlanned ? JNum(V.CarryCm) : JNull());
+			J->SetNumberField(TEXT("clip_steps"), V.ClipSteps);
+			J->SetField(TEXT("steps"), bPlanned ? JNum(V.Plan.Steps) : JNull());
+			J->SetField(TEXT("step_seconds"), bPlanned ? JNum(V.Plan.Dt) : JNull());
+			J->SetField(TEXT("flight_seconds"), bPlanned ? JNum(V.Plan.Arc.FlightSeconds) : JNull());
+			J->SetNumberField(TEXT("seed_horizontal_cm_s"), V.SeedHorizontalSpeedCmS);
+			J->SetNumberField(TEXT("seed_vertical_cm_s"), V.SeedVerticalSpeedCmS);
+			J->SetField(TEXT("launch_speed_cm_s"), bPlanned ? JNum(V.Plan.HorizontalSpeedCmS) : JNull());
+			J->SetField(TEXT("launch_vz_cm_s"), bPlanned ? JNum(V.Plan.Arc.VerticalVelocity) : JNull());
+			J->SetField(TEXT("touchdown_vz_cm_s"), bPlanned ? JNum(V.Plan.TouchdownVzCmS) : JNull());
+			J->SetBoolField(TEXT("valid"), V.bValid);
+			J->SetStringField(TEXT("code"), V.bValid ? FString() : V.Code);
+			J->SetStringField(TEXT("reason"), V.bValid ? FString() : V.Reason);
+			J->SetStringField(TEXT("text"), V.Description);
+			J->SetStringField(TEXT("fingerprint"), RJ::VaultDropFingerprint(V));
+			TArray<TSharedPtr<FJsonValue>> Arc;
+			if (bPlanned)
+			{
+				for (const FVector& P : RJ::ArcSamples(V.Plan))
+				{
+					Arc.Add(JVec(P));
+				}
+			}
+			J->SetArrayField(TEXT("arc"), Arc);
+			return MakeShared<FJsonValueObject>(J);
 		}
 
 		/** JSON for a jump item's / mark's "jump" block (null for anything else). */
@@ -1575,14 +1752,18 @@ namespace TheatreRouteTraversal
 				const TheatreRouteDetect::FClimbDetection& D = Out.ClimbPerMark[M];
 				// "|arrive=landing" (lead ruling 2026-10-13): only on a USED mantle / climb that arrives at its landing - a different drive
 				// from the walk on the top, so it is part of the decision; every other decision string is exactly what it was.
-				Out.MarkDecisions[M] = FString::Printf(TEXT("%s|%s|%s|%s|rise=%d|%s%s"), LexToString(Item.Event.Source),
+				// "|vaultdrop=<drop, clip steps, N, seed>" (2026-11-11): only on a USED vault-then-drop - a flipped floor, clip or seed reads the
+				// take out of date; every other decision string is exactly what it was.
+				Out.MarkDecisions[M] = FString::Printf(TEXT("%s|%s|%s|%s|rise=%d|%s%s%s"), LexToString(Item.Event.Source),
 					Item.Resolved.bGeometryValid ? RC::TraversalClassName(Item.Resolved.Geometry.Class) : *Item.Event.Kind,
 					*Item.Event.ObstaclePath, *Item.Resolved.Entry.ObjectPath,
 					// Review fix 14: the decision records what PLAYED - the class is the crossing's (after its take-off-surface override), and
 					// when that override replaced the detector's class the rise is the crossing's height too (never a climb with a mantle's rise).
 					(D.RiseCm.IsSet() && !(Item.Event.ForcedClass.IsSet() && Item.Resolved.bGeometryValid && *Item.Event.ForcedClass != Item.Resolved.Geometry.Class))
 						? FMath::RoundToInt32(*D.RiseCm) : (Item.Resolved.bGeometryValid ? FMath::RoundToInt32(Item.Resolved.Geometry.HeightCm) : -1),
-					Item.bUsed ? TEXT("used") : *Item.IgnoredCode, Item.bUsed && Item.Leg.bLandingIsArrival ? TEXT("|arrive=landing") : TEXT(""));
+					Item.bUsed ? TEXT("used") : *Item.IgnoredCode, Item.bUsed && Item.Leg.bLandingIsArrival ? TEXT("|arrive=landing") : TEXT(""),
+					Item.bUsed && Item.Resolved.VaultDrop.bVaultDrop && Item.Resolved.VaultDrop.bValid
+						? *FString::Printf(TEXT("%s%s"), TheatreRouteJump::GVaultDropDecisionMark, *TheatreRouteJump::VaultDropFingerprint(Item.Resolved.VaultDrop)) : TEXT(""));
 			}
 			Out.DecisionFingerprint = FString::Join(Out.MarkDecisions, TEXT(";"));
 			Out.bOk = Out.Solve.bOk;
@@ -1970,6 +2151,8 @@ namespace TheatreRouteTraversal
 		J->SetField(TEXT("arrival"), ArrivalToJson(Item));
 		// Doc 91 (additive): a jump / drop's plan and arc (null for every other traversal).
 		J->SetField(TEXT("jump"), JumpToJson(&Item));
+		// 2026-11-11 (additive): a vault-then-drop's fall (null for every other traversal).
+		J->SetField(TEXT("vault_drop"), VaultDropToJson(&Item));
 
 		const TheatreGenAnimSolver::FTraversalPieceResult* Piece = nullptr;
 		if (Item.bUsed && Solve && Solve->bOk && Solve->Solved.TraversalPieces.IsValidIndex(Item.PieceIndex))
@@ -2011,10 +2194,15 @@ namespace TheatreRouteTraversal
 				*LastSegment(Item.Event.ObstaclePath), Item.Event.MarkIndex, *Item.IgnoredCode, *Item.IgnoredReason,
 				R.Warnings.Num() ? *FString::Printf(TEXT(" | warnings: %s"), *FString::Join(R.Warnings, TEXT("; "))) : TEXT(""));
 		}
-		return FString::Printf(TEXT("%s (mark %d): %s | clip %s for %s%s | entry %.0f / exit %.0f cm/s | to ledge %.3fs, hand-back %.3fs"),
+		const TheatreRouteJump::FVaultDropResult& V = R.VaultDrop;
+		return FString::Printf(TEXT("%s (mark %d): %s | clip %s for %s%s | entry %.0f / exit %.0f cm/s | to ledge %.3fs, hand-back %.3fs%s"),
 			*Item.Event.Name, Item.Event.MarkIndex, *RC::Describe(R.Crossing), *R.Entry.ObjectPath, *R.Gait,
 			Item.bGaitReselected ? *FString::Printf(TEXT(" (re-selected from %s)"), *Item.GaitBefore) : TEXT(""),
-			R.EntrySpeedCmS, R.ExitSpeedCmS, R.Clip.SecondsToLedge, R.Clip.SecondsToHandBack);
+			R.EntrySpeedCmS, R.ExitSpeedCmS, R.Clip.SecondsToLedge, R.Clip.SecondsToHandBack,
+			// 2026-11-11 (vault-then-drop): where the clip lets go, the seed, the fall (only on such an item).
+			V.bVaultDrop && V.bValid ? *FString::Printf(TEXT(" | VAULT-DROP: clip lets go at %s after %d steps, seed vh %.1f vz %.1f cm/s -> fall %d steps (%.3fs), drop %.1f cm, carry %.1f cm, lands %s (launch vh %.1f vz %.1f, touchdown vz %.1f cm/s)"),
+				*V.HandOff.ToCompactString(), V.ClipSteps, V.SeedHorizontalSpeedCmS, V.SeedVerticalSpeedCmS, V.Plan.Steps, V.Plan.Arc.FlightSeconds, V.DropCm, V.CarryCm,
+				*V.Landing.ToCompactString(), V.Plan.HorizontalSpeedCmS, V.Plan.Arc.VerticalVelocity, V.Plan.TouchdownVzCmS) : TEXT(""));
 	}
 
 	TSharedRef<FJsonObject> MarkTraversalToJson(const FRouteSolveResult& Result, int32 MarkIndex)
@@ -2076,6 +2264,8 @@ namespace TheatreRouteTraversal
 		J->SetField(TEXT("arrival"), Item ? ArrivalToJson(*Item) : JNull());
 		// Doc 91 (additive): the jump on the leg INTO this mark (its plan and arc), and the jump decision for that leg.
 		J->SetField(TEXT("jump"), JumpToJson(Item));
+		// 2026-11-11 (additive): the vault-then-drop's fall on the leg INTO this mark (null otherwise).
+		J->SetField(TEXT("vault_drop"), VaultDropToJson(Item));
 		J->SetStringField(TEXT("jump_decision"), Result.JumpPerMark.IsValidIndex(MarkIndex) ? Result.JumpPerMark[MarkIndex].Reason : FString());
 		J->SetBoolField(TEXT("straight_on_top"), Result.StraightLegInto.IsValidIndex(MarkIndex) && Result.StraightLegInto[MarkIndex]);
 		return J;

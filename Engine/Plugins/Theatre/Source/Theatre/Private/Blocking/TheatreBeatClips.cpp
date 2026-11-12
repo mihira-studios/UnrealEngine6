@@ -127,6 +127,19 @@ namespace TheatreBeatClips
 			{
 				return Fail(FString::Printf(TEXT("beats.%s must be an object"), *Kind.Key));
 			}
+			// 2026-11-11 (choreoGRAPH sitOn, S2): beats.sitOn is the bench catalogue ({into: [...], idle, out}) - its contents are
+			// TheatreRouteSit::ParseSitCatalogue's to validate (the "events" precedent); here only that it IS that shape, so a file carrying it
+			// never makes every look-around unreadable. It never enters ClipsByKind: SelectClip has no list for sitOn (the sit resolver chooses
+			// by approach direction, never "the first clip") and CanonicalBeatClipListText - the beat_clips.json= hash every look-around take
+			// carries - is byte-identical with or without it. A sit take hashes its catalogue in ";sit=" (clips=) instead.
+			if (Kind.Key == TEXT("sitOn"))
+			{
+				if (!Entry->HasField(TEXT("into")) || Entry->HasField(TEXT("clips")))
+				{
+					return Fail(TEXT("beats.sitOn must be the bench catalogue {into: [{direction, foot, clip}, ...], idle, out} (no 'clips' list: a sit's clip is chosen by approach direction)"));
+				}
+				continue;
+			}
 			const bool bPerform = Kind.Key == PerformKind();
 			for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : Entry->Values)
 			{
@@ -853,6 +866,12 @@ namespace TheatreBeatClips
 		}
 	}
 
+	bool EvalBonesInStartFrame(const TheatreRouteMontage::FMontageFacts& M, float T, const TArray<FName>& Bones, FVector& OutRoot, TArray<FVector>& OutBones)
+	{
+		// The traversal planner's recipe, shared with the sit (TheatreRouteSit) so both read clip poses the same way.
+		return EvalTraversalBones(M, T, Bones, OutRoot, OutBones);
+	}
+
 	bool ReadTraversalFacts(const FString& ObjectPath, TheatreRouteCrossing::ETraversalClass Class, FTraversalFacts& OutFacts, FString& OutError,
 		bool bMovementInput)
 	{
@@ -1002,6 +1021,18 @@ namespace TheatreBeatClips
 			Speeds.Sort();
 			OutFacts.ExitSpeedCmS = Speeds.Num() > 0 ? Speeds[Speeds.Num() / 2] * PlayRate : 0.0;
 		}
+		// 2026-11-11 (vault-then-drop): the root's velocity AT the hand-back - one root sample's travel ending on StopSeconds (the step the
+		// bake's kinematic consumer applies last before it hands the root to the fall), horizontal and vertical. Nothing else reads it.
+		{
+			const double To = Stop;
+			const double From = FMath::Max(0.0, Stop - GRootSampleSeconds);
+			if (To - From > 1e-9)
+			{
+				const FVector P0 = TRM::ExtractRootMotion(M, 0.0f, static_cast<float>(From)).GetTranslation();
+				const FVector P1 = TRM::ExtractRootMotion(M, 0.0f, static_cast<float>(To)).GetTranslation();
+				OutFacts.HandBackVelocityCs = (P1 - P0) / (To - From) * PlayRate;
+			}
+		}
 
 		// The bone points in the pos-0 root frame, on the clip's own skeleton (no mesh, so no mesh-yaw convention).
 		const TArray<FName> Attach = { TraversalAttachBone() };
@@ -1110,6 +1141,9 @@ namespace TheatreBeatClips
 		const double Rate = FMath::Max(static_cast<double>(UE_KINDA_SMALL_NUMBER), FMath::Abs(Facts.Clip.RateScale));
 		G.SecondsToLedge = FMath::Max(0.0, Facts.FrontLedgeEndSeconds) / Rate;
 		G.SecondsToHandBack = FMath::Max(0.0, Facts.StopSeconds) / Rate;
+		// 2026-11-11 (vault-then-drop): the root's velocity at the hand-back, along the walk-in and up (already play-time).
+		G.HandBackHorizontalSpeedCmS = FVector::DotProduct(FVector(Facts.HandBackVelocityCs.X, Facts.HandBackVelocityCs.Y, 0.0), Dir);
+		G.HandBackVerticalSpeedCmS = Facts.HandBackVelocityCs.Z;
 		return G;
 	}
 }

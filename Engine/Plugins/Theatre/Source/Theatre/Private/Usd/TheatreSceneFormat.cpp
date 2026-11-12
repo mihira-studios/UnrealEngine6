@@ -59,6 +59,68 @@ namespace TheatreSceneFormat
 			return Out.ToLower();
 		}
 
+		/** Sequence folders (normalised, trailing slash) locked read-only this session. Never cleared: the lock holds
+		 *  for the whole session even if the file's stamp is later edited. */
+		TSet<FString>& ReadOnlySequenceDirs()
+		{
+			static TSet<FString> Dirs;
+			return Dirs;
+		}
+
+		/** The sequence folder a master layer lives in (D for D/master/D_master.usda), normalised, trailing slash. */
+		FString SequenceDirOfMaster(const FString& MasterPath)
+		{
+			FString Out = NormalisePath(FPaths::GetPath(FPaths::GetPath(MasterPath)));
+			while (Out.EndsWith(TEXT("/")))
+			{
+				Out.LeftChopInline(1);
+			}
+			return Out.IsEmpty() ? Out : Out + TEXT("/");
+		}
+
+		/** SequenceDir is SequenceDirOfMaster's output (normalised, trailing slash). */
+		bool IsUnderSequenceDir(const FString& SequenceDir, const FString& Path)
+		{
+			return !SequenceDir.IsEmpty() && !Path.IsEmpty() && NormalisePath(Path).StartsWith(SequenceDir);
+		}
+
+#if USE_USD_SDK
+		/** Stop every layer of the stage's sequence from being saved, by anyone (Theatre's save paths, the USD Stage
+		 *  editor's Save, Python's Layer.Save): the layer stack plus every used layer (clips, payloads) inside the
+		 *  sequence folder. Returns how many layers were newly locked. Idempotent. */
+		int32 LockSequenceLayers(const AUsdStageActor& StageActor, const FString& SequenceDir)
+		{
+			FScopedUsdAllocs UsdAllocs;
+			UE::FUsdStage Stage = StageActor.GetUsdStage();
+			if (!Stage)
+			{
+				return 0;
+			}
+			const pxr::UsdStageRefPtr PxrStage{Stage};
+			int32 Locked = 0;
+			const auto Lock = [&Locked](const pxr::SdfLayerHandle& Layer)
+			{
+				if (Layer && !Layer->IsAnonymous() && Layer->PermissionToSave())
+				{
+					Layer->SetPermissionToSave(false);
+					++Locked;
+				}
+			};
+			for (const pxr::SdfLayerHandle& Layer : PxrStage->GetLayerStack(/*includeSessionLayers*/ false))
+			{
+				Lock(Layer);
+			}
+			for (const pxr::SdfLayerHandle& Layer : PxrStage->GetUsedLayers())
+			{
+				if (Layer && IsUnderSequenceDir(SequenceDir, UTF8_TO_TCHAR(Layer->GetRealPath().c_str())))
+				{
+					Lock(Layer);
+				}
+			}
+			return Locked;
+		}
+#endif	  // USE_USD_SDK
+
 		/** Dismissable notification. bPersistent = stays until dismissed (a condition the user must act on). */
 		void Post(const FText& Message, SNotificationItem::ECompletionState State, bool bPersistent)
 		{
@@ -267,6 +329,37 @@ namespace TheatreSceneFormat
 		return INDEX_NONE;
 	}
 
+	EFormatRelation ClassifyFormat(int32 Found, int32 Current)
+	{
+		if (Found == INDEX_NONE)
+		{
+			return EFormatRelation::Unknown;
+		}
+		return Found < Current ? EFormatRelation::Older : Found > Current ? EFormatRelation::Newer : EFormatRelation::Current;
+	}
+
+	bool IsPathInSequenceOfMaster(const FString& MasterPath, const FString& Path)
+	{
+		return IsUnderSequenceDir(SequenceDirOfMaster(MasterPath), Path);
+	}
+
+	bool IsPathInReadOnlySequence(const FString& Path)
+	{
+		if (Path.IsEmpty())
+		{
+			return false;
+		}
+		const FString Normalised = NormalisePath(Path);
+		for (const FString& Dir : ReadOnlySequenceDirs())
+		{
+			if (Normalised.StartsWith(Dir))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	int32 ReadSceneFormat(const AUsdStageActor& StageActor, FString* OutMasterPath)
 	{
 #if USE_USD_SDK
@@ -315,6 +408,27 @@ namespace TheatreSceneFormat
 		return INDEX_NONE;
 	}
 
+	bool IsStageReadOnly(const AUsdStageActor* StageActor)
+	{
+		if (!StageActor)
+		{
+			return false;
+		}
+		FString MasterPath;
+		const int32 Found = ReadSceneFormat(*StageActor, &MasterPath);
+		return ClassifyFormat(Found, CurrentVersion) == EFormatRelation::Newer || IsPathInReadOnlySequence(MasterPath);
+	}
+
+	bool RefuseSaveIfReadOnly(const TCHAR* What)
+	{
+		if (!IsStageReadOnly(FindStageActor()))
+		{
+			return false;
+		}
+		UE_LOG(LogTheatreSceneFormat, Warning, TEXT("REFUSED: %s - this scene was made with a newer Theatre and is open READ-ONLY; nothing is saved. Update Theatre to edit it."), What);
+		return true;
+	}
+
 	void Startup()
 	{
 		GActorLoadedHandle = AUsdStageActor::OnActorLoaded.AddStatic(&BindStageActor);
@@ -354,13 +468,38 @@ namespace TheatreSceneFormat
 
 	void OfferUpgradeIfOlder(AUsdStageActor* StageActor)
 	{
-		if (!StageActor || IsEngineExitRequested() || !FSlateApplication::IsInitialized() || TheatreRenderChild::IsRenderChild())
+		if (!StageActor || IsEngineExitRequested() || TheatreRenderChild::IsRenderChild())
 		{
 			return;
 		}
 		FString MasterPath;
 		const int32 Found = ReadSceneFormat(*StageActor, &MasterPath);
-		if (Found == INDEX_NONE || Found >= CurrentVersion)
+		const EFormatRelation Relation = ClassifyFormat(Found, CurrentVersion);
+		if (Relation == EFormatRelation::Newer)
+		{
+			// Locked on EVERY call, notified once: a layer added to the stack after the first call (a shot entered, a
+			// clip layer) is locked by the next OnStageChanged. Lock first, independent of Slate being up.
+			const FString SequenceDir = SequenceDirOfMaster(MasterPath);
+			ReadOnlySequenceDirs().Add(SequenceDir);
+#if USE_USD_SDK
+			const int32 NumLocked = LockSequenceLayers(*StageActor, SequenceDir);
+			if (NumLocked > 0)
+			{
+				UE_LOG(LogTheatreSceneFormat, Warning, TEXT("%s is scene format %d (this build reads up to %d): READ-ONLY, %d layer(s) locked against saving."),
+					*MasterPath, Found, CurrentVersion, NumLocked);
+			}
+#endif	  // USE_USD_SDK
+			const FString NewerKey = NormalisePath(MasterPath);
+			if (FSlateApplication::IsInitialized() && !OfferedMasters().Contains(NewerKey))
+			{
+				OfferedMasters().Add(NewerKey);
+				Post(FText::Format(
+					LOCTEXT("Newer", "This scene was made with a newer Theatre (format {0}, this build reads up to {1}). It is open READ-ONLY; nothing you change will be saved. Update Theatre to edit it."),
+					FText::AsNumber(Found), FText::AsNumber(CurrentVersion)), SNotificationItem::CS_Fail, /*bPersistent*/ true);
+			}
+			return;
+		}
+		if (Relation != EFormatRelation::Older || !FSlateApplication::IsInitialized())
 		{
 			return;
 		}
@@ -411,6 +550,12 @@ namespace TheatreSceneFormat
 
 	bool RunUpgrade(const FString& StagePath)
 	{
+		if (IsPathInReadOnlySequence(StagePath))
+		{
+			UE_LOG(LogTheatreSceneFormat, Warning, TEXT("REFUSED: scene upgrade of %s - made with a newer Theatre, open READ-ONLY. Update Theatre."), *StagePath);
+			Post(LOCTEXT("UpgradeNewer", "This scene was made with a newer Theatre and cannot be upgraded by this build. Update Theatre."), SNotificationItem::CS_Fail, /*bPersistent*/ true);
+			return false;
+		}
 		TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
 		Kwargs->SetStringField(TEXT("stage_path"), StagePath);
 		TSharedPtr<FJsonValue> Result;

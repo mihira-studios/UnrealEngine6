@@ -315,6 +315,10 @@ namespace TheatreUpperBody
 		/** The support hand's point in the weapon hand's BONE frame, cm (= grip applied to the prop's foregrip). Unset = the prop has no
 		 *  `theatre:hold:foregrip`: the support hand is not placed (the stance clip's own hand plays) and the take says so. */
 		TOptional<FVector> SupportPointInHandCm;
+		/** 2026-11-11: the support hand's ORIENTATION in the weapon hand's bone frame (= grip rotation x the hand's orientation on the
+		 *  prop, `theatre:hold:foregripForward / foregripUp`, a kit gun's from Lyra's clip). Unset = the wrist stays straight on its
+		 *  forearm (the old rule, HandRefLocal). */
+		TOptional<FQuat> SupportRotInHand;
 		FString Prop;
 	};
 
@@ -322,6 +326,11 @@ namespace TheatreUpperBody
 	 *  grip = the prop in the joint's UE bone frame (doc 99 hold_view), foregrip = UE cm in the PROP's own UE frame. The first row in
 	 *  hand_r / hand_l whose weapon is rifle / pistol / shotgun is the weapon. */
 	bool ParseWeaponJson(const TArray<TSharedPtr<FJsonValue>>& Rows, FWeapon& Out, FString& OutError);
+
+	/** The Python hold code's bone basis (animlib._route_holds._joint_to_bone) -> UE's actual bone frame: (x, y, z) -> (x, -z, y), a
+	 *  90 deg turn about the bone's X (measured 2026-11-11, both hands, 0.0 deg). Applied to a hold's grip before C++ uses it. */
+	FVector PyBoneVectorToUe(const FVector& V);
+	FTransform PyBoneBasisToUe(const FTransform& InPy);
 
 	// ---- the track and its evaluation (pure) ---------------------------------------------------------------------------------------
 
@@ -372,6 +381,11 @@ namespace TheatreUpperBody
 		/** The weapon hand's bone in WORLD on the mesh the prop follows (the captured / visible mesh). */
 		bool bHasWeaponHand = false;
 		FTransform WeaponHandWorld;
+		/** 2026-11-11: the SUPPORT hand's visible-minus-sim offset (WORLD cm) on this step. The rig solves on the SIM mesh and the
+		 *  visible mesh is retargeted from it with other arm proportions, so a sim hand placed on the foregrip shows ~13 cm off
+		 *  (measured, rifle hip). The support goal is moved by minus this, so the VISIBLE hand lands on the foregrip. */
+		bool bHasSupportRetargetDelta = false;
+		FVector SupportVisibleMinusSimWorld = FVector::ZeroVector;
 	};
 
 	struct FClampNote

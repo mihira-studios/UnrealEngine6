@@ -5,6 +5,7 @@
 #include "Blocking/TheatreFightMath.h"
 #include "Blocking/TheatreFightPairs.h"
 #include "Blocking/TheatreRouteInStride.h"
+#include "Blocking/TheatreRouteSit.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 
@@ -217,6 +218,46 @@ namespace TheatreRouteTiming
 					M.bNetTurnKnown = false;
 				}
 			}
+			else if (B.Kind == TEXT("sitOn") && !B.SitClipPath.IsEmpty())
+			{
+				// 2026-11-11 (choreoGRAPH sitOn, S3): the caller resolved the bench clip (TheatreRouteSit::ResolveSitTake - the preview's and the
+				// bake's ONE resolver). The beat = a standing turn onto the clip's start facing + the clip to the idle crossfade; seated after it
+				// to the end of the take (only the GOAL's last beat is ever resolved, so the mark is held like an untilShotEnd idle).
+				R.bSit = true;
+				R.ClipPath = B.SitClipPath;
+				R.ClipSeconds = B.SitClipSeconds;
+				R.SitClipStartPos = B.SitClipStartPos;
+				R.SitStartYawDeg = B.SitStartYawDeg;
+				M.bHeldUntilShotEnd = true;
+				if (!B.SitStartYawDeg.IsSet() || !Facing.ArrivalYawDeg.IsSet() || !Facing.bDeltaKnown)
+				{
+					Unknown(B.SitClipSeconds, false, FString::Printf(TEXT("the turn onto the bench clip's start facing needs the facing the character arrives with (known after the solve); the clip itself plays %.3f s"),
+						B.SitClipSeconds));
+				}
+				else
+				{
+					double TurnDeg = FMath::UnwindDegrees(*B.SitStartYawDeg - (*Facing.ArrivalYawDeg + Facing.DeltaDeg));
+					TurnDeg = FMath::Abs(TurnDeg) < 1.0 ? 0.0 : TurnDeg; // the driver discards < 1 deg the same way
+					if (!FMath::IsNearlyZero(TurnDeg) && !(Opt.TurnRateDegS > 0.0))
+					{
+						Unknown(B.SitClipSeconds, false, TEXT("no standing-turn rate is available, so the turn onto the bench clip's start facing cannot be timed"));
+					}
+					else
+					{
+						R.SitTurnDeg = TurnDeg;
+						R.SitTurnSeconds = FMath::IsNearlyZero(TurnDeg) ? 0.0 : FMath::Abs(TurnDeg) / Opt.TurnRateDegS;
+						Timed(TEXT("modeled"), R.SitTurnSeconds + B.SitClipSeconds, FString::Printf(TEXT("turns %+.1f deg onto the bench clip's start (%.3f s), then the clip %s %.3f s to seated; seated to the end of the take"),
+							TurnDeg, R.SitTurnSeconds, *B.SitClipPath, B.SitClipSeconds));
+						M.NetTurnDeg += TurnDeg;
+					}
+				}
+				// The facing after the beat: the seat's (the clip lands the actor facing it).
+				if (B.SitSeatYawDeg.IsSet() && Facing.ArrivalYawDeg.IsSet())
+				{
+					Facing.DeltaDeg = FMath::UnwindDegrees(*B.SitSeatYawDeg - *Facing.ArrivalYawDeg);
+					Facing.bDeltaKnown = true;
+				}
+			}
 			else if (IsAnimationDriven(B.Kind))
 			{
 				// The clip, through the ONE resolver the preview and the bake share (doc 84). Asked once per beat.
@@ -363,8 +404,27 @@ namespace TheatreRouteTiming
 			}
 			else if (B.Kind == TEXT("fall"))
 			{
-				// A known kind (doc 89, lead D2), not "unknown": the Route bake has no fall playback yet.
-				NotTimed(TEXT("not timed: a fall is not baked yet (doc 89)"), false);
+				// Fall v1 (stays down, 2026-11-11): the ragdoll starts on the beat's start (no clip) and is held to the end of the take, so the
+				// beat has no length of its own - open-ended, exactly like an untilShotEnd idle (nothing to add to the solver, the GOAL is held).
+				// A fall with a pinned clip (provider / variant, doc 89's "reaction clip then ragdoll") is NOT played by v1: refused here rather
+				// than baked as a bare ragdoll the director did not ask for (MY call - two-way: drop this branch once the clip plays).
+				if (!B.Provider.IsEmpty() || !B.Variant.IsEmpty())
+				{
+					NotTimed(FString::Printf(TEXT("not timed: a fall with a clip chosen for it%s is not baked yet - the bake plays the fall as a ragdoll only (no clip); clear provider / variant to bake it"),
+						*DescribePin(B)), false);
+				}
+				else
+				{
+					R.Status = TEXT("ignored");
+					R.Timing = EBeatTiming::OpenEnded;
+					// 2026-11-11 "already down": the same open-ended beat - only WHEN the ragdoll starts differs (before the shot, a bake fact), so
+					// the plan (offset, hold, facing) is the plain fall's; the reason says it.
+					R.bAlreadyDown = B.bAlreadyDown;
+					R.Reason = B.bAlreadyDown
+						? FString::Printf(TEXT("already down: lying on the ground at the shot's first frame (the ragdoll starts %.1f s before the shot, inside the stored pre-roll) - stays down to the end of the take"), GAlreadyDownLeadSeconds)
+						: FString(TEXT("falls (ragdoll) - stays down to the end of the take: no length of its own, nothing to add, and nothing may follow it"));
+					M.bHeldUntilShotEnd = true;
+				}
 			}
 			else if (B.Kind == TEXT("lookAt"))
 			{
@@ -472,6 +532,7 @@ namespace TheatreRouteTiming
 
 			FMarkPlan M;
 			M.Name = In.Name;
+			M.bOnlyMark = NumMarks == 1; // 2026-11-11: a lone START is also the take's last mark (a fall may end it; BuildPlaySteps)
 			if (bFirst)
 			{
 				M.RouteKind = TEXT("START");
@@ -847,11 +908,92 @@ namespace TheatreRouteTiming
 				OutSteps.Add(MoveTemp(Clip));
 				continue;
 			}
-			// sitOn / standUp: their clip owns the ROOT (it carries the character onto / off a seat) - the root-owning montage mode, the
-			// places and the seat probe are later work (doc 84 steps 7-9). Checked BEFORE the timing for the same reason as above.
+			// Fall v1 (stays down): ONE Fall step - the bake starts the ragdoll on it (no clip). Only as the GOAL's last beat (theatre_py
+			// _route_posture FALL_LAST; a take that breaks it is INVALID there and refused here too). Checked BEFORE the generic open-ended rule,
+			// which allows only an idle.
+			if (B.Kind == TEXT("fall"))
+			{
+				// 2026-11-11: a lone START is its take's last mark too (one-mark standing takes, IsStandingTakeBeats).
+				if (!(bGoal || Mark.bOnlyMark) || I != NumBeats - 1)
+				{
+					return Refuse(I, TEXT("a fall must be the last beat of the last mark - the character stays down, nothing can play after it (FALL_LAST)"));
+				}
+				// "Already down" (2026-11-11): the ragdoll starts before the shot, so nothing may come before the fall on its mark and the
+				// mark must be the take's lone START (theatre_py _route_take.already_down_problem, the same code).
+				if (B.bAlreadyDown && (!Mark.bOnlyMark || NumBeats != 1))
+				{
+					return Refuse(I, FString::Printf(TEXT("already down only works when the fall is the first and only thing on the START mark of a one-mark take (%s)"),
+						GCodeFallAlreadyDownNotStart));
+				}
+				if (B.Timing != EBeatTiming::OpenEnded)
+				{
+					return Refuse(I, FString::Printf(TEXT("not playable - %s"), *B.Reason));
+				}
+				FPlayStep S;
+				S.Kind = EPlayStep::Fall;
+				S.BeatIndex = I;
+				S.BeatName = B.Name;
+				S.BeatKind = B.Kind;
+				S.BudgetSeconds = 0.0;
+				S.bAlreadyDown = B.bAlreadyDown;
+				OutSteps.Add(MoveTemp(S));
+				continue;
+			}
+			// 2026-11-11 (choreoGRAPH sitOn, S3): sit, seated to the end - ONLY as the GOAL's last beat ([Turn onto the clip's start facing,
+			// SeatMontage]). Anywhere else it needs stand-up (S4/S5, not built) and is refused in plain words. Checked BEFORE the timing for the
+			// same reason as the look-around: without a resolved clip there is nothing to play.
+			if (B.Kind == TEXT("sitOn"))
+			{
+				if (!bGoal || I != NumBeats - 1)
+				{
+					return Refuse(I, TheatreRouteSit::NotLastOnGoalSentence()); // the ONE sentence (theatre_py _route_sit mirrors it verbatim)
+				}
+				if (!B.bSit || B.ClipPath.IsEmpty() || !B.ClipSeconds.IsSet())
+				{
+					return Refuse(I, FString::Printf(TEXT("the seat and its bench clip were not resolved (%s), so there is nothing to play. Refused rather than standing still for its length or skipping it"),
+						B.Reason.IsEmpty() ? TEXT("no reason given") : *B.Reason));
+				}
+				if (B.Timing != EBeatTiming::Timed || !B.DurationSeconds.IsSet() || !B.SitStartYawDeg.IsSet())
+				{
+					return Refuse(I, FString::Printf(TEXT("not playable - %s"), *B.Reason));
+				}
+				if (!FMath::IsNearlyZero(B.SitTurnDeg))
+				{
+					const double Deg = B.SitTurnDeg;
+					const int32 Chunks = FMath::Max(1, FMath::CeilToInt32(FMath::Abs(Deg) / GMaxTurnStepDeg));
+					const double ChunkDeg = Deg / Chunks;
+					const double StartYawDeg = *B.SitStartYawDeg - Deg;
+					for (int32 C = 0; C < Chunks; ++C)
+					{
+						FPlayStep S;
+						S.Kind = EPlayStep::Turn;
+						S.BeatIndex = I;
+						S.BeatName = B.Name;
+						S.BeatKind = B.Kind;
+						S.TurnDeg = ChunkDeg;
+						S.TargetYawDeg = C == Chunks - 1 ? FMath::UnwindDegrees(*B.SitStartYawDeg) : FMath::UnwindDegrees(StartYawDeg + ChunkDeg * (C + 1));
+						S.PlannedTurnSeconds = TurnRateDegS > 0.0 ? FMath::Abs(ChunkDeg) / TurnRateDegS : 0.0;
+						S.BudgetSeconds = S.PlannedTurnSeconds; // no slack: the clip follows at once
+						OutSteps.Add(MoveTemp(S));
+					}
+				}
+				FPlayStep Seat;
+				Seat.Kind = EPlayStep::SeatMontage;
+				Seat.BeatIndex = I;
+				Seat.BeatName = B.Name;
+				Seat.BeatKind = B.Kind;
+				Seat.ClipPath = B.ClipPath;
+				Seat.ClipSeconds = *B.ClipSeconds;
+				Seat.ClipStartPos = B.SitClipStartPos;
+				Seat.BudgetSeconds = *B.ClipSeconds;
+				OutSteps.Add(MoveTemp(Seat));
+				continue;
+			}
+			// standUp: its clip carries the character off a seat and the route on from where it stood (doc 84 step 9, S4/S5) - not built.
+			// Checked BEFORE the timing for the same reason as above.
 			if (IsAnimationDriven(B.Kind))
 			{
-				return Refuse(I, TEXT("this beat plays an animation clip (a montage) that moves the character onto or off a seat, and the character simulation has no root-owning montage playback yet (only look-around's in-place overlay is built). Refused rather than standing still for its length or skipping it (doc 84 steps 7-9)"));
+				return Refuse(I, TEXT("standing up plays a clip that carries the character off the seat and the route on from where it stood, and that is not built yet (doc 84 step 9). Refused rather than standing still for its length or skipping it"));
 			}
 			if (B.Timing == EBeatTiming::OpenEnded)
 			{
@@ -967,6 +1109,79 @@ namespace TheatreRouteTiming
 			}
 		}
 		return true;
+	}
+
+	// ---- 2026-11-11: one-mark standing takes, "already down" ---------------------------------------------------------------------------
+
+	bool IsStandingBeatKind(const FString& Kind)
+	{
+		return Kind == TEXT("idle") || Kind == TEXT("turn") || Kind == TEXT("lookAround") || Kind == TEXT("perform") || Kind == TEXT("fall");
+	}
+
+	bool IsStandingTakeBeats(const TArray<FStandingBeat>& Beats)
+	{
+		TArray<FString> Kinds;
+		for (const FStandingBeat& B : Beats)
+		{
+			Kinds.Add(B.Kind);
+		}
+		// (c) the standing takedown victim - its own rule, unchanged (a turn after its get-up may face the tied attacker: a target there is fine).
+		if (IsStandingPairBeatKinds(Kinds))
+		{
+			return true;
+		}
+		// (a) no beats: the character stands on START for the shot; (b) every beat in place. A turn toward a target needs a world to aim
+		// (not bakeable anywhere, _route_bakeable), so it keeps the refusal here too.
+		for (const FStandingBeat& B : Beats)
+		{
+			if (!IsStandingBeatKind(B.Kind) || (B.Kind == TEXT("turn") && B.bHasTarget))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool IsStandingTakeJson(const TArray<TSharedPtr<FJsonValue>>& Marks)
+	{
+		if (Marks.Num() != 1 || !Marks[0].IsValid() || Marks[0]->Type != EJson::Object)
+		{
+			return false;
+		}
+		TArray<FStandingBeat> Beats;
+		const TArray<TSharedPtr<FJsonValue>>* BeatValues = nullptr;
+		if (Marks[0]->AsObject()->TryGetArrayField(TEXT("beats"), BeatValues) && BeatValues)
+		{
+			for (const TSharedPtr<FJsonValue>& V : *BeatValues)
+			{
+				FStandingBeat B;
+				if (V.IsValid() && V->Type == EJson::Object)
+				{
+					const TSharedPtr<FJsonObject> O = V->AsObject();
+					O->TryGetStringField(TEXT("kind"), B.Kind);
+					FString Target;
+					B.bHasTarget = O->TryGetStringField(TEXT("target"), Target) && !Target.IsEmpty();
+				}
+				Beats.Add(MoveTemp(B)); // a non-object beat has no kind: not a standing kind, so the take keeps the refusal
+			}
+		}
+		return IsStandingTakeBeats(Beats);
+	}
+
+	int32 AlreadyDownStartStep(double StepSeconds, int32 StoredPreRollSteps, bool& bOutClamped)
+	{
+		bOutClamped = false;
+		if (!(StepSeconds > 0.0) || StoredPreRollSteps <= 0)
+		{
+			return 0;
+		}
+		const int32 Wanted = -FMath::RoundToInt32(GAlreadyDownLeadSeconds / StepSeconds);
+		if (Wanted < -StoredPreRollSteps)
+		{
+			bOutClamped = true;
+			return -StoredPreRollSteps;
+		}
+		return Wanted;
 	}
 
 	bool BuildAfterGetUpSteps(const FMarkInput& Mark, int32 From, double StoodYawDeg, const FOptions& Options, TArray<FPlayStep>& OutSteps,
@@ -1098,6 +1313,8 @@ namespace TheatreRouteTiming
 					// Doc 108 s3.1: a perform's loop (stream D: every beat view carries `loop`, true only when authored). Read on perform only,
 					// so no other kind's plan can change because of it.
 					Beat.bLoop = Beat.Kind == TEXT("perform") && ReadBool(B, TEXT("loop"));
+					// 2026-11-11: a fall's already_down (every beat view carries it, true only when authored). Read on a fall only.
+					Beat.bAlreadyDown = Beat.Kind == TEXT("fall") && ReadBool(B, TEXT("already_down"));
 					if (ReadNumber(B, TEXT("turn_degrees"), D))
 					{
 						Beat.TurnDegrees = D;
@@ -1186,6 +1403,10 @@ namespace TheatreRouteTiming
 		if (Beat.bLoop)
 		{
 			O->SetBoolField(TEXT("loop"), true); // doc 108 s3.1: additive, only on a looped perform
+		}
+		if (Beat.bAlreadyDown)
+		{
+			O->SetBoolField(TEXT("already_down"), true); // 2026-11-11: additive, only on a fall set to already down
 		}
 		if (Beat.bOnArrival)
 		{

@@ -74,4 +74,37 @@ bool FTheatreSceneFormatMasterResolutionTest::RunTest(const FString&)
 	return true;
 }
 
+// Slice A0 (lead 2026-11-11): a stamp NEWER than this build's version opens read-only with a loud notice instead of
+// returning silently. Pure rule + pure path containment (what the read-only lock and the save gates key on).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FTheatreSceneFormatClassifyTest,
+	"Theatre.SceneFormat.ClassifyFormat",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+bool FTheatreSceneFormatClassifyTest::RunTest(const FString&)
+{
+	using TheatreSceneFormat::EFormatRelation;
+	using TheatreSceneFormat::ClassifyFormat;
+
+	TestTrue(TEXT("older: 1 vs 2"), ClassifyFormat(1, 2) == EFormatRelation::Older);
+	TestTrue(TEXT("current: 2 vs 2"), ClassifyFormat(2, 2) == EFormatRelation::Current);
+	TestTrue(TEXT("newer: 3 vs 2"), ClassifyFormat(3, 2) == EFormatRelation::Newer);
+	TestTrue(TEXT("newer: far future"), ClassifyFormat(999, 2) == EFormatRelation::Newer);
+	TestTrue(TEXT("unknown: INDEX_NONE (no master / non-int stamp)"), ClassifyFormat(INDEX_NONE, 2) == EFormatRelation::Unknown);
+	TestTrue(TEXT("legacy 1 is older than 3 too"), ClassifyFormat(TheatreSceneFormat::LegacyVersion, 3) == EFormatRelation::Older);
+	TestTrue(TEXT("this build: the live constant"),
+		ClassifyFormat(TheatreSceneFormat::CurrentVersion + 1, TheatreSceneFormat::CurrentVersion) == EFormatRelation::Newer);
+
+	const FString Master = TEXT("C:/projects/cor/publish/sequences/sc_02/master/sc_02_master.usda");
+	const auto In = [&Master](const TCHAR* Path) { return TheatreSceneFormat::IsPathInSequenceOfMaster(Master, Path); };
+	TestTrue(TEXT("the scene root"), In(TEXT("C:/projects/cor/publish/sequences/sc_02/sc_02_scene.usda")));
+	TestTrue(TEXT("a take under a shot, backslashes + case"), In(TEXT("C:\\Projects\\COR\\publish\\sequences\\SC_02\\sh002\\takes\\x\\a.usda")));
+	TestFalse(TEXT("another sequence"), In(TEXT("C:/projects/cor/publish/sequences/sc_03/sc_03_scene.usda")));
+	TestFalse(TEXT("a sibling folder sharing the prefix"), In(TEXT("C:/projects/cor/publish/sequences/sc_02_old/sc_02_scene.usda")));
+	TestFalse(TEXT("a published asset"), In(TEXT("T:/cor/publish/props/rock/rock.usda")));
+	TestFalse(TEXT("empty path"), In(TEXT("")));
+
+	return true;
+}
+
 #endif	  // WITH_DEV_AUTOMATION_TESTS

@@ -646,6 +646,134 @@ namespace TheatreRouteJump
 		return Gap;
 	}
 
+	// ---- vault-then-drop (see the header block) --------------------------------------------------------------------------------
+
+	bool IsVaultThenDrop(TheatreRouteCrossing::ETraversalClass Class, double TakeOffSurfaceZ, double FarFloorZ)
+	{
+		return !TheatreRouteCrossing::EndsOnTop(Class) && TakeOffSurfaceZ - FarFloorZ > GVaultDropMinCm;
+	}
+
+	FVaultDropResult PlanVaultDrop(const FVaultDropInput& In)
+	{
+		FVaultDropResult R;
+		if (!IsVaultThenDrop(In.Class, In.TakeOff.Z, In.FlatLanding.Z))
+		{
+			return R; // not a vault-then-drop: nothing here applies (bVaultDrop false)
+		}
+		R.bVaultDrop = true;
+		R.FarFloorZ = In.FlatLanding.Z;
+		R.SeedHorizontalSpeedCmS = In.HandBackHorizontalSpeedCmS;
+		R.SeedVerticalSpeedCmS = In.HandBackVerticalSpeedCmS;
+		// C: the clip's flat landing XY at the take-off's height - the frame the crossing measured as the landing (its root back at its
+		// starting height). The bake re-solves from the REAL feet there (ReplanFromTakeOff), so a clip warped a few cm off this is absorbed.
+		R.HandOff = FVector(In.FlatLanding.X, In.FlatLanding.Y, In.TakeOff.Z);
+		const FString Obstacle = In.ObstacleName.IsEmpty() ? FString(TEXT("the obstacle")) : In.ObstacleName;
+		const FString ClipName = In.ClipName.IsEmpty() ? FString(TEXT("the clip")) : In.ClipName;
+		auto Refuse = [&R](const TCHAR* Code, const FString& Reason)
+		{
+			R.bValid = false;
+			R.Code = Code;
+			R.Reason = Reason;
+			return R;
+		};
+		if (!In.GroundAt || !(In.Dt > 0.0) || !(In.GravityCmS2 > 0.0) || !(In.ClipSecondsToHandBack > 0.0))
+		{
+			return Refuse(TEXT("NOT_EVALUATED"), FString::Printf(TEXT("internal: the vault-then-drop was given no stage ground, step, gravity or clip time (dt %.6f, g %.3f, clip %.4f s)"),
+				In.Dt, In.GravityCmS2, In.ClipSecondsToHandBack));
+		}
+		const FVector Dir = In.Direction.GetSafeNormal2D();
+		if (Dir.IsNearlyZero())
+		{
+			return Refuse(TEXT("NOT_EVALUATED"), TEXT("internal: the vault-then-drop has no crossing direction"));
+		}
+		const double Vh = In.HandBackHorizontalSpeedCmS;
+		const double Vz0 = In.HandBackVerticalSpeedCmS;
+		if (!FMath::IsFinite(Vh) || !FMath::IsFinite(Vz0) || Vh < GVaultDropMinHandBackSpeedCmS)
+		{
+			return Refuse(Codes::VaultDropNoSpeed, FString::Printf(TEXT("%s hands back at %.1f cm/s along the crossing, past %s, %.0f cm above the floor beyond it - nothing carries the character off the far side to fall: use a running vault or put the far floor level with the take-off"),
+				*ClipName, Vh, *Obstacle, In.TakeOff.Z - In.FlatLanding.Z));
+		}
+		R.ClipSteps = FMath::Max(1, FMath::RoundToInt32(In.ClipSecondsToHandBack / In.Dt));
+
+		// The descending root of  Zfloor = Zc + Vz0 t - g t^2 / 2  (Zfloor < Zc: the discriminant is > Vz0^2, so the root is > 0).
+		const double FallCm = R.HandOff.Z - R.FarFloorZ;
+		const double T0 = (Vz0 + FMath::Sqrt(FMath::Max(0.0, Vz0 * Vz0 + 2.0 * In.GravityCmS2 * FallCm))) / In.GravityCmS2;
+		if (!(T0 > 0.0) || T0 > GMaxFlightSeconds)
+		{
+			return Refuse(Codes::JumpFlightTooLong, FString::Printf(TEXT("the fall after %s over %s would last %.3f s (outside (0, %.1f]) - check the floor beyond it"),
+				*ClipName, *Obstacle, T0, GMaxFlightSeconds));
+		}
+		const FVector DerivedXY = R.HandOff + Dir * (Vh * T0);
+		const TOptional<double> Ground = In.GroundAt(DerivedXY);
+		if (!Ground.IsSet() || FMath::Abs(*Ground - R.FarFloorZ) >= GVaultDropMinCm)
+		{
+			return Refuse(TheatreRouteCrossing::Codes::NoRoomToLand, FString::Printf(TEXT("after %s over %s the character falls %.0f cm and carries %.0f cm out from where the clip lets go, where %s - move the mark beyond %s or the floor"),
+				*ClipName, *Obstacle, FallCm, Vh * T0,
+				Ground.IsSet() ? *FString::Printf(TEXT("the ground is %.0f cm off the floor it falls toward"), *Ground - R.FarFloorZ) : TEXT("there is no stage ground"),
+				*Obstacle));
+		}
+		R.Landing = FVector(DerivedXY.X, DerivedXY.Y, *Ground);
+		const int32 N = FMath::Max(1, FMath::RoundToInt32(T0 / In.Dt));
+		R.Plan = SolveArcInSteps(R.HandOff, R.Landing, N, In.Dt, In.GravityCmS2, EFlightTimeRule::Momentum, Vh, T0);
+		R.DropCm = R.HandOff.Z - R.Landing.Z;
+		R.CarryCm = FVector::Dist2D(R.HandOff, R.Landing);
+
+		const double LandingAlongCm = FVector::DotProduct(FVector(R.Landing.X - In.TakeOff.X, R.Landing.Y - In.TakeOff.Y, 0.0), Dir);
+		R.Description = FString::Printf(TEXT("vaults over %s, drops %.0f cm to land %.0f cm beyond where the clip lets go (a %.2f s fall)"),
+			*Obstacle, R.DropCm, R.CarryCm, R.Plan.Arc.FlightSeconds);
+		R.Warnings.Add(R.Description);
+		if (R.DropCm > GHeavyDropCm)
+		{
+			R.Warnings.Add(FString::Printf(TEXT("a %.0f cm drop - a heavy landing"), R.DropCm));
+		}
+		if (In.Next.IsSet())
+		{
+			const double NextAlongCm = FVector::DotProduct(FVector(In.Next->X - In.TakeOff.X, In.Next->Y - In.TakeOff.Y, 0.0), Dir);
+			if (NextAlongCm < LandingAlongCm)
+			{
+				R.Warnings.Add(FString::Printf(TEXT("the mark after %s is %.0f cm short of where the fall lands: the character will turn back to it - put that mark beyond the landing"),
+					*Obstacle, LandingAlongCm - NextAlongCm));
+			}
+		}
+		R.bValid = true;
+		return R;
+	}
+
+	bool SweepVaultDrop(FVaultDropResult& R, const FArcSweep& Sweep)
+	{
+		if (!R.bVaultDrop || !R.bValid || !Sweep)
+		{
+			return true;
+		}
+		for (int32 K = 0; K < R.Plan.Steps; ++K)
+		{
+			const FString Hit = Sweep(FeetAtStep(R.Plan, K), FeetAtStep(R.Plan, K + 1));
+			if (!Hit.IsEmpty())
+			{
+				R.bValid = false;
+				R.Code = Codes::JumpArcBlocked;
+				R.Reason = FString::Printf(TEXT("the fall after the vault hits %s at %.2f s into the flight"), *Hit, (K + 1) * R.Plan.Dt);
+				return false;
+			}
+		}
+		return true;
+	}
+
+	FString VaultDropFingerprint(const FVaultDropResult& R)
+	{
+		if (!R.bVaultDrop || !R.bValid)
+		{
+			return FString();
+		}
+		return FString::Printf(TEXT("drop:%d,clip:%d,n:%d,vh:%d,vz:%d"), FMath::RoundToInt32(R.DropCm), R.ClipSteps, R.Plan.Steps,
+			FMath::RoundToInt32(R.SeedHorizontalSpeedCmS), FMath::RoundToInt32(R.SeedVerticalSpeedCmS));
+	}
+
+	double VaultDropPieceSeconds(const FVaultDropResult& R)
+	{
+		return static_cast<double>(R.ClipSteps + R.Plan.Steps) * R.Plan.Dt;
+	}
+
 	FRunOffStepResult RunOffStep(const FRunOffStepInput& In)
 	{
 		FRunOffStepResult Out;

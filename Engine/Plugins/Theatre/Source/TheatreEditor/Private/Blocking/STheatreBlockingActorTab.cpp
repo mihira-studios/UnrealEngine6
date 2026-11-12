@@ -1169,7 +1169,7 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 		FKindRow{ TEXT("sitOn"), TEXT("Sit on a seat: asks for the place and slot") },
 		FKindRow{ TEXT("standUp"), TEXT("Stand up from a seat") },
 		FKindRow{ TEXT("lookAt"), TEXT("Look at a prim: asks for the target (stored; not baked until the S4 spike)") },
-		FKindRow{ TEXT("fall"), TEXT("Fall down and stay down to the end of the shot. Must be the last beat of the last mark: anything after it makes the take INVALID. Stored in the route, but bakes can't play it yet."), true } })
+		FKindRow{ TEXT("fall"), TEXT("Fall down where they stand - the body goes limp - and stay down to the end of the shot. Must be the last beat of the last mark: anything after it makes the take INVALID. A fall with a clip chosen for it won't bake yet. On a take with only a START mark, \"Already down\" has them lying there from the first frame.") } })
 	{
 		FMenuItem Item;
 		Item.Label = FText::FromString(Row.Kind);
@@ -1633,9 +1633,16 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeDraftForm(const FTheatreRouteM
 	TSharedRef<SVerticalBox> Fields = SNew(SVerticalBox);
 	if (bSit)
 	{
+		// "Pick the seat" (2026-11-11) is the way in; a typed place id stays for places the agent made.
+		Fields->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 4.f))
+		[
+			MakePill(LOCTEXT("PickSeat", "Pick the seat..."),
+				LOCTEXT("PickSeatTip", "Click the seat in the viewport (a bench, chair, ledge...): where you click is where the character sits, facing the mark before this one. Makes the sit place and this beat in one step."),
+				[this, MarkName]() { PickSeat(MarkName); }, true, false, true)
+		];
 		Fields->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 3.f))
 		[
-			MakeLabeled(LOCTEXT("DraftPlace", "place"),
+			MakeLabeled(LOCTEXT("DraftPlace", "or place"),
 				MakeTextField(DraftPlaceRef, LOCTEXT("DraftPlaceHint", "place id"), 150.f, [this](const FString& T) { DraftPlaceRef = T; }))
 		];
 		Fields->AddSlot().AutoHeight().Padding(FMargin(0.f, 0.f, 0.f, 3.f))
@@ -2291,8 +2298,10 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatRow(const FTheatreRouteMar
 			Line1
 		];
 
-	// Line 2: the kind's key value (turn amount / look target / seat), only for kinds that have one.
-	if (Beat.Kind == TEXT("turn") || Beat.Kind == TEXT("lookAt") || Beat.Kind == TEXT("sitOn"))
+	// Line 2: the kind's key value (turn amount / look target / seat), only for kinds that have one. 2026-11-11: a fall's "already down"
+	// pill, only where it is offered (a fall on START, or one already set so it can be cleared) - every other fall row is unchanged.
+	if (Beat.Kind == TEXT("turn") || Beat.Kind == TEXT("lookAt") || Beat.Kind == TEXT("sitOn")
+		|| (Beat.Kind == TEXT("fall") && (Mark.Index == 0 || Beat.bAlreadyDown)))
 	{
 		Content->AddSlot().AutoHeight().Padding(FMargin(0.f, 3.f, 0.f, 0.f))[ MakeBeatKeyValue(Mark, Beat) ];
 	}
@@ -2572,6 +2581,20 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeBeatKeyValue(const FTheatreRou
 			}
 		}
 	}
+	else if (Beat.Kind == TEXT("fall"))
+	{
+		// 2026-11-11 "already down": offered on a fall on START (or wherever it is already set, so it can be cleared). Valid only as the one beat
+		// of a take's lone START mark - anywhere else the take reads INVALID (FALL_ALREADY_DOWN_NOT_START), never refused here.
+		if (Mark.Index == 0 || Beat.bAlreadyDown)
+		{
+			Fields->AddSlot()
+			[
+				MakePill(LOCTEXT("BeatAlreadyDown", "already down"),
+					LOCTEXT("BeatAlreadyDownTip", "Already down: the character is lying on the ground from the shot's first frame (the fall happens before the shot starts). Works only when the fall is the only beat on the START mark of a take with no other marks."),
+					[this, MarkName, BeatName, bOn = Beat.bAlreadyDown]() { ToggleBeatFlag(MarkName, BeatName, TEXT("already_down"), !bOn); }, true, Beat.bAlreadyDown)
+			];
+		}
+	}
 	else if (Beat.Kind == TEXT("lookAt"))
 	{
 		Fields->AddSlot()
@@ -2717,6 +2740,10 @@ void STheatreBlockingActorTab::AddBeat(const FString& MarkName, const FString& K
 		DraftPlaceRef.Reset();
 		DraftSlot = TEXT("0");
 		RequestRebuild();
+		if (Kind == TEXT("sitOn"))
+		{
+			PickSeat(MarkName); // the usual way in: click the seat (the draft's typed place id stays as the fallback)
+		}
 		return;
 	}
 	const TSharedRef<FJsonObject> Kw = NewKw(MarkName);
@@ -2767,6 +2794,66 @@ void STheatreBlockingActorTab::CommitDraft(const FString& MarkName)
 	DraftMark.Reset();
 	Submit(TEXT("animlib.add_route_beat"), Kw, FText::Format(LOCTEXT("AddDraftBeatLabel", "Add {0} beat to {1}"), FText::FromString(Kind), FText::FromString(MarkName)));
 	RequestRebuild();
+}
+
+void STheatreBlockingActorTab::PickSeat(const FString& MarkName)
+{
+	UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	if (!S || S->GetSelectedTakePath().IsEmpty())
+	{
+		return;
+	}
+	const FString TakePath = S->GetSelectedTakePath();
+	FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+	const TWeakPtr<STheatreBlockingActorTab> WeakTab = StaticCastSharedRef<STheatreBlockingActorTab>(AsShared());
+	const FText Prompt = FText::Format(LOCTEXT("PickSeatPrompt", "Click the seat for {0} (a bench, chair, ledge...): where you click is where the character sits. Esc cancels."),
+		FText::FromString(MarkName));
+	const bool bArmed = Mode && Mode->ArmPrimPick(Prompt, FString::Printf(TEXT("routeSit|%s"), *MarkName),
+		[TakePath, MarkName, WeakTab](const FString& SeatPath)
+		{
+			WriteSit(TakePath, MarkName, SeatPath);
+			if (const TSharedPtr<STheatreBlockingActorTab> Tab = WeakTab.Pin())
+			{
+				if (Tab->DraftMark == MarkName && Tab->DraftKind == TEXT("sitOn"))
+				{
+					Tab->DraftKind.Reset();
+					Tab->DraftMark.Reset();
+					Tab->RequestRebuild();
+				}
+			}
+		});
+	if (!bArmed)
+	{
+		S->ReportInputError(TEXT("The seat pick could not start: choreoGRAPH is not active."));
+	}
+}
+
+void STheatreBlockingActorTab::WriteSit(const FString& TakePath, const FString& MarkName, const FString& SeatPath)
+{
+	UTheatreRouteEditService* Service = UTheatreRouteEditService::Get();
+	const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+	if (!Service)
+	{
+		return;
+	}
+	if (Service->GetSelectedTakePath() != TakePath)
+	{
+		Service->ReportInputError(TEXT("The selected Route take changed while the seat was being picked; nothing was written."));
+		return;
+	}
+	const TOptional<FVector> Hit = Mode ? Mode->GetLastPrimPickHit() : TOptional<FVector>();
+	if (!Hit.IsSet())
+	{
+		Service->ReportInputError(FString::Printf(TEXT("Could not tell where the click hit %s - click on the seat surface itself."), *TabObstacleName(SeatPath)));
+		return;
+	}
+	UE_LOG(LogTemp, Display, TEXT("[blocking] sit at %s: seat %s, clicked at %s"), *MarkName, *SeatPath, *Hit->ToString());
+	const TSharedRef<FJsonObject> Kw = NewKw(MarkName);
+	Kw->SetStringField(TEXT("take_path"), TakePath);
+	Kw->SetStringField(TEXT("anchor_prim_path"), SeatPath);
+	Kw->SetArrayField(TEXT("location"), TArray<TSharedPtr<FJsonValue>>{ JNum(Hit->X), JNum(Hit->Y), JNum(Hit->Z) });
+	Service->SubmitEdit(TEXT("animlib.add_route_sit"), Kw,
+		FText::FromString(FString::Printf(TEXT("Sit on %s at %s"), *TabObstacleName(SeatPath), *MarkName)));
 }
 
 void STheatreBlockingActorTab::DeleteBeat(const FString& MarkName, const FString& BeatName)

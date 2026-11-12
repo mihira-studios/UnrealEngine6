@@ -41,6 +41,10 @@ namespace TheatreRouteTiming
 	struct FBeatInput;
 	struct FBeatClip;
 }
+namespace TheatreRouteMontage
+{
+	struct FMontageFacts;
+}
 
 namespace TheatreBeatClips
 {
@@ -132,7 +136,8 @@ namespace TheatreBeatClips
 	 *  TheatreUpperBody::ParseUpperCatalogue validates it) and any key starting with '_' (a note, never read - stream A's "_proposal").
 	 *  Under beats.<kind> only "clips", except beats.perform, which may also carry "additiveClips" and "laterRootMotion" (stream A's
 	 *  proposal: lists of object paths, informational - the asset's own additive flag is what plays; laterRootMotion clips are NOT in
-	 *  "clips" and never play as a perform). */
+	 *  "clips" and never play as a perform). beats.sitOn (2026-11-11) is the bench catalogue {into, idle, out}: only its shape is checked here,
+	 *  TheatreRouteSit::ParseSitCatalogue validates it; it never enters ClipsByKind, so CanonicalBeatClipListText is unchanged by it. */
 	bool ParseClipList(const FString& Json, const FString& PathForMessages, FClipList& Out, FString& OutError);
 
 	/** Reads + parses ClipListPath(). */
@@ -167,6 +172,11 @@ namespace TheatreBeatClips
 
 	/** THE resolver (TheatreRouteTiming::FAnimClipResolver): list -> selection -> playable montage -> facts -> kind rules. */
 	bool ResolveBeatClip(const TheatreRouteTiming::FBeatInput& Beat, TheatreRouteTiming::FBeatClip& OutClip, FString& OutWhyNot);
+
+	/** The traversal planner's bone recipe (root motion extracted on the clip's own skeleton, then carried by the clip's root motion from
+	 *  pos 0): Bones at montage time T in the clip's POS-0 ROOT FRAME, no mesh, no AnimInstance. Shared with the sit (TheatreRouteSit), so the
+	 *  preview - which has no proxy - and the bake read the same numbers. False when a bone is missing. Game thread. */
+	bool EvalBonesInStartFrame(const TheatreRouteMontage::FMontageFacts& M, float T, const TArray<FName>& Bones, FVector& OutRoot, TArray<FVector>& OutBones);
 
 	// =========================================================================================================================
 	// TRAVERSAL CLIPS (doc 89a, slice X2) - the leg-event clips (vault / hurdle / mantle / climb). Kept apart from the beat functions
@@ -271,6 +281,11 @@ namespace TheatreBeatClips
 		 *  Both multiplied by |RateScale| into play time (a clip played faster covers its distance in less play time). */
 		double EntrySpeedCmS = 0.0;
 		double ExitSpeedCmS = 0.0;
+		/** 2026-11-11 (vault-then-drop): the root's velocity AT the hand-back (StopSeconds), play-time cm/s in the pos-0 root frame -
+		 *  the root's travel over the last GRootSampleSeconds of montage time before StopSeconds, times |RateScale|. Horizontal AND
+		 *  vertical: the seed of the fall a vault / hurdle over a lower far side hands to (TheatreRouteJump::PlanVaultDrop). Read for
+		 *  every clip; nothing else uses it. */
+		FVector HandBackVelocityCs = FVector::ZeroVector;
 		/** 2026-10-14 (the sc_02 sh002 hurdle): the LAST BackLedge / BackFloor warp window that ends at or before StopSeconds (NAME_None =
 		 *  none: the landing is measured from the front ledge, as before). The bake warps it (TheatreRouteMontage::BuildWarpTargets), so
 		 *  the root leaves that window ON the real back ledge / back floor - MakeTraversalGeometry measures the landing from there. */

@@ -832,8 +832,9 @@ bool FRouteTimingPlaybackRefusalsTest::RunTest(const FString&)
 	FBeatInput LookAround = Beat(TEXT("lookAround"));
 	LookAround.DurationSeconds = 2.0; // "timed" - and still refused: holding still for 2 s would be a fake
 	Refuses(TEXT("lookAround with a duration"), MidPlan({ Idle(1.0), LookAround }, 0.0), TEXT("montage"));
-	Refuses(TEXT("sitOn"), MidPlan({ Beat(TEXT("sitOn")) }, 0.0), TEXT("montage"));
-	Refuses(TEXT("standUp"), MidPlan({ Beat(TEXT("standUp")) }, 0.0), TEXT("montage"));
+	// 2026-11-11 (sitOn S3): a sit anywhere but the GOAL's last beat needs stand-up (not built); stand-up itself is not built.
+	Refuses(TEXT("sitOn mid-route"), MidPlan({ Beat(TEXT("sitOn")) }, 0.0), TEXT("stand-up"));
+	Refuses(TEXT("standUp"), MidPlan({ Beat(TEXT("standUp")) }, 0.0), TEXT("not built yet"));
 	Refuses(TEXT("lookAt"), MidPlan({ Beat(TEXT("lookAt")) }, 0.0), TEXT("S4"));
 	Refuses(TEXT("moment"), MidPlan({ Beat(TEXT("moment")) }, 0.0), TEXT("island"));
 	Refuses(TEXT("faceDirection, no arrival heading"), MidPlan({ FaceYaw(90.0) }, TOptional<double>()), TEXT("arriv"));
@@ -935,13 +936,13 @@ bool FRouteTimingPlaybackLookAroundTest::RunTest(const FString&)
 	TestFalse(TEXT("no clip: refused"), BuildPlaySteps(MidPlan({ NoClip }, 0.0), TestTurnRateDegS, Steps, Refusal));
 	TestTrue(TEXT("no clip: says no clip was resolved"), Refusal.Contains(TEXT("no animation clip was resolved")));
 
-	// sitOn / standUp stay refused even when a clip resolves (they need the root-owning mode, doc 84 steps 7-9).
+	// standUp stays refused even when a clip resolves (doc 84 step 9, S4/S5 - not built).
 	FOptions Any = Options();
 	Any.ResolveAnimClip = [](const FBeatInput&, FBeatClip& OutClip, FString&) { OutClip.ObjectPath = TEXT("/Game/A.A"); OutClip.Seconds = 2.0; return true; };
 	TArray<FMarkInput> SitMarks = Take({ Beat(TEXT("standUp")) });
 	SitMarks[1].ArrivalYawDeg = 0.0;
 	TestFalse(TEXT("standUp with a clip: still refused"), BuildPlaySteps(PlanTake(SitMarks, Any).Marks[1], TestTurnRateDegS, Steps, Refusal));
-	TestTrue(TEXT("standUp: names the root-owning montage"), Refusal.Contains(TEXT("root-owning montage")));
+	TestTrue(TEXT("standUp: says standing up is not built"), Refusal.Contains(TEXT("standing up")));
 	return true;
 }
 

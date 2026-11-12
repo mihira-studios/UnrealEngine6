@@ -679,8 +679,9 @@ namespace TheatreUpperBody
 			{
 				if (Field.Key == TEXT("additive"))
 				{
+					// EJson::Boolean only: FJsonValueNumber::TryGetBool accepts any number (1 -> true), which would let "additive": 1 through.
 					bool b = false;
-					if (!Field.Value.IsValid() || !Field.Value->TryGetBool(b))
+					if (!Field.Value.IsValid() || Field.Value->Type != EJson::Boolean || !Field.Value->TryGetBool(b))
 					{
 						Why = FString::Printf(TEXT("%s.additive must be true or false"), *Where);
 						return false;
@@ -936,6 +937,21 @@ namespace TheatreUpperBody
 	// the rifle
 	// =================================================================================================================================
 
+	FVector PyBoneVectorToUe(const FVector& V)
+	{
+		return FVector(V.X, -V.Z, V.Y);
+	}
+
+	FTransform PyBoneBasisToUe(const FTransform& InPy)
+	{
+		// A frame expressed in the Python bone basis -> the same frame in UE's bone frame: its origin and its three axes, each
+		// turned by PyBoneVectorToUe (a proper rotation, det +1, so the frame stays right-handed in UE's sense).
+		const FVector X = PyBoneVectorToUe(InPy.GetUnitAxis(EAxis::X));
+		const FVector Y = PyBoneVectorToUe(InPy.GetUnitAxis(EAxis::Y));
+		const FVector Z = PyBoneVectorToUe(InPy.GetUnitAxis(EAxis::Z));
+		return FTransform(FMatrix(X, Y, Z, FVector::ZeroVector).ToQuat(), PyBoneVectorToUe(InPy.GetLocation()), InPy.GetScale3D());
+	}
+
 	bool ParseWeaponJson(const TArray<TSharedPtr<FJsonValue>>& Rows, FWeapon& Out, FString& OutError)
 	{
 		Out = FWeapon();
@@ -974,8 +990,35 @@ namespace TheatreUpperBody
 					OutError = FString::Printf(TEXT("upper_weapon %s: foregrip must be [x, y, z] and grip {location, forward, right, up}"), *Out.Prop);
 					return false;
 				}
+				// The grip arrives in the Python hold code's bone basis (animlib._route_holds._joint_to_bone: the joint frame as read
+				// through USD). UE's actual bone frame - the one WeaponHandWorld (the capture mesh's socket) and the rig use - is that
+				// basis turned 90 deg about the bone's X: v_ue = (x, -z, y) of v_py. MEASURED 2026-11-11 (8 finger bases per hand, the
+				// recorded skeleton vs Lyra's UE5 clip on the same skeleton: 0.0 deg). Without it the support point and hand turned
+				// 90 deg about the weapon hand's X (the lead saw the wrist through the handguard, then the palm over it).
+				Grip = PyBoneBasisToUe(Grip);
 				// The prop's frame in the weapon hand's bone frame (the grip), applied to the support point in the prop's frame.
 				Out.SupportPointInHandCm = Grip.TransformPosition(FVector(C[0], C[1], C[2]));
+				// 2026-11-11: the support hand's orientation on the prop, when the prop has one (both axes or neither).
+				FVector Axes[2];
+				bool bFrame = true;
+				const TCHAR* const Names[2] = { TEXT("foregrip_forward"), TEXT("foregrip_up") };
+				for (int32 A = 0; A < 2 && bFrame; ++A)
+				{
+					const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
+					double V[3] = { 0.0, 0.0, 0.0 };
+					bFrame = R->TryGetArrayField(Names[A], Arr) && Arr && Arr->Num() == 3;
+					for (int32 I = 0; bFrame && I < 3; ++I)
+					{
+						bFrame = (*Arr)[I].IsValid() && (*Arr)[I]->TryGetNumber(V[I]) && FMath::IsFinite(V[I]);
+					}
+					Axes[A] = FVector(V[0], V[1], V[2]);
+					bFrame = bFrame && !Axes[A].IsNearlyZero();
+				}
+				if (bFrame)
+				{
+					const FQuat OnProp = FRotationMatrix::MakeFromXZ(Axes[0], Axes[1]).ToQuat();
+					Out.SupportRotInHand = (Grip.GetRotation() * OnProp).GetNormalized();
+				}
 			}
 			return true; // the first held weapon (one hold per shot, doc 99 D3)
 		}
@@ -1067,7 +1110,10 @@ namespace TheatreUpperBody
 				// The support hand on the weapon's foregrip: a POINT (the prop's theatre:hold:foregrip, through the grip), with the wrist
 				// kept straight on its forearm (no hand orientation is authored - the gesture rule).
 				const int32 Support = Track.Weapon.WeaponHand == EHand::Left ? 1 : 0;
-				const FVector GoalWorld = In.WeaponHandWorld.TransformPosition(*Track.Weapon.SupportPointInHandCm);
+				// The point is where the VISIBLE hand must be (the prop follows the visible weapon hand); the rig moves the SIM hand,
+				// so aim the sim hand off by the retarget's visible-minus-sim offset (2026-11-11).
+				const FVector GoalWorld = In.WeaponHandWorld.TransformPosition(*Track.Weapon.SupportPointInHandCm)
+					- (In.bHasSupportRetargetDelta ? In.SupportVisibleMinusSimWorld : FVector::ZeroVector);
 				double Moved = 0.0;
 				const FVector GoalCs = ClampToEnvelope(In.MeshToWorld.InverseTransformPosition(GoalWorld), ReachOf(In, Support), Moved);
 				if (Moved > GClampReportCm)
@@ -1077,7 +1123,12 @@ namespace TheatreUpperBody
 					Note.MovedCm = Moved;
 					Pose.Clamps.Add(Note);
 				}
-				Pose.HandGoal[Support] = FTransform(In.Bones.LowerArm[Support].GetRotation() * Track.HandRefLocal[Support], GoalCs);
+				// 2026-11-11: the prop's own hand orientation when it has one (the palm wraps the foregrip as Lyra's clip has it);
+				// otherwise the wrist stays straight on its forearm.
+				const FQuat GoalRot = Track.Weapon.SupportRotInHand.IsSet()
+					? In.MeshToWorld.InverseTransformRotation(In.WeaponHandWorld.GetRotation() * *Track.Weapon.SupportRotInHand)
+					: In.Bones.LowerArm[Support].GetRotation() * Track.HandRefLocal[Support];
+				Pose.HandGoal[Support] = FTransform(GoalRot, GoalCs);
 				Pose.HandAlpha[Support] = static_cast<float>(W);
 			}
 		}

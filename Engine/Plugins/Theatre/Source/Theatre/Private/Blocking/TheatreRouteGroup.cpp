@@ -7,6 +7,7 @@
 #include "Actors/TheatreGhostActor.h"
 #include "Blocking/TheatreMarkStyle.h"
 #include "Blocking/TheatreRouteButtons.h"
+#include "Blocking/TheatreRouteSit.h"
 #include "Blocking/TheatreRouteTiming.h"
 #include "Blocking/TheatreRouteTraversal.h"
 #include "ITheatreViewportService.h"
@@ -2179,6 +2180,7 @@ void UTheatreRouteGroupService::ReadQueuedNow()
 		Kwargs->SetStringField(TEXT("stage_path"), StagePath);
 		Kwargs->SetStringField(TEXT("shot"), ShotId);
 		Kwargs->SetStringField(TEXT("take_path"), M.TakePath);
+		TheatreRouteSit::AddProbedKwarg(*Kwargs, StagePath, ShotId); // sitOn S1: the projection's seat heights (nothing without sits)
 
 		check(GUndo == nullptr && !GIsTransacting);
 		const double T0 = FPlatformTime::Seconds();
@@ -2666,6 +2668,7 @@ bool UTheatreRouteGroupService::ReadAndPreviewTake(const FString& TakePath, FThe
 	Kwargs->SetStringField(TEXT("stage_path"), StagePath);
 	Kwargs->SetStringField(TEXT("shot"), ShotId);
 	Kwargs->SetStringField(TEXT("take_path"), TakePath);
+	TheatreRouteSit::AddProbedKwarg(*Kwargs, StagePath, ShotId); // sitOn S1: the projection's seat heights (nothing without sits)
 	TSharedPtr<FJsonValue> Result;
 	FString PyError;
 	if (!TheatreGenAnim::CallPython(TEXT("querylib.get_route_take"), Kwargs, Result, PyError) || !UTheatreRouteEditService::ParseTakeView(RgsAsObject(Result), OutView))
@@ -3308,14 +3311,14 @@ namespace
 	 *  victim; the solve preview's own IsStandingPairTake rule, answered with standing_take true), as UTheatreRouteEditService::SchedulePreview. */
 	bool RgsPreviewable(const FTheatreRouteGroupMember& M)
 	{
-		// Doc 95 "As built (beats after a get-up)": the one shape rule (the takedown may be followed by turn / idle / look around).
-		TArray<FString> StandingKinds;
+		// The one standing-take rule (TheatreRouteTiming::IsStandingTakeBeats, 2026-11-11: no beats, only in-place beats, or the doc 95 victim).
+		TArray<TheatreRouteTiming::FStandingBeat> StandingBeats;
 		for (const FTheatreRouteBeatView& B : M.View.Marks.Num() == 1 ? M.View.Marks[0].Beats : TArray<FTheatreRouteBeatView>())
 		{
-			StandingKinds.Add(B.Kind);
+			StandingBeats.Add({ B.Kind, !B.Target.IsEmpty() });
 		}
-		const bool bStandingPairTake = M.View.Marks.Num() == 1 && TheatreRouteTiming::IsStandingPairBeatKinds(StandingKinds);
-		return !M.TakePath.IsEmpty() && M.View.bValid && M.View.Body == TEXT("character") && (M.View.Marks.Num() >= 2 || bStandingPairTake);
+		const bool bStandingTake = M.View.Marks.Num() == 1 && TheatreRouteTiming::IsStandingTakeBeats(StandingBeats);
+		return !M.TakePath.IsEmpty() && M.View.bValid && M.View.Body == TEXT("character") && (M.View.Marks.Num() >= 2 || bStandingTake);
 	}
 }
 

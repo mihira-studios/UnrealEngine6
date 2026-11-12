@@ -45,6 +45,7 @@ struct FTheatreRoutePreviewKept;
 struct FTheatreRouteCommitOutcome;
 class AUsdStageActor;
 class ATheatreCharacterProxy;
+class UAnimInstance;
 class UTheatreNavDriverComponent;
 /** B2 S6: the baker's shot-sim client adapter (file-local in TheatreGenAnimBaker.cpp, implements the module-private IShotSimClient). */
 class FGenAnimBakeSimClient;
@@ -138,6 +139,31 @@ namespace TheatreGenAnim
 
 	/** True when a recorded Route fingerprint carries the doc 108 part (";upper="). */
 	THEATRE_API bool RouteFingerprintHasUpper(const FString& Fingerprint);
+
+	/** Fall v1 (stays down, 2026-11-11): Fingerprint + ";fall=<GRouteFallCodeVersion>" when bFall (the take baked a fall beat), else
+	 *  Fingerprint unchanged. Appended LAST (after the upper part), so every take without a fall keeps its exact string. The projection
+	 *  recomputes it when the record carries it (RouteFingerprintHasFall). */
+	THEATRE_API FString WithRouteFallPart(const FString& Fingerprint, bool bFall);
+
+	/** True when a recorded Route fingerprint carries the fall part (";fall="). */
+	THEATRE_API bool RouteFingerprintHasFall(const FString& Fingerprint);
+
+	/** 2026-11-11: Fingerprint + ";vaultdrop=<GRouteVaultDropCodeVersion>" when bVaultDrop (the take baked at least one vault / hurdle over a
+	 *  lower far side), else Fingerprint unchanged. Appended LAST (after the fall part), so every other take keeps its exact string. The
+	 *  projection recomputes it when the record carries it (RouteFingerprintHasVaultDrop). */
+	THEATRE_API FString WithRouteVaultDropPart(const FString& Fingerprint, bool bVaultDrop);
+
+	/** True when a recorded Route fingerprint carries the vault-then-drop part (";vaultdrop="). */
+	THEATRE_API bool RouteFingerprintHasVaultDrop(const FString& Fingerprint);
+
+	/** 2026-11-11 (choreoGRAPH sitOn, S3): Fingerprint + ";sit=<SitValue>" when bSit (the take baked a sit), else Fingerprint unchanged.
+	 *  SitValue = TheatreRouteSit::SitFingerprintValue (the sit code version, the PrecomputedWarp engine-edit marker, the bench catalogue's
+	 *  md5). Appended LAST (after the vault-then-drop part), so every other take keeps its exact string. The projection recomputes it when
+	 *  the record carries it (RouteFingerprintHasSit). */
+	THEATRE_API FString WithRouteSitPart(const FString& Fingerprint, bool bSit, const FString& SitValue);
+
+	/** True when a recorded Route fingerprint carries the sit part (";sit="). */
+	THEATRE_API bool RouteFingerprintHasSit(const FString& Fingerprint);
 
 	/** CompareSolverFingerprints' answer. */
 	struct FSolverDrift
@@ -437,6 +463,12 @@ private:
 	 *  GOAL reached on the landing, landing-as-arrival (the mark's queue begins on this step), or the rest of the solved path requested
 	 *  from the feet. TraversalIndex indexes the run's traversals; Actor / Driver are the run's proxy parts. False + OutAbortReason = abort. */
 	bool WalkOnFromHandBack(int32 RunIndex, int32 Step, int32 TraversalIndex, ATheatreCharacterProxy* Actor, UTheatreNavDriverComponent* Driver,
+		FString& OutAbortReason);
+	/** 2026-11-11 VAULT-THEN-DROP (SimTraversalStep's clip branch, the active traversal only): while the clip plays toward C, nothing; on
+	 *  the planned hand-off step (hand-off + ClipSteps, or earlier if the clip stopped by itself - logged) the clip is stopped with its
+	 *  own blend-out, the consumer lets go of the root, and the jump owner flies the fall (TheatreRouteJump::ReplanFromTakeOff from the
+	 *  real feet with the planned N; seam InAir). False + OutAbortReason = abort. */
+	bool VaultDropToFall(int32 RunIndex, int32 Step, UAnimInstance* Anim, ATheatreCharacterProxy* Actor, UTheatreNavDriverComponent* Driver,
 		FString& OutAbortReason);
 	void OnCancelEvent(const TCHAR* Why);
 

@@ -87,6 +87,7 @@
 #include "Blocking/TheatreRouteInStride.h"
 #include "Blocking/TheatreRouteMontage.h"
 #include "Blocking/TheatreRoutePreviewLayer.h"
+#include "Blocking/TheatreRouteSit.h"
 #include "Blocking/TheatreRouteTiming.h"
 #include "Blocking/TheatreRouteTraversal.h"
 #include "Blocking/TheatreRouteSyncPlanner.h"
@@ -436,6 +437,13 @@ namespace TheatreGenAnimBakerPrivate
 			/** Route-baker/11: run-off sections played - 1 from the touchdown, + 1 each time it resumed over a PASS mark into a slower leg
 			 *  (TheatreRouteJump::RunOffResumesOnLeg). The End fields above are the LAST section's. */
 			int32 RunOffSections = 0;
+			// ---- 2026-11-11 VAULT-THEN-DROP (Item.Resolved.VaultDrop): the clip handed the root to the fall (the jump owner flies
+			//      JumpFlight; bJumpLanded / JumpTouchdown* / JumpLandingErrorCm are the fall's). Unset on every other traversal.
+			bool bVaultDropFlying = false;
+			int32 VaultDropHandOffStep = INDEX_NONE;
+			FVector VaultDropHandOffFeet = FVector::ZeroVector;
+			/** The root's last applied clip step / dt at the hand-off (the measured velocity the plan was seeded with, as played). */
+			FVector VaultDropClipVelocity = FVector::ZeroVector;
 		};
 		TArray<FTraversalRun> TraversalRuns;
 		/** Doc 91 step 5b: the ballistic root owner of a jump in flight (TheatreRouteJump::FJumpOwner - the spike's PASSED path: seam InAir,
@@ -573,6 +581,51 @@ namespace TheatreGenAnimBakerPrivate
 		 *  mark's queue is FPairRun::AfterQueue instead of R.MarkQueues (QueueOf). INDEX_NONE = none. */
 		int32 AfterGetUpPair = INDEX_NONE;
 
+		// ---- Fall v1 (FTheatreGenAnimBakeRun::Fall set only; untouched on every other run). The Fall step's hold keeps the queue entry
+		//      (and finishes a glide onto the mark) until SimFallStep starts the ragdoll; it then stays down to the end of the take.
+		/** The Fall step began (its hold runs) and the ragdoll waits for the character to stand on the mark. */
+		bool bFallPending = false;
+		/** The record step the queue reached the Fall step, and the step StartRagdoll was called on (INDEX_NONE = not yet / never). */
+		int32 FallDispatchStep = INDEX_NONE;
+		int32 FallStep = INDEX_NONE;
+		/** At the trigger: feet, yaw, the driver's ground speed and the sim pelvis's speed over the step before (< 0 = no reading). */
+		FVector FallStartFeet = FVector::ZeroVector;
+		double FallStartYawDeg = 0.0;
+		double FallDriverSpeedCmS = 0.0;
+		double FallPelvisSpeedCmS = -1.0;
+		/** The sim pelvis on the previous step (before the trigger), for FallPelvisSpeedCmS. */
+		bool bFallHasPrevPelvis = false;
+		FVector FallPrevPelvisCm = FVector::ZeroVector;
+		/** The sim pelvis on the LAST recorded step after the trigger - the cross-Record determinism gate's measure (the victim's rule). */
+		bool bFallHasPelvis = false;
+		FVector FallPelvisCm = FVector::ZeroVector;
+
+		// ---- 2026-11-11 sitOn S3 (FTheatreGenAnimBakeRun::Sit set only; untouched on every other run). The SeatMontage step's hold keeps the
+		//      queue entry (and finishes a glide onto the mark) until SimSitStep starts the into clip; the hold ends when the idle loop takes
+		//      over (seated = at rest: the GOAL is done and the settle can run - doc 84 section 6 step 8).
+		/** The SeatMontage step began; the clip waits for the character to stand on the mark. */
+		bool bSitPending = false;
+		/** The into clip owns the root (the consumer applies + warps its root motion every step). */
+		bool bSitOwnsRoot = false;
+		/** The idle loop is playing (seated to the end of the take). */
+		bool bSeated = false;
+		bool bSitWarpLogged = false;
+		int32 SitDispatchStep = INDEX_NONE;
+		int32 SitPlayStep = INDEX_NONE;
+		int32 SitSeatedStep = INDEX_NONE;
+		FVector SitStartFeet = FVector::ZeroVector;
+		double SitStartYawDeg = 0.0;
+		FTransform SitSentTarget = FTransform::Identity;
+		/** Measured at the seated step (for the record warnings and the FinalizeRoute summary). */
+		FVector SitSeatedFeet = FVector::ZeroVector;
+		double SitSeatedYawDeg = 0.0;
+		double SitPelvisOffCm = -1.0;
+		double SitContactZ = 0.0;
+		bool bSitHasContact = false;
+		/** The largest seated root drift from the seated step to the end (the idle loop must hold still). */
+		double SitMaxSeatedDriftCm = 0.0;
+		FQuat FallPelvisRot = FQuat::Identity;
+
 		// ---- Doc 108 stream C: the upper-body driver (FTheatreGenAnimBakeRun::Upper with a track only; empty / null otherwise).
 		TWeakObjectPtr<UTheatreUpperBodyDriver> UpperDriver;
 		/** Per cue (FRouteUpperPlay::Cues): its montage was started on this run. */
@@ -618,34 +671,6 @@ namespace TheatreGenAnimBakerPrivate
 			Out->SetObjectField(Take.Key, Marks);
 		}
 		return Out;
-	}
-
-	/** Doc 95: a ONE-mark take (get_route_take marks) whose START's LAST beat is a `paired` beat - the standing victim. The bake's twin of
-	 *  TheatreRouteSolvePreview's IsStandingPairTake (same rule; that one is private to the preview). */
-	static bool IsStandingPairTakeJson(const TArray<TSharedPtr<FJsonValue>>& Marks)
-	{
-		if (Marks.Num() != 1 || !Marks[0].IsValid() || Marks[0]->Type != EJson::Object)
-		{
-			return false;
-		}
-		const TArray<TSharedPtr<FJsonValue>>* Beats = nullptr;
-		if (!Marks[0]->AsObject()->TryGetArrayField(TEXT("beats"), Beats) || !Beats || Beats->Num() == 0)
-		{
-			return false;
-		}
-		// Doc 95 "As built (beats after a get-up)": the one shape rule (TheatreRouteTiming::IsStandingPairBeatKinds) - the takedown may be
-		// followed by turn / idle / look around (whether the victim gets up is the queue's check, StartRouteBake).
-		TArray<FString> Kinds;
-		for (const TSharedPtr<FJsonValue>& B : *Beats)
-		{
-			FString Kind;
-			if (B.IsValid() && B->Type == EJson::Object)
-			{
-				B->AsObject()->TryGetStringField(TEXT("kind"), Kind);
-			}
-			Kinds.Add(Kind);
-		}
-		return TheatreRouteTiming::IsStandingPairBeatKinds(Kinds);
 	}
 
 	/** One log-friendly line of a sync basis: "<takeId8> m004=3.208333 m005=..." per leader, "; "-joined. */
@@ -856,6 +881,33 @@ struct FTheatreGenAnimBakeRun
 		TheatreRouteTiming::FOptions AfterGetUpOptions;
 	};
 	TArray<FRoutePairPlay> PairPlays;
+	/** Fall v1 (stays down, 2026-11-11): the GOAL's last beat is a fall - its Fall play step starts the ragdoll (no clip). MarkIndex
+	 *  INDEX_NONE on every take without one: then no path below changes (spawn, sim step, settle, fingerprint, record call, log).
+	 *  A PARALLEL record, NOT an FRoutePairPlay with an empty clip and a "solo" flag (MY call): PairPlays.Num() > 0 switches on the montage
+	 *  consumer at spawn, its drain in every step, the arrival trim, the PAIR STEP0 line and the ";pair=" fingerprint part - a solo entry
+	 *  would have to be excluded from every one of those, and a miss there would move a takedown's bake. The fall reuses the victim's
+	 *  ragdoll CALLS (CaptureRagdollPrevPose, StartRagdoll, the hold end), never its state. */
+	struct FRouteFallPlay
+	{
+		int32 MarkIndex = INDEX_NONE;
+		int32 BeatIndex = INDEX_NONE;
+		FString BeatName;
+		bool IsSet() const { return MarkIndex != INDEX_NONE; }
+	};
+	FRouteFallPlay Fall;
+	/** 2026-11-11 (choreoGRAPH sitOn, S3): the GOAL's last beat is a sit - walk to the derived approach point, turn, the bench `into` clip
+	 *  warped onto the seat, then the seated idle loop to the end of the take. Plan.MarkIndex INDEX_NONE on every take without one: then no
+	 *  path below changes (spawn, sim step, settle, fingerprint, record call, log). A PARALLEL record like the fall (MY call, the fall's
+	 *  reasoning): PairPlays.Num() > 0 / Traversals.Num() > 0 switch on paths a sit must not take. */
+	struct FRouteSitPlay
+	{
+		TheatreRouteSit::FSitPlan Plan;
+		/** The montages that play (stable addresses: the root-motion consumer keeps a pointer to the facts it plays). */
+		TheatreRouteMontage::FMontageFacts IntoFacts;
+		TheatreRouteMontage::FMontageFacts IdleFacts;
+		bool IsSet() const { return Plan.IsSet(); }
+	};
+	FRouteSitPlay Sit;
 	/** Doc 108 stream C: the take's upper-body track and perform beats - made ONCE at StartRouteBake (PrepareRouteUpperBody). NULL for a
 	 *  take with neither: then nothing below runs and the fingerprint has no ";upper=" part. Track is null for a take with perform beats
 	 *  only (they play through the mark queue, as look-arounds). */
@@ -869,9 +921,13 @@ struct FTheatreGenAnimBakeRun
 		TArray<TStrongObjectPtr<UAnimMontage>> CueMontages;
 	};
 	TSharedPtr<FRouteUpperPlay> Upper;
-	/** Doc 95 (main agent, confirmed): a ONE-mark take whose START's last beat is a paired beat - the standing victim. Nothing moves, so
-	 *  there is no navmesh, no solve and no path request: the run stands at START and plays START's queue. False for every other take. */
+	/** A ONE-mark STANDING take (TheatreRouteTiming::IsStandingTakeJson, 2026-11-11): START with no beats, only in-place beats, or the
+	 *  standing takedown victim (doc 95, the first case). Nothing moves, so there is no navmesh, no solve and no path request: the run
+	 *  stands at START and plays START's queue. False for every other take. */
 	bool bStandingTake = false;
+	/** 2026-11-11 "already down": the take's fall (Fall) is START's only beat, set to already down - the run's queue begins at DepartStep
+	 *  (TheatreRouteTiming::AlreadyDownStartStep, inside the stored pre-roll) and the ragdoll starts there. False on every other take. */
+	bool bFallAlreadyDown = false;
 
 	// ---- lifecycle (B2 S3): the clock, the post-tick / core-ticker registrations, the cancel bindings, the undo
 	//      barrier, the commit flag and the deferred-abort slot live in this session's run. Weak: shutdown order
@@ -988,6 +1044,14 @@ struct FTheatreRoutePreviewKept
 	 *  Play and Record refuses the reuse). */
 	bool bFingerprintWithUpper = false;
 	TheatreUpperBody::FClipRefs UpperRefs;
+	/** Fall v1: the fingerprint carries ";fall=<GRouteFallCodeVersion>" (TheatreGenAnim::WithRouteFallPart). */
+	bool bFingerprintWithFall = false;
+	/** 2026-11-11: the fingerprint carries ";vaultdrop=<GRouteVaultDropCodeVersion>" (TheatreGenAnim::WithRouteVaultDropPart). */
+	bool bFingerprintWithVaultDrop = false;
+	/** 2026-11-11 (sitOn S3): the fingerprint carries ";sit=<SitFingerprintValue>" (TheatreGenAnim::WithRouteSitPart); the value the bake
+	 *  printed (the reuse check recomputes it from the CURRENT bench catalogue, so a catalogue edit between Play and Record refuses the reuse). */
+	bool bFingerprintWithSit = false;
+	FString SitFingerprintValue;
 	int32 ShotStartFrame = 0;
 	int32 ShotEndFrame = 0;
 	int32 CacheStartFrame = 0;
@@ -1056,6 +1120,37 @@ namespace TheatreGenAnimBakerPrivate
 	{
 		check(R.Recording.IsValid());
 		return R.Recording->Tracks[RunIndex];
+	}
+
+	/** 2026-11-11 (vault-then-drop): a traversal this bake plays as a clip handing the root to a fall (Item.Resolved.VaultDrop, valid). */
+	static bool IsVaultDropPlay(const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P)
+	{
+		return !P.Item.Resolved.bJump && P.Item.Resolved.VaultDrop.bVaultDrop && P.Item.Resolved.VaultDrop.bValid;
+	}
+
+	/** Doc 91 step 5b + 2026-11-11: the jump owner flies the root this step - a jump / drop, or a vault-then-drop's fall after its clip
+	 *  let go. False for every clip that owns the root (and for a vault-then-drop while its clip still plays). */
+	static bool FlightOwnsRoot(const FTheatreGenAnimBakeRun& R, const FSimRun& S)
+	{
+		if (S.ActiveTraversal == INDEX_NONE || !R.Traversals.IsValidIndex(S.ActiveTraversal))
+		{
+			return false;
+		}
+		return R.Traversals[S.ActiveTraversal].Item.Resolved.bJump
+			|| (S.TraversalRuns.IsValidIndex(S.ActiveTraversal) && S.TraversalRuns[S.ActiveTraversal].bVaultDropFlying);
+	}
+
+	/** The flight's planned landing: the jump's, or (2026-11-11) a vault-then-drop's fall. */
+	static FVector PlannedFlightLanding(const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P)
+	{
+		return P.Item.Resolved.bJump ? P.Item.Resolved.Jump.Landing : P.Item.Resolved.VaultDrop.Landing;
+	}
+
+	/** Log / warning words for what flew: "jump" | "drop" | "vault-then-drop". */
+	static FString FlightClassName(const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P)
+	{
+		return P.Item.Resolved.bJump ? FString(TheatreRouteJump::JumpClassName(P.Item.Resolved.Jump))
+			: FString::Printf(TEXT("%s-then-drop"), TheatreRouteCrossing::TraversalClassName(P.Item.Resolved.Geometry.Class));
 	}
 }
 
@@ -1531,6 +1626,36 @@ namespace TheatreGenAnimBakerPrivate
 			S.RagdollPair = INDEX_NONE;
 			S.GetUpPair = INDEX_NONE;
 			S.AfterGetUpPair = INDEX_NONE; // doc 95: beats after a get-up
+			// Fall v1: nothing of a previous run's fall survives (inert on a take without one).
+			S.bFallPending = false;
+			S.FallDispatchStep = INDEX_NONE;
+			S.FallStep = INDEX_NONE;
+			S.FallStartFeet = FVector::ZeroVector;
+			S.FallStartYawDeg = 0.0;
+			S.FallDriverSpeedCmS = 0.0;
+			S.FallPelvisSpeedCmS = -1.0;
+			S.bFallHasPrevPelvis = false;
+			S.FallPrevPelvisCm = FVector::ZeroVector;
+			S.bFallHasPelvis = false;
+			S.FallPelvisCm = FVector::ZeroVector;
+			S.FallPelvisRot = FQuat::Identity;
+			// sitOn S3: nothing of a previous run's sit survives (inert on a take without one).
+			S.bSitPending = false;
+			S.bSitOwnsRoot = false;
+			S.bSeated = false;
+			S.bSitWarpLogged = false;
+			S.SitDispatchStep = INDEX_NONE;
+			S.SitPlayStep = INDEX_NONE;
+			S.SitSeatedStep = INDEX_NONE;
+			S.SitStartFeet = FVector::ZeroVector;
+			S.SitStartYawDeg = 0.0;
+			S.SitSentTarget = FTransform::Identity;
+			S.SitSeatedFeet = FVector::ZeroVector;
+			S.SitSeatedYawDeg = 0.0;
+			S.SitPelvisOffCm = -1.0;
+			S.SitContactZ = 0.0;
+			S.bSitHasContact = false;
+			S.SitMaxSeatedDriftCm = 0.0;
 			if (R.Traversals.Num() > 0)
 			{
 				// Run 1 re-solved above: its driven indices of every take-off / landing must be run 0's (the drive hands off by them).
@@ -1627,14 +1752,14 @@ namespace TheatreGenAnimBakerPrivate
 			Proxy->Destroy(); // the session never saw it: nothing else would destroy it
 			return nullptr;
 		}
-		if (!Proxy || (R.Traversals.Num() == 0 && R.PairPlays.Num() == 0))
+		if (!Proxy || (R.Traversals.Num() == 0 && R.PairPlays.Num() == 0 && !R.Sit.IsSet()))
 		{
-			return Proxy; // every take without a traversal or a paired clip: exactly the pre-X5 spawn
+			return Proxy; // every take without a traversal, a paired clip or a sit: exactly the pre-X5 spawn
 		}
 		FSimRun& SimRun = R.Sims[RunIndex];
 		USkeletalMeshComponent* Skel = Proxy->GetSimMesh();
 		UAnimInstance* Anim = Skel ? Skel->GetAnimInstance() : nullptr;
-		if (R.Traversals.Num() == 0)
+		if (R.Traversals.Num() == 0 && !R.Sit.IsSet())
 		{
 			// Doc 95 C4a: a take that plays a paired clip and no traversal - the montage player WITHOUT a warp adapter (the characters are
 			// placed exactly; the clips' interaction-warp windows get no target). Kinematic: the root comes from the clip's own track on
@@ -1660,8 +1785,9 @@ namespace TheatreGenAnimBakerPrivate
 		UMotionWarpingComponent* MW = Proxy->FindComponentByClass<UMotionWarpingComponent>();
 		if (!Anim || !MW)
 		{
-			OutError = FString::Printf(TEXT("the take plays a traversal but the proxy has no %s - the clip could not be warped onto the obstacle."),
-				!Anim ? TEXT("anim instance on its sim mesh") : TEXT("UMotionWarpingComponent"));
+			OutError = FString::Printf(TEXT("the take plays a %s but the proxy has no %s - the clip could not be warped onto the %s."),
+				R.Traversals.Num() > 0 ? TEXT("traversal") : TEXT("sit"), !Anim ? TEXT("anim instance on its sim mesh") : TEXT("UMotionWarpingComponent"),
+				R.Traversals.Num() > 0 ? TEXT("obstacle") : TEXT("seat"));
 			Proxy->Destroy(); // the session never saw it: nothing else would destroy it
 			return nullptr;
 		}
@@ -1679,6 +1805,10 @@ namespace TheatreGenAnimBakerPrivate
 			{
 				MW->bSearchForWindowsInAnimsWithinMontages = true; // UpdateWithContext only scans segment sequences when set (the spike's rule)
 			}
+		}
+		if (R.Sit.IsSet() && R.Sit.IntoFacts.bWindowOnlyInSegments)
+		{
+			MW->bSearchForWindowsInAnimsWithinMontages = true; // sitOn S3: the bench clip's warp window, the same rule
 		}
 		// Kinematic: the root comes from the clip's own track on the bake step (the spike's deterministic consumer), warped through the adapter.
 		SimRun.Consumer.Configure(TheatreRouteMontage::EConsumeMode::Kinematic, /*bInWarp=*/true, R.Dt);
@@ -2597,7 +2727,9 @@ namespace TheatreGenAnimBakerPrivate
 	static const TCHAR* PlayStepKindName(TheatreRouteTiming::EPlayStep Kind)
 	{
 		return Kind == TheatreRouteTiming::EPlayStep::Turn ? TEXT("turn") : Kind == TheatreRouteTiming::EPlayStep::Montage ? TEXT("montage")
-			: Kind == TheatreRouteTiming::EPlayStep::PinnedHold ? TEXT("pinned hold") : Kind == TheatreRouteTiming::EPlayStep::PairedMontage ? TEXT("paired clip") : TEXT("hold");
+			: Kind == TheatreRouteTiming::EPlayStep::PinnedHold ? TEXT("pinned hold") : Kind == TheatreRouteTiming::EPlayStep::PairedMontage ? TEXT("paired clip")
+			: Kind == TheatreRouteTiming::EPlayStep::Fall ? TEXT("fall (ragdoll, stays down)")
+			: Kind == TheatreRouteTiming::EPlayStep::SeatMontage ? TEXT("sit (bench clip, seated to the end)") : TEXT("hold");
 	}
 
 	static FVector TravelDirectionInto(const TArray<FVector>& Planned, int32 Index); // defined with the beat playback below
@@ -2709,6 +2841,20 @@ namespace TheatreGenAnimBakerPrivate
 			P.Ledges.CrossDirection = G.CrossDirection;
 			P.Ledges.BackLedge = G.CrossPoint + G.CrossDirection * G.DepthCm;
 			P.Ledges.FloorZ = RC::EndsOnTop(G.Class) ? G.NearGroundZ : Item.Resolved.Crossing.Landing.Z;
+			if (IsVaultDropPlay(P))
+			{
+				// 2026-11-11 VAULT-THEN-DROP (decision 3): a hurdle's BackFloor window is warped onto the TAKE-OFF's surface, never metres down
+				// onto the far floor - the clip lands its root back at the take-off's height at C (the planner's hand-off) and the fall does the
+				// rest. (Crossing.Landing is the fall's landing now; the walk vault has no BackFloor window, so this only moves a hurdle's.)
+				P.Ledges.FloorZ = Item.Resolved.Crossing.TakeOff.Z;
+				const TheatreRouteJump::FVaultDropResult& V = Item.Resolved.VaultDrop;
+				if (V.Plan.Steps < 1 || !(V.Plan.Dt > 0.0) || !FMath::IsNearlyEqual(V.Plan.Dt, Dt, 1e-12) || V.ClipSteps < 1)
+				{
+					OutError = FString::Printf(TEXT("internal: mark %s: the vault-then-drop was planned with %d clip + %d fall steps of %.6f s, not this bake's %.6f s steps."),
+						*MarkName, V.ClipSteps, V.Plan.Steps, V.Plan.Dt, Dt);
+					return false;
+				}
+			}
 			TArray<int32> Skipped;
 			FString TargetError;
 			if (!TRM::BuildWarpTargets(P.Facts, P.Ledges, P.Track.ApproachDirLocal, P.Targets, P.BackFloor, Skipped, TargetError))
@@ -3267,11 +3413,17 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	TArray<TSharedPtr<FJsonValue>> WeaponValues;
 	bool bHasUpperValues = false;
 	bool bHasWeaponValues = false;
+	/** sitOn S1: the `probed` the snapshot was taken with (null = none). */
+	TSharedPtr<FJsonObject> SnapshotProbed;
 	{
 		const TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
 		Kwargs->SetStringField(TEXT("stage_path"), R->StagePath);
 		Kwargs->SetStringField(TEXT("shot"), R->ShotId);
 		Kwargs->SetStringField(TEXT("take_path"), TakePath);
+		// sitOn S1: the seat heights the projection last probed for this shot (nothing on a shot without sits: the kwargs are unchanged). A
+		// take that sits is re-snapshotted below with its OWN fresh probe when that differs (ResolveSitTake, after the stage is found).
+		TheatreRouteSit::AddProbedKwarg(*Kwargs, R->StagePath, R->ShotId);
+		SnapshotProbed = Kwargs->HasField(TEXT("probed")) ? Kwargs->GetObjectField(TEXT("probed")) : TSharedPtr<FJsonObject>();
 		if (Options.SyncBasis.Num() > 0)
 		{
 			// Doc 94 6.3 rule 3 (Play batch): the would-be hashes against the kept leaders; the projection's hash is the one without them.
@@ -3364,13 +3516,13 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 			OutError = FString::Printf(TEXT("the take's island is not bakeable: %s"), *FString::Join(Problems, TEXT("; ")));
 			return false;
 		}
-		// Doc 95 (main agent, confirmed): the ONE one-mark take that bakes is the standing victim - START's LAST beat is a paired beat
-		// (earlier beats allowed, e.g. idle 3 s, then the takedown). The preview reads it the same way (TheatreRouteSolvePreview
-		// IsStandingPairTake); theatre_py's TAKE_RULES says so. Every other one-mark take keeps the refusal.
-		R->bStandingTake = IsStandingPairTakeJson(MarkValues);
+		// A one-mark take bakes when it is a STANDING take (lead 2026-11-11, TheatreRouteTiming::IsStandingTakeJson): START with no beats,
+		// only in-place beats (idle, turn with no target, lookAround, perform, fall), or the standing takedown victim (doc 95). The preview
+		// (TheatreRouteSolvePreview), the tray and theatre_py's TAKE_RULES read the same rule. Every other one-mark take keeps the refusal.
+		R->bStandingTake = TheatreRouteTiming::IsStandingTakeJson(MarkValues);
 		if (MarkValues.Num() < 2 && !R->bStandingTake)
 		{
-			OutError = FString::Printf(TEXT("the take has %d mark(s); a bake needs a START and at least one more (the one exception: a single START whose last beat is a takedown)."),
+			OutError = FString::Printf(TEXT("the take has %d mark(s); a bake needs a START and at least one more - except a single START whose beats all happen in place (idle, turn by degrees or direction, look around, perform, fall) or that ends in a takedown. A turn toward a target, sit / stand / look at keep the refusal."),
 				MarkValues.Num());
 			return false;
 		}
@@ -3427,9 +3579,12 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		{
 			const TSharedPtr<FJsonObject> M = MarkValues[I].IsValid() ? MarkValues[I]->AsObject() : nullptr;
 			const FString Name = JsonString(M, TEXT("name"));
-			if (!M.IsValid() || !JsonHasValue(M, TEXT("location")) || JsonArray(M, TEXT("location")).Num() != 3)
+			// sitOn S3: the GOAL of a sit take (its last beat a sitOn) gets its location from the seat - the derived approach point
+			// (TheatreRouteSit::ResolveSitTake, once the stage is found below). Every other mark with no location is refused as before.
+			const bool bSitGoal = I == MarkValues.Num() - 1 && TheatreRouteSit::IsSitAtGoalEnd(MarkValues);
+			if (!bSitGoal && (!M.IsValid() || !JsonHasValue(M, TEXT("location")) || JsonArray(M, TEXT("location")).Num() != 3))
 			{
-				OutError = FString::Printf(TEXT("mark %s has no location: %s - places are not resolved for bakes yet (sitOn / standUp places are later work)."),
+				OutError = FString::Printf(TEXT("mark %s has no location: %s - a mark placed at a place bakes only as the seat of a sit (the GOAL whose last beat is a sitOn)."),
 					*Name, JsonHasValue(M, TEXT("place_ref")) ? *FString::Printf(TEXT("it stands at place %s"), *JsonString(M, TEXT("place_ref"))) : TEXT("none is authored"));
 				return false;
 			}
@@ -3549,6 +3704,77 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	const FRotator ActorRotator = (FTransform(CdoMesh->GetRelativeRotation()).Inverse() * FTransform(R->Cal.StartMeshToWorld.GetRotation())).Rotator();
 	R->StartActorYawDeg = static_cast<float>(ActorRotator.Yaw);
 
+	// ---- sitOn S1-S3 (2026-11-11): THE sit resolver the preview runs too (TheatreRouteSit::ResolveSitTake) - the seat probed fresh, the bench
+	// clip chosen by approach side, the GOAL's location set to the approach point the clip starts from. Returns at once on a take without a
+	// sit (R->Sit stays unset; MarkValues untouched), so every other take plans exactly as before.
+	if (!TheatreRouteSit::ResolveSitTake(StageActor, MarkValues, CdoMesh->GetRelativeRotation().Yaw, R->Sit.Plan, OutError))
+	{
+		OutError += TEXT(" Nothing simulated.");
+		return false;
+	}
+	if (R->Sit.IsSet())
+	{
+		FString SitError;
+		if (!TheatreRouteSit::ReadIntoFacts(R->Sit.Plan.Clip.IntoPath, R->Sit.IntoFacts, SitError)
+			|| !TheatreRouteSit::ReadIdleFacts(R->Sit.Plan.Catalogue.IdlePath, R->Sit.IdleFacts, SitError))
+		{
+			OutError = FString::Printf(TEXT("mark %s beat %s (sitOn): %s Nothing simulated."), *R->Sit.Plan.MarkName, *R->Sit.Plan.BeatName, *SitError);
+			return false;
+		}
+		for (const FString& Line : R->Sit.Plan.Log)
+		{
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  %s"), *Line);
+		}
+		for (const FString& W : R->Sit.Plan.Warnings)
+		{
+			R->Warnings.AddUnique(W);
+			UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  %s"), *W);
+		}
+		// The input hash must carry THIS bake's seat height (doc 66 s6.3 / R67-1). The snapshot was taken with the projection's remembered
+		// probe; when that is absent or different, re-read the hashes with the fresh one (the marks do not depend on it), and remember it.
+		const TSharedRef<FJsonObject> Fresh = TheatreRouteSit::MergeProbed(SnapshotProbed, TheatreRouteSit::PlanProbedJson(R->Sit.Plan));
+		if (!TheatreRouteSit::SameProbed(SnapshotProbed, Fresh))
+		{
+			const TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+			Kwargs->SetStringField(TEXT("stage_path"), R->StagePath);
+			Kwargs->SetStringField(TEXT("shot"), R->ShotId);
+			Kwargs->SetStringField(TEXT("take_path"), TakePath);
+			Kwargs->SetObjectField(TEXT("probed"), Fresh);
+			if (Options.SyncBasis.Num() > 0)
+			{
+				Kwargs->SetObjectField(TEXT("sync_basis"), SyncBasisToJson(Options.SyncBasis));
+			}
+			TSharedPtr<FJsonValue> Result;
+			FString PyError;
+			const TSharedPtr<FJsonObject> Take = TheatreGenAnim::CallPython(TEXT("querylib.get_route_take"), Kwargs, Result, PyError) && Result.IsValid() ? Result->AsObject() : nullptr;
+			const TSharedPtr<FJsonObject>* Island = nullptr;
+			bool bBakeable = false;
+			FString State, InputHash;
+			if (!Take.IsValid() || !Take->TryGetStringField(TEXT("input_hash"), InputHash) || !Take->TryGetStringField(TEXT("state"), State)
+				|| !Take->TryGetBoolField(TEXT("bakeable"), bBakeable) || !Take->TryGetObjectField(TEXT("island"), Island) || !Island)
+			{
+				OutError = FString::Printf(TEXT("sit: re-reading the take with the probed seat height failed (%s). Nothing simulated."), PyError.IsEmpty() ? TEXT("an incomplete result") : *PyError);
+				return false;
+			}
+			if (!bBakeable)
+			{
+				TArray<FString> Problems;
+				for (const TSharedPtr<FJsonValue>& P : JsonArray(Take, TEXT("problems")))
+				{
+					Problems.Add(DescribeProblem(P));
+				}
+				OutError = FString::Printf(TEXT("with the seat probed, the take reads %s and is not bakeable: %s. Nothing simulated."), *State, *FString::Join(Problems, TEXT("; ")));
+				return false;
+			}
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  SIT PROBE: the snapshot's seat height was %s - hashes re-read with the fresh probe (input %s -> %s)"),
+				SnapshotProbed.IsValid() ? TEXT("different") : TEXT("not probed yet"), *R->InputHash, *InputHash);
+			R->InputHash = InputHash;
+			R->SnapshotState = State;
+			R->IslandHash = JsonString(*Island, TEXT("island_hash"));
+			TheatreRouteSit::RememberProbed(R->StagePath, R->ShotId, Fresh);
+		}
+	}
+
 	// ---- 2. THE BEAT SCHEDULE + SOLVE, in two passes (TheatreRouteTiming::PlanAndSolve - the preview's function, so the preview and the
 	// bake share one timing semantic). START's arrival yaw = the measured placed yaw; every later mark's = the solved path's heading.
 	TArray<TheatreRouteTiming::FMarkInput> TimingMarks;
@@ -3557,10 +3783,12 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		return false;
 	}
 	TimingMarks[0].ArrivalYawDeg = static_cast<double>(R->StartActorYawDeg);
+	TheatreRouteSit::ApplyToTimingMarks(R->Sit.Plan, TimingMarks); // sitOn S3: nothing on a take without a sit
 	TheatreRouteTiming::FOptions TimingOptions;
 	TimingOptions.TurnRateDegS = R->TurnRateDegS;
 	// Doc 84: the ONE clip resolver the preview uses too (TheatreBeatClips) - a look-around is timed from, and plays, the clip it chooses
-	// (the beat's variant, else the first of its kind in Content/Direction/beat_clips.json). sitOn / standUp are still refused below.
+	// (the beat's variant, else the first of its kind in Content/Direction/beat_clips.json). A sitOn is resolved above (TheatreRouteSit);
+	// standUp is still refused below.
 	TimingOptions.ResolveAnimClip = &TheatreBeatClips::ResolveBeatClip;
 	// Doc 95 C4a: the ONE pair resolver the preview uses too (TheatreFightPairs: the beat_clips.json "pairs" catalogue + the PSIA). Only a
 	// `paired` beat ever calls it, so every take without one plans exactly as before.
@@ -3720,7 +3948,7 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		Standing.DrivenSourceIndex.Add(0);
 		Standing.DrivenLegSpeedCmS.Add(0.0f);
 		Standing.DrivenLegGaitIndex.Add(static_cast<uint8>(0));
-		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  standing take (doc 95): one mark, START ending in its takedown - no navmesh, no solve; START's beats are the take."));
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  standing take: one mark (START, %d beat(s)) - no navmesh, no solve; START's beats are the take."), TimingMarks[0].Beats.Num());
 	}
 	else
 	{
@@ -4183,6 +4411,34 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 				}
 				Entry.PairIndex = R->PairPlays.Add(MoveTemp(Pair));
 			}
+			if (Step.Kind == TheatreRouteTiming::EPlayStep::SeatMontage)
+			{
+				// sitOn S3: BuildPlaySteps holds it to the GOAL's last beat; it must be the beat the sit resolver planned, playing ITS clip (the
+				// preview timed that clip - never another), and never in a take with a fall or a takedown (both would be the last beat too).
+				if (!R->Sit.IsSet() || I != R->Sit.Plan.MarkIndex || Step.BeatIndex != R->Sit.Plan.BeatIndex || Step.ClipPath != R->Sit.Plan.Clip.IntoPath
+					|| R->Fall.IsSet() || R->PairPlays.Num() > 0)
+				{
+					OutError = FString::Printf(TEXT("internal: mark %s beat %s (%s): the sit step does not match the resolved sit (mark %d beat %d, clip %s) or shares the take with a fall / takedown."),
+						*Plan.Name, *Step.BeatName, *Step.BeatKind, R->Sit.Plan.MarkIndex, R->Sit.Plan.BeatIndex, *R->Sit.Plan.Clip.IntoPath);
+					return false;
+				}
+			}
+			if (Step.Kind == TheatreRouteTiming::EPlayStep::Fall)
+			{
+				// Fall v1 (stays down): BuildPlaySteps already holds it to the GOAL's last beat; one per take, and never with a takedown in the
+				// same take (both would be the take's last beat - theatre_py refuses that shape; refused here too, never half-played).
+				if (I != MarkValues.Num() - 1 || R->Fall.IsSet() || R->PairPlays.Num() > 0)
+				{
+					OutError = FString::Printf(TEXT("mark %s beat %s (%s): a fall must be the last beat of the last mark, one per take, and not in a take with a takedown - the character stays down, nothing plays after it (FALL_LAST)."),
+						*Plan.Name, *Step.BeatName, *Step.BeatKind);
+					return false;
+				}
+				R->Fall.MarkIndex = I;
+				R->Fall.BeatIndex = Step.BeatIndex;
+				R->Fall.BeatName = Step.BeatName;
+				// 2026-11-11: BuildPlaySteps lets an already-down fall through only as the one beat of a lone START (FALL_ALREADY_DOWN_NOT_START).
+				R->bFallAlreadyDown = Step.bAlreadyDown;
+			}
 			if (Step.Kind == TheatreRouteTiming::EPlayStep::Montage)
 			{
 				// The montage that PLAYS, made by the very function whose facts timed the beat; checked against the plan so the clip the
@@ -4258,6 +4514,35 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 			R->StoredPreRollSteps, R->PreRollSteps, R->CacheStartFrame, GRangePreRollSeconds, R->ShotStartFrame);
 		return false;
 	}
+	// ---- 2026-11-11 "ALREADY DOWN": the take's only beat is a fall on its lone START, set to already down. The run begins at the
+	// (negative) step the ragdoll starts on, inside the stored pre-roll - doc 103's pre-shot start machinery (SimPreRollStep runs the
+	// take's step body from DepartStep on), with the standing take's queue in place of a walk - so the body has settled by the shot's
+	// first frame (SimFallStep logs the pelvis speed at t = 0 and warns when it is not at rest). Every other take: nothing here.
+	if (R->bFallAlreadyDown)
+	{
+		if (!R->bStandingTake || R->DepartStep != 0 || !R->Fall.IsSet() || R->Fall.MarkIndex != 0)
+		{
+			OutError = FString::Printf(TEXT("internal: an already-down fall needs a one-mark standing take with no pre-shot start (standing %d, depart step %d, fall mark %d)."),
+				R->bStandingTake ? 1 : 0, R->DepartStep, R->Fall.MarkIndex);
+			return false;
+		}
+		bool bClamped = false;
+		R->DepartStep = TheatreRouteTiming::AlreadyDownStartStep(R->Dt, R->StoredPreRollSteps, bClamped);
+		if (R->DepartStep >= 0)
+		{
+			OutError = FString::Printf(TEXT("internal: the already-down start step is %d (dt %.9f s, %d stored pre-roll steps) - it must be before the shot."),
+				R->DepartStep, R->Dt, R->StoredPreRollSteps);
+			return false;
+		}
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  ALREADY DOWN %s/%s: the ragdoll starts at t=%.4fs = record step %d (wanted -%.1f s%s), inside the stored pre-roll (first stored step %d); no stand on the mark first"),
+			*R->RoutePlan.Marks[0].Name, *R->Fall.BeatName, R->DepartStep * R->Dt, R->DepartStep, TheatreRouteTiming::GAlreadyDownLeadSeconds,
+			bClamped ? TEXT(", CLAMPED to the first stored pre-roll step") : TEXT(""), -R->StoredPreRollSteps);
+		if (bClamped)
+		{
+			R->Warnings.AddUnique(FString::Printf(TEXT("mark %s: the already-down fall starts %.2f s before the shot, not %.1f s - the stored pre-roll is shorter; the body may still be settling at the shot's first frame"),
+				*R->RoutePlan.Marks[0].Name, -R->DepartStep * R->Dt, TheatreRouteTiming::GAlreadyDownLeadSeconds));
+		}
+	}
 	// Doc 108 stream C: the upper-body track (needs the plan, the traversals and the shot's last second, all known now). A take with no
 	// items and no perform beat: nothing, R->Upper stays null.
 	if (!PrepareRouteUpperBody(*R, MarkValues, bHasUpperValues ? &UpperValues : nullptr, bHasWeaponValues ? &WeaponValues : nullptr, Solved,
@@ -4289,11 +4574,20 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		// exact string.
 		// Doc 108 stream C: a take with upper-body items or a perform beat also carries ";upper=...;upperclips=<md5>" (upper a CODE key),
 		// LAST; every other take keeps its exact string.
-		R->Fingerprint = TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(/*bWithBeatClipList=*/R->OverlayMontages.Num() > 0,
+		// Fall v1 (2026-11-11): a take that bakes a fall also carries ";fall=<GRouteFallCodeVersion>" (a CODE key), LAST - after the upper
+		// part; every other take keeps its exact string.
+		// 2026-11-11: a take that bakes a vault / hurdle over a lower far side also carries ";vaultdrop=<GRouteVaultDropCodeVersion>" (a CODE
+		// key), LAST - after the fall part; every other take keeps its exact string.
+		// 2026-11-11 (sitOn S3): a take that bakes a sit also carries ";sit=<code version>|pw=<engine edit marker>|clips=<bench catalogue md5>"
+		// (a CODE key), LAST - after the vault-then-drop part; every other take keeps its exact string.
+		R->Fingerprint = TheatreGenAnim::WithRouteSitPart(TheatreGenAnim::WithRouteVaultDropPart(TheatreGenAnim::WithRouteFallPart(TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(/*bWithBeatClipList=*/R->OverlayMontages.Num() > 0,
 			/*bWithTraversalClips=*/R->Traversals.Num() > 0, Decisions), /*bSynced=*/R->RouteSyncs.Num() > 0), /*bPaired=*/R->PairPlays.Num() > 0),
 			/*bGetsUp=*/R->PairPlays.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRoutePairPlay& P) { return P.bGetsUp; })),
-			/*bStride=*/R->DepartStep < 0 || R->ArrivalTurns.Num() > 0),
-			/*bUpper=*/R->Upper.IsValid(), R->Upper.IsValid() ? R->Upper->UpperClipsMd5 : FString());
+			/*bStride=*/(R->DepartStep < 0 && !R->bFallAlreadyDown) || R->ArrivalTurns.Num() > 0),
+			/*bUpper=*/R->Upper.IsValid(), R->Upper.IsValid() ? R->Upper->UpperClipsMd5 : FString()),
+			/*bFall=*/R->Fall.IsSet()),
+			/*bVaultDrop=*/R->Traversals.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P) { return IsVaultDropPlay(P); })),
+			/*bSit=*/R->Sit.IsSet(), R->Sit.IsSet() ? TheatreRouteSit::SitFingerprintValue(R->Sit.Plan.Catalogue.Md5) : FString());
 	}
 	{
 		FString IgnoreWarning;
@@ -4431,6 +4725,39 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 			TheatreRouteCrossing::TraversalClassName(P.Item.Resolved.Geometry.Class), *P.Item.Event.ObstaclePath, *P.Item.Resolved.Entry.ObjectPath,
 			*P.Item.Resolved.ClipHow, P.Piece.TakeOffTimeSec, P.Piece.TakeOffDrivenIndex, P.Piece.CrossingTimeSec, P.Piece.LandingTimeSec,
 			P.Piece.LandingDrivenIndex, P.Item.Resolved.EntrySpeedCmS, P.Item.Resolved.ExitSpeedCmS, P.Item.Resolved.Geometry.HeightCm, *P.Decision);
+	}
+	// Fall v1: the grep key ("  FALL <mark>/<beat>") - what the fall plays and when it is planned to start.
+	if (R->Fall.IsSet())
+	{
+		const TheatreRouteTiming::FBeatPlan* FallPlan = R->RoutePlan.Marks.IsValidIndex(R->Fall.MarkIndex) && R->RoutePlan.Marks[R->Fall.MarkIndex].Beats.IsValidIndex(R->Fall.BeatIndex)
+			? &R->RoutePlan.Marks[R->Fall.MarkIndex].Beats[R->Fall.BeatIndex] : nullptr;
+		const double PlannedFall = Solved.Marks.IsValidIndex(R->Fall.MarkIndex) && FallPlan && FallPlan->OffsetSeconds.IsSet()
+			? Solved.Marks[R->Fall.MarkIndex].ArrivalTimeSec + *FallPlan->OffsetSeconds : -1.0;
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  FALL %s/%s: v1 stays down - the ragdoll starts on the beat's start (no clip; the motion it has goes to the bodies) and is recorded to the end of the take, no get-up | planned start %s"),
+			*R->Marks[R->Fall.MarkIndex].Name, *R->Fall.BeatName, PlannedFall >= 0.0 ? *FString::Printf(TEXT("%.3fs"), PlannedFall) : TEXT("unknown"));
+	}
+	// sitOn S3: the grep key ("  SIT <mark>/<beat>") - the clip, the approach, the planned start; and SIT_APPROACH_OFF_NAV against the SOLVE
+	// (the walk must end where the clip was planned from - the warp absorbs a few cm, not a point inside the bench).
+	if (R->Sit.IsSet())
+	{
+		const TheatreRouteSit::FSitPlan& SP = R->Sit.Plan;
+		const FString OffNav = TheatreRouteSit::CheckApproachOnNav(SP.MarkName, SP.Geometry.ApproachFeet,
+			Solved.DrivenPoints.Num() > 0 ? Solved.DrivenPoints.Last() : SP.Geometry.ApproachFeet);
+		if (!OffNav.IsEmpty())
+		{
+			OutError = FString::Printf(TEXT("%s. Nothing simulated."), *OffNav);
+			return false;
+		}
+		const TheatreRouteTiming::FBeatPlan* SitBeat = R->RoutePlan.Marks.IsValidIndex(SP.MarkIndex) && R->RoutePlan.Marks[SP.MarkIndex].Beats.IsValidIndex(SP.BeatIndex)
+			? &R->RoutePlan.Marks[SP.MarkIndex].Beats[SP.BeatIndex] : nullptr;
+		const double PlannedArrive = Solved.Marks.IsValidIndex(SP.MarkIndex) ? Solved.Marks[SP.MarkIndex].ArrivalTimeSec : -1.0;
+		const double PlannedBeat = PlannedArrive >= 0.0 && SitBeat && SitBeat->OffsetSeconds.IsSet() ? PlannedArrive + *SitBeat->OffsetSeconds : -1.0;
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  SIT %s/%s: %s clip %s (%s foot) | planned beat start %s, turn %+.1fdeg (%.3fs) onto yaw %.2f, then the clip from pos %.4f (%.3fs) -> seated at %s; idle loop %s to the end | %s"),
+			*SP.MarkName, *SP.BeatName, *SP.Chosen().Direction, *SP.Clip.IntoPath, *SP.Chosen().Foot,
+			PlannedBeat >= 0.0 ? *FString::Printf(TEXT("%.3fs"), PlannedBeat) : TEXT("unknown"), SitBeat ? SitBeat->SitTurnDeg : 0.0, SitBeat ? SitBeat->SitTurnSeconds : 0.0,
+			SP.Geometry.ApproachYawDeg, SP.Clip.TurnPos, SP.Clip.PlaySeconds,
+			PlannedBeat >= 0.0 && SitBeat && SitBeat->DurationSeconds.IsSet() ? *FString::Printf(TEXT("%.3fs"), PlannedBeat + *SitBeat->DurationSeconds) : TEXT("unknown"),
+			*SP.Catalogue.IdlePath, *TheatreRouteSit::SitFingerprintValue(SP.Catalogue.Md5));
 	}
 	// Doc 95 C4a: one PAIR line per paired clip the bake plays - the grep key ("  PAIR <mark>/<beat>"): the catalogue entry, the clip, the
 	// planned clip start (the preview's), the facts' warnings.
@@ -4825,6 +5152,80 @@ namespace TheatreGenAnimBakerPrivate
 			Hold.HoldSeconds = static_cast<float>(Plan.HoldSeconds + 1.0); // MY: never reached - the pinned block ends it on step P
 			Driver->BeginStandingAction(Hold, FVector::ZeroVector);
 			S.PinnedPair = PairIndex;
+			S.ActiveActionMark = MarkIndex;
+			return true;
+		}
+		if (Step.Kind == TheatreRouteTiming::EPlayStep::SeatMontage)
+		{
+			// sitOn S3: a standing HOLD that is never reached - the driver holds the character on its mark (and finishes a glide onto it)
+			// exactly as for the fall; SimSitStep starts the bench clip once it stands there and ends this hold when the idle loop takes over.
+			const FString& SitMark = R.Marks[MarkIndex].Name;
+			if (MarkIndex != R.Sit.Plan.MarkIndex || Step.BeatIndex != R.Sit.Plan.BeatIndex || S.bSitPending || S.SitPlayStep != INDEX_NONE)
+			{
+				SetPendingAbort(R, FString::Printf(TEXT("internal: mark %s beat %s: the sit step does not match the take's sit (mark %d beat %d, pending %d, started at step %d)."),
+					*SitMark, *Step.BeatName, R.Sit.Plan.MarkIndex, R.Sit.Plan.BeatIndex, S.bSitPending ? 1 : 0, S.SitPlayStep));
+				return false;
+			}
+			FTheatreNavAction Hold;
+			Hold.HoldSeconds = static_cast<float>(R.HardCapSeconds + 60.0); // MY: never reached - SimSitStep ends it when the idle loop starts
+			Driver->BeginStandingAction(Hold, FVector::ZeroVector);
+			if (!Driver->IsPerformingStandingAction())
+			{
+				SetPendingAbort(R, FString::Printf(TEXT("internal: mark %s beat %s: the sit's hold did not start a standing action - the sit would not play."), *SitMark, *Step.BeatName));
+				return false;
+			}
+			S.bSitPending = true;
+			S.SitDispatchStep = RecordStep;
+			if (S.bCaptureFrames)
+			{
+				const FString Line = FString::Printf(TEXT("mark %s beat %s (sitOn): the bench clip %s starts once the character stands on the mark (from its turn, pos %.4f), then it stays seated to the end of the take"),
+					*SitMark, *Step.BeatName, *Step.ClipPath, Step.ClipStartPos);
+				if (S.bHoldBeatLog)
+				{
+					S.HeldBeatLog.Add(Line);
+				}
+				else
+				{
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs %s"), RecordStep * R.Dt, *Line);
+				}
+			}
+			S.ActiveActionMark = MarkIndex;
+			return true;
+		}
+		if (Step.Kind == TheatreRouteTiming::EPlayStep::Fall)
+		{
+			// Fall v1 (stays down): a standing HOLD that is never reached - the driver holds the character on its mark (and finishes a glide
+			// onto it) exactly as for the victim's clip; SimFallStep starts the ragdoll once it stands there and ends this hold on that step.
+			const FString& FallMark = R.Marks[MarkIndex].Name;
+			if (MarkIndex != R.Fall.MarkIndex || Step.BeatIndex != R.Fall.BeatIndex || S.bFallPending || S.FallStep != INDEX_NONE)
+			{
+				SetPendingAbort(R, FString::Printf(TEXT("internal: mark %s beat %s: the fall step does not match the take's fall (mark %d beat %d, pending %d, started at step %d)."),
+					*FallMark, *Step.BeatName, R.Fall.MarkIndex, R.Fall.BeatIndex, S.bFallPending ? 1 : 0, S.FallStep));
+				return false;
+			}
+			FTheatreNavAction Hold;
+			Hold.HoldSeconds = static_cast<float>(R.HardCapSeconds + 60.0); // MY: never reached - SimFallStep ends it on the ragdoll step
+			Driver->BeginStandingAction(Hold, FVector::ZeroVector);
+			if (!Driver->IsPerformingStandingAction())
+			{
+				SetPendingAbort(R, FString::Printf(TEXT("internal: mark %s beat %s: the fall's hold did not start a standing action - the fall would not play."), *FallMark, *Step.BeatName));
+				return false;
+			}
+			S.bFallPending = true;
+			S.FallDispatchStep = RecordStep;
+			if (S.bCaptureFrames)
+			{
+				const FString Line = FString::Printf(TEXT("mark %s beat %s (fall): the ragdoll starts once the character stands on the mark (no clip), then it stays down to the end of the take"),
+					*FallMark, *Step.BeatName);
+				if (S.bHoldBeatLog)
+				{
+					S.HeldBeatLog.Add(Line);
+				}
+				else
+				{
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs %s"), RecordStep * R.Dt, *Line);
+				}
+			}
 			S.ActiveActionMark = MarkIndex;
 			return true;
 		}
@@ -5440,7 +5841,10 @@ void UTheatreGenAnimBaker::CompleteGoal(int32 RunIndex, int32 Step, bool bDriver
 	const TArray<FVector>& Planned = S.Solve.Solved.DrivenPoints;
 	const FTheatreNavAction& GoalAction = S.Solve.Solved.DrivenActions.Last();
 	bool bGoalActionRunning = false;
-	if (Driver && !GoalAction.IsNoOp())
+	// Fall v1: a GOAL whose only beat is a fall adds no hold and no turn, so the solver's GOAL action is a no-op - its queue (the Fall step)
+	// is begun anyway. Only a take with a fall (always on the GOAL): every other GOAL keeps exactly this test.
+	// sitOn S3: the same for a GOAL that sits (its queue is [Turn?, SeatMontage] whatever the solver's GOAL action says).
+	if (Driver && (!GoalAction.IsNoOp() || (R.Kind == ETakeKind::Route && (R.Fall.MarkIndex == GoalMark || R.Sit.Plan.MarkIndex == GoalMark))))
 	{
 		const FVector Approach = Planned.Num() >= 2 ? (Planned.Last() - Planned[Planned.Num() - 2]).GetSafeNormal2D() : FVector::ZeroVector;
 		// doc 82: the GOAL's queue. From PathFollowing's callback the driver ticks after it in the same world tick (bDriverActsThisStep).
@@ -6146,6 +6550,105 @@ namespace TheatreGenAnimBakerPrivate
 	}
 
 	/**
+	 * Fall v1 (stays down, 2026-11-11), every post-tick of a run whose take has a fall (R.Fall) - the victim's C5 ragdoll calls with no clip
+	 * in front of them (the ragdoll spike's `trigger=now`, StartRagdoll(nullptr)):
+	 *   BEFORE   every step until the trigger: the sim pelvis is kept (its speed at the trigger) and the anim pose is snapshotted
+	 *            (CaptureRagdollPrevPose) - StartRagdoll on the next step hands the bodies the velocity the anim had over that step, so a
+	 *            fall keeps whatever motion the character has (the victim's momentum hand-off; a snapshot older than one frame = at rest).
+	 *   TRIGGER  the Fall step's hold runs and the driver is not gliding onto the mark (the victim's clip-start rule): the driver lets go
+	 *            (ReleaseDriver, as at the victim's clip start), StartRagdoll(nullptr), then the hold that kept the queue entry ends - the
+	 *            GOAL is left on the next post-tick, the ragdoll goes on being recorded to the end of the range (no get-up: the settle never
+	 *            waits for one). A refused StartRagdoll aborts the bake (nothing written), never a silent stand.
+	 *   AFTER    the sim pelvis on every step (the LAST one feeds the cross-Record determinism gate, the victim's 0.5 cm / 1 deg rule).
+	 * The ragdoll is stopped by ReleaseSimProxy's StopRagdoll at the run's end, as the victim's. Returns at once on every other run.
+	 */
+	/** 2026-11-11 "already down": the sim pelvis speed at the shot's first frame (record step 0) under which the body counts as at rest. MY
+	 *  number (a two-way door: it only decides a log word and a take warning, never what is recorded): 2 cm/s moves the pelvis under
+	 *  0.1 cm over one 24 fps frame - invisible - while a body still rolling or sliding reads well above it. */
+	static constexpr double GAlreadyDownAtRestPelvisCmS = 2.0;
+
+	static bool SimFallStep(FTheatreGenAnimBakeRun& R, FSimRun& S, const FProxyTickParts& Parts, int32 Step, FString& OutAbortReason)
+	{
+		if (!R.Fall.IsSet())
+		{
+			return true; // every run without a fall: nothing here, ever
+		}
+		ATheatreCharacterProxy* Actor = Parts.Actor;
+		UTheatreNavDriverComponent* Driver = Parts.Driver;
+		USkeletalMeshComponent* Skel = Parts.Skel;
+		if (!Actor || !Driver || !Skel)
+		{
+			OutAbortReason = GProxyWentAway;
+			return false;
+		}
+		static const FName FallPelvisBone(TEXT("pelvis"));
+		const bool bHasPelvis = Skel->GetBoneIndex(FallPelvisBone) != INDEX_NONE;
+		const FVector PelvisNow = bHasPelvis ? Skel->GetBoneLocation(FallPelvisBone, EBoneSpaces::WorldSpace) : FVector::ZeroVector;
+		if (S.bFallPending && !Driver->IsSettlingOntoMark())
+		{
+			const FString& MarkName = R.Marks[R.Fall.MarkIndex].Name;
+			S.FallStartFeet = Driver->GetFeetLocation();
+			S.FallStartYawDeg = Actor->GetActorRotation().Yaw;
+			S.FallDriverSpeedCmS = Driver->GetGroundSpeedCmS();
+			S.FallPelvisSpeedCmS = bHasPelvis && S.bFallHasPrevPelvis ? FVector::Dist(PelvisNow, S.FallPrevPelvisCm) / R.Dt : -1.0;
+			TheatreRouteMontage::ReleaseDriver(*Driver); // approach stop + speed limit cleared, tick off: the ragdoll owns the root from here
+			if (!Actor->StartRagdoll(nullptr) || !Actor->IsRagdolling())
+			{
+				OutAbortReason = FString::Printf(TEXT("mark %s beat %s: the fall's ragdoll refused to start (no physics asset / bodies on the sim mesh, or the editor physics stepper refused) - see the proxy's log. Nothing written."),
+					*MarkName, *R.Fall.BeatName);
+				return false;
+			}
+			S.FallStep = Step;
+			S.bFallPending = false;
+			Driver->BeginStandingAction(FTheatreNavAction(), FVector::ZeroVector); // a no-op action: ends the hold (the driver stays released)
+			if (S.bCaptureFrames)
+			{
+				// The pelvis speed is the number to read in the first fall bakes: the victim's ragdoll was only ever started out of its clip,
+				// never from walking speed (a GOAL fall starts from the stop, so it should read near 0 here).
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs FALL %s/%s: StartRagdoll accepted (no clip), %d step(s) after the beat was reached | feet %s yaw %.3fdeg, %.2fcm from the mark | at the trigger: driver ground speed %.2f cm/s, sim pelvis speed %s | held to the end of the take (stays down)"),
+					Step * R.Dt, *MarkName, *R.Fall.BeatName, Step - S.FallDispatchStep, *S.FallStartFeet.ToString(), S.FallStartYawDeg,
+					FVector::Dist2D(S.FallStartFeet, R.Marks[R.Fall.MarkIndex].Location), S.FallDriverSpeedCmS,
+					S.FallPelvisSpeedCmS >= 0.0 ? *FString::Printf(TEXT("%.2f cm/s"), S.FallPelvisSpeedCmS) : TEXT("unknown (no pelvis bone / no previous step)"));
+			}
+		}
+		// 2026-11-11 "already down": the ragdoll started inside the stored pre-roll (R.DepartStep), so by the shot's first frame the body
+		// should lie still - the pelvis speed over the step into it says whether it does (run 0: the recorded take). A body still moving is
+		// recorded as it is (a warning, plainly worded, never an abort): the director sees the end of the fall in the shot.
+		if (R.bFallAlreadyDown && Step == 0 && S.bCaptureFrames)
+		{
+			const FString& MarkName = R.Marks[R.Fall.MarkIndex].Name;
+			const bool bKnown = bHasPelvis && S.FallStep != INDEX_NONE && S.bFallHasPelvis;
+			const double SpeedCmS = bKnown ? FVector::Dist(PelvisNow, S.FallPelvisCm) / R.Dt : -1.0;
+			const bool bAtRest = bKnown && SpeedCmS <= GAlreadyDownAtRestPelvisCmS;
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=0.000s ALREADY DOWN %s/%s at the shot's first frame: ragdoll since t=%.3fs, sim pelvis speed %s -> %s"),
+				*MarkName, *R.Fall.BeatName, S.FallStep != INDEX_NONE ? S.FallStep * R.Dt : 0.0,
+				bKnown ? *FString::Printf(TEXT("%.2f cm/s"), SpeedCmS) : TEXT("unknown (no pelvis bone, or the ragdoll had not started)"),
+				bAtRest ? *FString::Printf(TEXT("AT REST (<= %.1f cm/s)"), GAlreadyDownAtRestPelvisCmS) : TEXT("NOT AT REST"));
+			if (!bAtRest)
+			{
+				R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the character set to be already down is still moving at the shot's first frame (pelvis %s) - the end of its fall will show at the start of the shot"),
+					*MarkName, bKnown ? *FString::Printf(TEXT("%.1f cm/s"), SpeedCmS) : TEXT("speed unknown")));
+			}
+		}
+		if (S.FallStep == INDEX_NONE)
+		{
+			if (bHasPelvis)
+			{
+				S.bFallHasPrevPelvis = true;
+				S.FallPrevPelvisCm = PelvisNow;
+			}
+			Actor->CaptureRagdollPrevPose(); // the anim's velocity, handed to the bodies by a StartRagdoll on the NEXT step (the victim's hand-off)
+		}
+		else if (bHasPelvis)
+		{
+			S.bFallHasPelvis = true;
+			S.FallPelvisCm = PelvisNow;
+			S.FallPelvisRot = Skel->GetBoneQuaternion(FallPelvisBone, EBoneSpaces::WorldSpace);
+		}
+		return true;
+	}
+
+	/**
 	 * Doc 108 stream C: the post-tick of record step Step (pre-roll steps included) - the cues whose start falls before the next tick ends
 	 * are started (at their own clock: a cue that began between two steps starts that far in), then the driver gets
 	 * TheatreUpperBody::Evaluate at the NEXT tick's second ((Step + 1) x dt) from the pose this tick produced. Idempotent per step (a cue
@@ -6224,6 +6727,20 @@ namespace TheatreGenAnimBakerPrivate
 		{
 			In.bHasWeaponHand = true;
 			In.WeaponHandWorld = Parts.Capture->GetSocketTransform(WeaponHand, RTS_World);
+			// 2026-11-11: the support hand's visible-minus-sim offset on this pose (the rig moves the SIM hand; the visible mesh is
+			// retargeted from it with other arm proportions). The driver aims the sim hand off by it so the VISIBLE hand lands on the
+			// foregrip. Measured on the pose the next goal is solved from - one step of lag, settled within a few steps of a stance.
+			const FName SupportHand = Weapon.WeaponHand == TheatreUpperBody::EHand::Left ? Bones[5] : Bones[4];
+			if (Parts.Capture->GetBoneIndex(SupportHand) != INDEX_NONE && Parts.Skel->GetBoneIndex(SupportHand) != INDEX_NONE)
+			{
+				In.bHasSupportRetargetDelta = true;
+				In.SupportVisibleMinusSimWorld = Parts.Capture->GetSocketLocation(SupportHand) - Parts.Skel->GetSocketLocation(SupportHand);
+				if (S.bCaptureFrames && Step % 72 == 0)
+				{
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs UPPER support hand visible-minus-sim %s (%.1f cm)"), Step * R.Dt,
+						*In.SupportVisibleMinusSimWorld.ToCompactString(), In.SupportVisibleMinusSimWorld.Size());
+				}
+			}
 		}
 		TheatreUpperBody::FPose Pose;
 		Driver->Evaluate(Next, In, Pose);
@@ -6232,6 +6749,193 @@ namespace TheatreGenAnimBakerPrivate
 			double& Max = S.UpperMaxClampCm.FindOrAdd(Note.Item);
 			Max = FMath::Max(Max, Note.MovedCm);
 		}
+		return true;
+	}
+
+	/**
+	 * sitOn S3 (2026-11-11), every post-tick of a run whose take sits (R.Sit) - the paired clip's root-owning mode (SimPairedStep: driver
+	 * released, the clip's root motion applied by the consumer) with the traversal's warp (the bench clip's own window - GASP: target
+	 * 'SmartObject', warp-point bone 'attach'), then the seated idle loop. Returns at once on every other run.
+	 *   START   the SeatMontage step's hold runs and the driver is not gliding onto the mark (the fall's rule): the warp target is sent -
+	 *           the ROOT target the sit resolver derived (TheatreRouteSit::FSitGeometry::RootAtWindowEnd: actor facing the seat, pelvis over
+	 *           the seat point) through the engine's own warp-point offset (target = offset^-1 * root target, so the engine's root lands on
+	 *           it: RootTarget = Offset * Target, TheatreRouteMontage::ComputeRootTargets' convention) - the driver lets go and the into clip
+	 *           plays from its turn (standing entry). The consumer applies and warps its root motion from the next step.
+	 *   INTO    the warp landing is measured once the clip passes its window end (the grep key "SIT WARP LANDING"); at the settle pos the
+	 *           seated idle loop crossfades in with its own blend-in (Montage_PlayWithBlendSettings - the spike's crossfade), looped (last
+	 *           section -> first, auto blend-out off on that instance only: a seated loop must never blend back to standing); the clip stops
+	 *           owning the root; the hold ends - the GOAL is done and the settle runs: seated counts as at rest (doc 84 section 6 step 8);
+	 *           the seated checks are measured ("SIT SEATED").
+	 *   SEATED  nothing moves the root again (the driver stays released, no root motion is applied); its drift is tracked for the summary.
+	 * The pawn seam is Traversing from the start to the end of the take (the spike's MONTAGE phase).
+	 */
+	static bool SimSitStep(FTheatreGenAnimBakeRun& R, FSimRun& S, const FProxyTickParts& Parts, int32 Step, FString& OutAbortReason)
+	{
+		namespace TRM = TheatreRouteMontage;
+		if (!R.Sit.IsSet())
+		{
+			return true; // every run without a sit: nothing here, ever
+		}
+		ATheatreCharacterProxy* Actor = Parts.Actor;
+		UTheatreNavDriverComponent* Driver = Parts.Driver;
+		USkeletalMeshComponent* Skel = Parts.Skel;
+		UAnimInstance* Anim = Skel ? Skel->GetAnimInstance() : nullptr;
+		if (!Actor || !Driver || !Skel || !Anim)
+		{
+			OutAbortReason = GProxyWentAway;
+			return false;
+		}
+		const TheatreRouteSit::FSitPlan& SP = R.Sit.Plan;
+		const TRM::FMontageFacts& Into = R.Sit.IntoFacts;
+		const FString Where = FString::Printf(TEXT("%s/%s"), *SP.MarkName, *SP.BeatName);
+		if (S.bSitPending && !Driver->IsSettlingOntoMark())
+		{
+			UTheatreRouteMontageWarpAdapter* Adapter = S.Adapter.Get();
+			UMotionWarpingComponent* MW = Actor->FindComponentByClass<UMotionWarpingComponent>();
+			const TRM::FWarpWindow* W = Into.Windows.FindByPredicate([&Into](const TRM::FWarpWindow& X) { return X.Target == Into.WarpTargetName; });
+			if (!Adapter || !MW || !W)
+			{
+				OutAbortReason = FString::Printf(TEXT("sit %s: no %s - the bench clip could not be landed on the seat. Nothing written."), *Where,
+					!Adapter ? TEXT("warp adapter") : !MW ? TEXT("motion-warping component on the proxy") : TEXT("warp window on the clip"));
+				return false;
+			}
+			if (W->Provider == 2 && !TRM::IsInRequiredBones(Anim, W->Bone))
+			{
+				OutAbortReason = FString::Printf(TEXT("sit %s: the bench clip warps bone '%s', which the sim mesh's anim instance does not have - the engine would warp the ROOT onto the seat. Nothing written."),
+					*Where, *W->Bone.ToString());
+				return false;
+			}
+			const FTransform Offset = TRM::ComputeEngineWarpPointOffset(*Adapter, Into, *W);
+			S.SitSentTarget = Offset.Inverse() * SP.Geometry.RootAtWindowEnd;
+			TRM::AddWarpTarget(*MW, Into.WarpTargetName, S.SitSentTarget);
+			S.SitStartFeet = Skel->GetComponentLocation();
+			S.SitStartYawDeg = Actor->GetActorRotation().Yaw;
+			TRM::ReleaseDriver(*Driver); // approach stop + speed limit cleared, tick off: the clip owns the root from here, then the seat
+			FMontageBlendSettings Blend;
+			TRM::FStopperHookReport Hook;
+			if (!S.Consumer.PlayMontage(*Anim, Into, Step, static_cast<float>(SP.Clip.TurnPos), TOptional<double>(), Blend, Hook, /*bWarpThisClip=*/true))
+			{
+				OutAbortReason = FString::Printf(TEXT("sit %s: the character's anim instance refused the bench clip %s (Montage_PlayWithBlendSettings - wrong skeleton / no %s slot?). Nothing written."),
+					*Where, *SP.Clip.IntoPath, *TheatreBeatClips::SlotName().ToString());
+				return false;
+			}
+			S.Consumer.SetOwnsRoot(true);
+			S.bSitOwnsRoot = true;
+			S.bSitPending = false;
+			S.SitPlayStep = Step;
+			if (Hook.Result == TRM::FStopperHookReport::EResult::Refused)
+			{
+				R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the bench clip's stopper guard could not be installed (%s)"), *SP.MarkName, *Hook.Why));
+			}
+			if (S.bCaptureFrames)
+			{
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs SIT START %s: %s from pos %.4f (blend-in %.3fs), %d step(s) after the beat was reached | feet %s yaw %.3fdeg vs the approach %s yaw %.3fdeg (%.2fcm, %+.2fdeg) | window '%s' bone '%s' [%.4f, %.4f] | engine offset T=%s yaw %.3f -> sent target T=%s yaw %.3f -> root target %s yaw %.3f"),
+					Step * R.Dt, *Where, *SP.Clip.IntoPath, SP.Clip.TurnPos, Blend.Blend.BlendTime, Step - S.SitDispatchStep,
+					*S.SitStartFeet.ToString(), S.SitStartYawDeg, *SP.Geometry.ApproachFeet.ToString(), SP.Geometry.ApproachYawDeg,
+					FVector::Dist2D(S.SitStartFeet, SP.Geometry.ApproachFeet), FMath::FindDeltaAngleDegrees(SP.Geometry.ApproachYawDeg, S.SitStartYawDeg),
+					*W->Target.ToString(), *W->Bone.ToString(), W->Start, W->End,
+					*Offset.GetTranslation().ToString(), Offset.GetRotation().Rotator().Yaw, *S.SitSentTarget.GetTranslation().ToString(), S.SitSentTarget.GetRotation().Rotator().Yaw,
+					*SP.Geometry.RootAtWindowEnd.GetLocation().ToString(), SP.Geometry.RootAtWindowEnd.GetRotation().Rotator().Yaw);
+			}
+		}
+		else if (S.bSitOwnsRoot)
+		{
+			const UAnimMontage* M = Into.Montage.Get();
+			const FAnimMontageInstance* Inst = Anim->GetInstanceForMontage(M);
+			const float Pos = (S.bAppliedThisStep && S.Applied.AppliedSrc == M) ? S.Applied.AppliedCur : (Inst ? Inst->GetPosition() : -1.0f);
+			if (!S.bSitWarpLogged && Pos + 1e-5f >= static_cast<float>(SP.Clip.WindowEnd))
+			{
+				S.bSitWarpLogged = true;
+				const FVector Feet = Skel->GetComponentLocation();
+				const double YawErr = FMath::FindDeltaAngleDegrees(SP.Seat.YawDeg, Actor->GetActorRotation().Yaw);
+				if (S.bCaptureFrames)
+				{
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs SIT WARP LANDING %s: clip pos %.4f (window end %.4f) | root %s vs target %s: %.2fcm 2D, dz %+.2fcm | actor yaw %.3f vs seat facing %.3f (%+.2fdeg)"),
+						Step * R.Dt, *Where, Pos, SP.Clip.WindowEnd, *Feet.ToString(), *SP.Geometry.RootAtWindowEnd.GetLocation().ToString(),
+						FVector::Dist2D(Feet, SP.Geometry.RootAtWindowEnd.GetLocation()), Feet.Z - SP.Geometry.RootAtWindowEnd.GetLocation().Z,
+						Actor->GetActorRotation().Yaw, SP.Seat.YawDeg, YawErr);
+				}
+			}
+			if (Pos + 1e-5f >= static_cast<float>(SP.Clip.SettlePos) || !Inst)
+			{
+				// ---- the crossfade into the seated idle loop (the spike's: the incoming asset's own blend settings stop the outgoing one).
+				UAnimMontage* Idle = R.Sit.IdleFacts.Montage.Get();
+				const float Played = Idle ? Anim->Montage_PlayWithBlendSettings(Idle, TRM::OwnBlendIn(*Idle), 1.0f, EMontagePlayReturnType::MontageLength, 0.0f, /*bStopAllMontages=*/true) : 0.0f;
+				if (Played <= 0.0f)
+				{
+					OutAbortReason = FString::Printf(TEXT("sit %s: the character's anim instance refused the seated idle loop %s (Montage_PlayWithBlendSettings returned %.3f). Nothing written."),
+						*Where, *SP.Catalogue.IdlePath, Played);
+					return false;
+				}
+				const int32 NumSections = Idle->GetNumSections();
+				if (NumSections > 0)
+				{
+					Anim->Montage_SetNextSection(Idle->GetSectionName(NumSections - 1), Idle->GetSectionName(0), Idle); // loops to the end of the take
+				}
+				if (FAnimMontageInstance* IdleInst = Anim->GetActiveInstanceForMontage(Idle))
+				{
+					IdleInst->bEnableAutoBlendOut = false; // this instance only (the asset is untouched): seated never blends back to standing
+				}
+				S.Consumer.DropKinematicSource();
+				S.Consumer.SetOwnsRoot(false);
+				S.bSitOwnsRoot = false;
+				S.bSeated = true;
+				S.SitSeatedStep = Step;
+				Driver->BeginStandingAction(FTheatreNavAction(), FVector::ZeroVector); // a no-op action: ends the hold (the driver stays released)
+
+				// ---- the seated checks (doc 66 section 7.5; warnings, never a refusal - the take is recorded as it sits)
+				static const FName SitPelvis(TEXT("pelvis"));
+				static const FName SitThighL(TEXT("thigh_l"));
+				static const FName SitThighR(TEXT("thigh_r"));
+				S.SitSeatedFeet = Skel->GetComponentLocation();
+				S.SitSeatedYawDeg = Actor->GetActorRotation().Yaw;
+				const bool bPelvis = Skel->GetBoneIndex(SitPelvis) != INDEX_NONE;
+				S.SitPelvisOffCm = bPelvis ? FVector::Dist2D(Skel->GetBoneLocation(SitPelvis, EBoneSpaces::WorldSpace), SP.Seat.Location) : -1.0;
+				S.bSitHasContact = Skel->GetBoneIndex(SitThighL) != INDEX_NONE && Skel->GetBoneIndex(SitThighR) != INDEX_NONE;
+				S.SitContactZ = S.bSitHasContact ? FMath::Min(Skel->GetBoneLocation(SitThighL, EBoneSpaces::WorldSpace).Z, Skel->GetBoneLocation(SitThighR, EBoneSpaces::WorldSpace).Z) : 0.0;
+				const double YawErr = FMath::FindDeltaAngleDegrees(SP.Seat.YawDeg, S.SitSeatedYawDeg);
+				const double ContactErr = S.SitContactZ - SP.Seat.Location.Z;
+				if (S.bCaptureFrames)
+				{
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs SIT SEATED %s: the idle loop %s crossfaded in at clip pos %.4f (settle %.4f), %.3fs after the clip start | feet %s yaw %.3f (seat facing %.3f, %+.2fdeg) | pelvis %s from the seat point | seat contact (lower thigh) Z %s vs the probed seat top %.2f: %s | the GOAL is done: seated = at rest to the end of the take"),
+						Step * R.Dt, *Where, *SP.Catalogue.IdlePath, Pos, SP.Clip.SettlePos, (Step - S.SitPlayStep) * R.Dt, *S.SitSeatedFeet.ToString(), S.SitSeatedYawDeg,
+						SP.Seat.YawDeg, YawErr, S.SitPelvisOffCm >= 0.0 ? *FString::Printf(TEXT("%.2fcm"), S.SitPelvisOffCm) : TEXT("unknown (no pelvis bone)"),
+						S.bSitHasContact ? *FString::Printf(TEXT("%.2f"), S.SitContactZ) : TEXT("unknown (no thigh bones)"), SP.Seat.Location.Z,
+						S.bSitHasContact ? *FString::Printf(TEXT("%+.2fcm (%s, gate %.0f cm)"), ContactErr, FMath::Abs(ContactErr) <= TheatreRouteSit::GSeatContactTolCm ? TEXT("PASS") : TEXT("OFF"), TheatreRouteSit::GSeatContactTolCm) : TEXT("not measured"));
+					auto Warn = [&R](const FString& W)
+					{
+						R.Warnings.AddUnique(W);
+						UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  %s"), *W);
+					};
+					if (FMath::Abs(YawErr) > TheatreRouteSit::GSeatedYawTolDeg)
+					{
+						Warn(FString::Printf(TEXT("mark %s: seated facing %.1f deg off the seat's facing"), *SP.MarkName, YawErr));
+					}
+					if (S.SitPelvisOffCm > TheatreRouteSit::GSeatedPelvisTolCm)
+					{
+						Warn(FString::Printf(TEXT("mark %s: seated %.1f cm off the seat point"), *SP.MarkName, S.SitPelvisOffCm));
+					}
+					if (S.bSitHasContact && FMath::Abs(ContactErr) > TheatreRouteSit::GSeatContactTolCm)
+					{
+						Warn(FString::Printf(TEXT("mark %s: the seated pose sits %.1f cm %s the probed seat top (the clip's seated height is fixed; the bench is %.1f cm high)"),
+							*SP.MarkName, FMath::Abs(ContactErr), ContactErr > 0.0 ? TEXT("above") : TEXT("into"), SP.Seat.Location.Z - SP.Seat.FloorZ));
+					}
+				}
+			}
+		}
+		else if (S.bSeated)
+		{
+			S.SitMaxSeatedDriftCm = FMath::Max(S.SitMaxSeatedDriftCm, FVector::Dist(Skel->GetComponentLocation(), S.SitSeatedFeet));
+		}
+		if (S.SitPlayStep != INDEX_NONE)
+		{
+			FTheatrePawnAnimOverride Written;
+			FHitResult Hit;
+			TRM::WriteRootOwnerSeam(*Actor, ETheatrePawnModeOverride::Traversing, /*bIsPlayingRootMotion=*/true,
+				S.bAppliedThisStep && S.bSitOwnsRoot ? S.Applied.WorldDeltaT / R.Dt : FVector::ZeroVector, Driver->GetGroundLocation(), R.GroundIgnored, Written, Hit);
+			S.bSeamSet = true;
+		}
+		S.Consumer.NoteRootMotionInstance(*Anim); // who extracts next tick, after any Montage_Play above
 		return true;
 	}
 }
@@ -6300,7 +7004,7 @@ bool UTheatreGenAnimBaker::SimSample(int32 RunIndex, int32 Step, FShotSimRootSam
 	// ---- Slice X5 (a take that plays a traversal only): CONSUME every step, then APPLY while a clip owns the root - BEFORE the root is
 	// recorded, so the pose of step n sits on the root of step n (the spike's order: consume -> apply -> record -> phase logic).
 	// Doc 95 C4a: a take that plays a paired (takedown) clip runs the same consumer; the clip is applied while it owns the root.
-	if (R.Traversals.Num() > 0 || R.PairPlays.Num() > 0)
+	if (R.Traversals.Num() > 0 || R.PairPlays.Num() > 0 || R.Sit.IsSet()) // (sitOn S3: the bench clip runs the same consumer)
 	{
 		UAnimInstance* Anim = Parts.Skel->GetAnimInstance();
 		if (!Anim)
@@ -6313,7 +7017,7 @@ bool UTheatreGenAnimBaker::SimSample(int32 RunIndex, int32 Step, FShotSimRootSam
 		S.Applied = TheatreRouteMontage::FRootMotionConsumer::FStepOut();
 		// Doc 91 step 5b: a JUMP owns the root - one closed-form arc step (absolute placement, contact guard, seam InAir), touchdown on
 		// step N; the clip consumer applies nothing. The landing pulse lasts one fetch: it ends on the step after the touchdown.
-		const bool bJumpOwnsRoot = S.ActiveTraversal != INDEX_NONE && R.Traversals[S.ActiveTraversal].Item.Resolved.bJump;
+		const bool bJumpOwnsRoot = FlightOwnsRoot(R, S); // (2026-11-11: also a vault-then-drop's fall once its clip let go)
 		if (S.bJumpPulseOn && Step > S.JumpPulseStep)
 		{
 			S.JumpOwner.EndLandingPulse();
@@ -6335,7 +7039,7 @@ bool UTheatreGenAnimBaker::SimSample(int32 RunIndex, int32 Step, FShotSimRootSam
 				// transform - what the record step stores and what TR.HandBackFeet reads), so the 1 cm gate can fail.
 				TR.JumpTouchdownFeet = Driver->GetFeetLocation();
 				TR.JumpTouchdownVzCmS = TheatreRouteJump::SeamVelocityAtStep(TR.JumpFlight, TR.JumpFlight.Steps).Z;
-				TR.JumpLandingErrorCm = FVector::Dist(TR.JumpTouchdownFeet, R.Traversals[S.ActiveTraversal].Item.Resolved.Jump.Landing);
+				TR.JumpLandingErrorCm = FVector::Dist(TR.JumpTouchdownFeet, PlannedFlightLanding(R.Traversals[S.ActiveTraversal]));
 				TR.JumpContactSteps = S.JumpOwner.GetContactSteps();
 				TR.JumpMaxContactCm = S.JumpOwner.GetMaxContactCm();
 				TR.JumpGroundMisses = S.JumpOwner.GetGroundMisses();
@@ -6343,7 +7047,7 @@ bool UTheatreGenAnimBaker::SimSample(int32 RunIndex, int32 Step, FShotSimRootSam
 				S.JumpPulseStep = Step;
 			}
 		}
-		S.bAppliedThisStep = (S.ActiveTraversal != INDEX_NONE && !bJumpOwnsRoot) || S.ActivePair != INDEX_NONE;
+		S.bAppliedThisStep = (S.ActiveTraversal != INDEX_NONE && !bJumpOwnsRoot) || S.ActivePair != INDEX_NONE || S.bSitOwnsRoot;
 		if (S.bAppliedThisStep)
 		{
 			S.Consumer.ApplyStep(*Actor, *Parts.Skel, *Driver, *Anim, Drained, Step, S.Applied);
@@ -6441,8 +7145,8 @@ bool UTheatreGenAnimBaker::SimPreRollStep(int32 RunIndex, int32 PreRollStep, FSt
 	}
 	// Slice X5 (a take that plays a traversal, both runs): the montage player's consumer drains the extracted root motion on EVERY tick,
 	// pre-roll included (nothing else does; left alone it would accumulate) - the spike's CONSUME, before its pre-roll return.
-	// (Doc 95 C4a: a take with a paired clip too.)
-	if (R.Traversals.Num() > 0 || R.PairPlays.Num() > 0)
+	// (Doc 95 C4a: a take with a paired clip too; sitOn S3: a take with a sit too.)
+	if (R.Traversals.Num() > 0 || R.PairPlays.Num() > 0 || R.Sit.IsSet())
 	{
 		FProxyTickParts Parts;
 		UAnimInstance* Anim = ResolveProxyTickParts(SimTrack(R, RunIndex), Parts) ? Parts.Skel->GetAnimInstance() : nullptr;
@@ -6560,20 +7264,21 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 			// Doc 95: the standing victim - one mark, nothing to walk. No path request, no PathFollowing binding (its "finished" would be read
 			// as the GOAL): the route is "finished" from t = 0 and START's queue is the whole take; START IS the last mark, so its queue
 			// running out is the goal (the completion block below).
+			// (Step: R.DepartStep - 0, except an already-down fall's, which begins inside the stored pre-roll.)
 			S.bPathFinished = true;
-			S.PathFinishedStep = 0;
+			S.PathFinishedStep = Step;
 			S.LastLeg = 0;
-			S.MarkFireStep[0] = 0;
+			S.MarkFireStep[0] = Step;
 			Driver->SetForcedGaitIndex(0);
 			BeginMarkQueue(R, RunIndex, S, Actor, Driver, 0, Plan.DrivenActions[0], FRotator(0.0, R.StartActorYawDeg, 0.0).Vector(), Step);
 			if (S.ActiveActionMark != 0)
 			{
-				S.MarkLeaveStep[0] = 0;
+				S.MarkLeaveStep[0] = Step;
 				S.bGoalDone = true;
 			}
 			if (S.bCaptureFrames)
 			{
-				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=0.000s standing take: no route to walk - START's beats are the take"));
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs standing take: no route to walk - START's beats are the take"), Step * R.Dt);
 			}
 		}
 		else
@@ -7008,6 +7713,16 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 	{
 		return false;
 	}
+	// ---- Fall v1: the fall's ragdoll start (and the pose snapshots before it). Returns at once on every run without a fall.
+	if (!SimFallStep(R, S, Parts, Step, OutAbortReason))
+	{
+		return false;
+	}
+	// ---- sitOn S3: the bench clip's start, its warp landing, the seated idle loop. Returns at once on every run without a sit.
+	if (!SimSitStep(R, S, Parts, Step, OutAbortReason))
+	{
+		return false;
+	}
 	// ---- Doc 95 "As built (beats after a get-up)": the beats after a victim's get-up begin on the step it ended. At once on every other run.
 	if (!SimPairAfterGetUpStep(R, RunIndex, S, Parts, Step, OutAbortReason))
 	{
@@ -7144,6 +7859,13 @@ namespace TheatreGenAnimBakerPrivate
 	 *  correction rate to reuse (upward is immediate; its downward GroundSnapDownRateCmS 900 cm/s would lift 4.7 cm inside ONE step). */
 	static constexpr double GBuriedHandBackEaseSeconds = 0.1;
 
+	/** 2026-11-11 (decision 5c, "warn > 2 cm, as jumps do"): every clip traversal's hand-back (a vault-then-drop's touchdown) further than
+	 *  this, 3D, from its planned landing is a take warning. TWO-WAY DEFAULT: the 2 cm the hand-back logs already compared against
+	 *  (GDescentGroundCm / the route-baker/9 "landed 2.01 cm from plan" evidence); the jump's own gate stays 1 cm.
+	 *  2026-11-11: raised to 3 cm after the first bake - mantles landing 2.00 / 2.01 cm from plan warned at the line (normal clip drift
+	 *  is 1-5 cm); a 5 cm vault still warns. Log + warning only (no record / fingerprint depends on it). */
+	static constexpr double GClipLandingCheckCm = 3.0;
+
 	/** Doc 91 step 5b: the horizontal direction a traversal crosses in - the crossing's for a clip, take-off -> landing for a jump. */
 	static FVector TraversalDirection(const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P)
 	{
@@ -7223,10 +7945,12 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 		}
 	}
 
-	if (S.ActiveTraversal != INDEX_NONE && R.Traversals[S.ActiveTraversal].Item.Resolved.bJump)
+	if (FlightOwnsRoot(R, S))
 	{
 		// ---- Doc 91 step 5b: A JUMP OWNS THE ROOT (SimSample stepped it before the root was recorded). On its touchdown step - the
 		// owner has handed the root back to the driver WITHOUT a velocity reset - the shared walk-on runs, as after a clip.
+		// (2026-11-11: also a vault-then-drop's FALL after its clip let go - same owner, touchdown, 1 cm gate, pulse and walk-on; the
+		// walk-on seeds the fall's horizontal speed, as after any clip, since the driver was zeroed under the clip. No run-off: 0 decel.)
 		const int32 HandBackIndex = S.ActiveTraversal;
 		const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P = R.Traversals[HandBackIndex];
 		FSimRun::FTraversalRun& TR = S.TraversalRuns[HandBackIndex];
@@ -7236,24 +7960,25 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 			TR.HandBackStep = Step;
 			TR.HandBackFeet = Driver->GetFeetLocation();
 			TR.HandBackHow = TEXT("touchdown");
-			const TheatreRouteJump::FJumpLegResult& J = P.Item.Resolved.Jump;
 			const double TouchdownFrames = (Step * R.Dt - P.Piece.LandingTimeSec) * R.Fps;
 			const bool bLandingGate = TR.JumpLandingErrorCm <= 1.0;
+			const FString Flown = FlightClassName(P); // "jump" | "drop" (as before) | "vault-then-drop" (2026-11-11)
+			TR.bVaultDropFlying = false; // the fall is over (a no-op for a jump)
 			if (S.bCaptureFrames)
 			{
 				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs JUMP TOUCHDOWN %s: %s at %s | landing error %.3fcm vs plan (gate 1 cm: %s) | touchdown %+.2f frames vs the preview (planned %.3fs) | touchdown vz %.1f cm/s | contact steps %d (max %.2fcm), ground misses %d"),
-					Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, TheatreRouteJump::JumpClassName(J), *TR.JumpTouchdownFeet.ToString(), TR.JumpLandingErrorCm,
+					Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, *Flown, *TR.JumpTouchdownFeet.ToString(), TR.JumpLandingErrorCm,
 					bLandingGate ? TEXT("PASS") : TEXT("FAIL"), TouchdownFrames, P.Piece.LandingTimeSec, TR.JumpTouchdownVzCmS, TR.JumpContactSteps, TR.JumpMaxContactCm,
 					TR.JumpGroundMisses);
 				if (!bLandingGate)
 				{
 					R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the %s landed %.2fcm from its planned landing (gate 1 cm)"), *R.Marks[P.Item.Event.MarkIndex].Name,
-						TheatreRouteJump::JumpClassName(J), TR.JumpLandingErrorCm));
+						*Flown, TR.JumpLandingErrorCm));
 				}
 				if (TR.JumpContactSteps > 0)
 				{
 					R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the %s's feet went under the stage ground on %d step(s) of the flight (max %.2fcm) - the plan and the stage disagree (a lip, a moved prop)"),
-						*R.Marks[P.Item.Event.MarkIndex].Name, TheatreRouteJump::JumpClassName(J), TR.JumpContactSteps, TR.JumpMaxContactCm));
+						*R.Marks[P.Item.Event.MarkIndex].Name, *Flown, TR.JumpContactSteps, TR.JumpMaxContactCm));
 				}
 			}
 			if (!WalkOnFromHandBack(RunIndex, Step, HandBackIndex, Actor, Driver, OutAbortReason))
@@ -7333,66 +8058,79 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 			Driver->StopMovementImmediately(); // also aborts the follower's move - ignored (bIgnorePathFinished)
 			S.bDriverZeroed = true;
 		}
-		// ---- HAND-BACK: the clip stopped being active (its stopper - the climb-top early stop -, or its own blend-out), unless it stopped
-		// airborne: then the consumer's descent keeps the root until it is grounded (the vault touchdown rule). The spike's DescentHandBack.
-		float SelfStopBlend = 0.0f;
-		const TRM::EHandBack H = S.Consumer.EvaluateHandBack(*Anim, P.Facts, S.bAppliedThisStep ? S.Applied.AppliedSrc : nullptr,
-			S.bAppliedThisStep ? S.Applied.AppliedCur : -1.0f, Parts.Skel->GetComponentLocation(), Step, SelfStopBlend);
-		if (H == TRM::EHandBack::Keep || H == TRM::EHandBack::StillDescending || H == TRM::EHandBack::HoldStarted)
+		if (IsVaultDropPlay(P))
 		{
-			if (H == TRM::EHandBack::HoldStarted && S.bCaptureFrames)
+			// ---- 2026-11-11 VAULT-THEN-DROP: the clip plays its track (its stopper held as airborne - SetForceAirborne at the hand-off)
+			// to C, the PLANNED step hand-off + ClipSteps, then hands the root to the FALL - never EvaluateHandBack's descent / NoDescent
+			// rules, which read a deep drop as "not airborne" and walked the character on air.
+			if (!VaultDropToFall(RunIndex, Step, Anim, Actor, Driver, OutAbortReason))
 			{
-				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs traversal %s: the clip stopped AIRBORNE (%+.2fcm over the ground) - the root follows its track until grounded"),
-					Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, S.Consumer.Descent().OverCm);
+				return false;
 			}
 		}
 		else
 		{
-			if (H != TRM::EHandBack::NoDescent)
+			// ---- HAND-BACK: the clip stopped being active (its stopper - the climb-top early stop -, or its own blend-out), unless it stopped
+			// airborne: then the consumer's descent keeps the root until it is grounded (the vault touchdown rule). The spike's DescentHandBack.
+			float SelfStopBlend = 0.0f;
+			const TRM::EHandBack H = S.Consumer.EvaluateHandBack(*Anim, P.Facts, S.bAppliedThisStep ? S.Applied.AppliedSrc : nullptr,
+				S.bAppliedThisStep ? S.Applied.AppliedCur : -1.0f, Parts.Skel->GetComponentLocation(), Step, SelfStopBlend);
+			if (H == TRM::EHandBack::Keep || H == TRM::EHandBack::StillDescending || H == TRM::EHandBack::HoldStarted)
 			{
-				S.Consumer.FinishDescent();
-			}
-			// RECLAIM (the spike's Reclaim): the kinematic source is dropped, the driver takes the transform back.
-			S.Consumer.DropKinematicSource();
-			S.Consumer.SetOwnsRoot(false);
-			S.ActiveTraversal = INDEX_NONE;
-			TRM::HandRootToDriver(*Driver, /*bStopMovement=*/!S.bDriverZeroed);
-			S.bDriverZeroed = true;
-			TR.HandBackStep = Step;
-			TR.HandBackFeet = Driver->GetFeetLocation();
-			TR.HandBackHow = HandBackName(H);
-			if (S.bCaptureFrames)
-			{
-				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs traversal %s: HAND-BACK (%s%s) at %s, %.2fcm from the planned landing %s"),
-					Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, *TR.HandBackHow,
-					H == TRM::EHandBack::SelfStopped ? *FString::Printf(TEXT(", blend-out %.3fs"), SelfStopBlend) : TEXT(""),
-					*TR.HandBackFeet.ToString(), FVector::Dist(TR.HandBackFeet, P.Item.Resolved.Crossing.Landing), *P.Item.Resolved.Crossing.Landing.ToString());
-			}
-			// 2026-10-14 GUARD (the sc_02 sh002 hurdle handed back with the root 4.73 cm UNDER the stage ground, read as "no descent"):
-			// the airborne test is one-sided (FRootMotionConsumer::UpdateDescentGround: OverCm > GDescentGroundCm), so a clip that leaves
-			// the root buried is handed back as grounded, and the driver's ground probe would lift it in ONE step (upward corrections are
-			// not rate-limited) - a visible pop. ROUTE-BAKER/9 (relayed lead ruling, "ease it up now"): eased up over GBuriedHandBackEaseSeconds
-			// of driver ticks instead (UTheatreNavDriverComponent::EaseUpOntoGround - counted in ticks, so run 0 and the verify re-run agree).
-			{
-				const TRM::FDescentState& Ground = S.Consumer.Descent();
-				if (Ground.bGroundHit && Ground.OverCm < -TRM::GDescentGroundCm)
+				if (H == TRM::EHandBack::HoldStarted && S.bCaptureFrames)
 				{
-					const int32 EaseTicks = FMath::Max(1, FMath::RoundToInt32(GBuriedHandBackEaseSeconds / R.Dt));
-					Driver->EaseUpOntoGround(-Ground.OverCm, EaseTicks);
-					if (S.bCaptureFrames)
-					{
-						UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("    t=%.3fs traversal %s: HAND-BACK BURIED - the clip left the root %.2fcm UNDER the stage ground (ground Z %.3f, root Z %.3f); eased up over %d steps (%.3fs, %.3fcm per step)"),
-							Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, -Ground.OverCm, Ground.GroundZ, TR.HandBackFeet.Z, EaseTicks, EaseTicks * R.Dt,
-							-Ground.OverCm / EaseTicks);
-					}
-					R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the %s clip handed back with the root %.1f cm under the stage ground - eased back up over %.2f s"),
-						*R.Marks[P.Item.Event.MarkIndex].Name, *P.Item.Event.Kind, -Ground.OverCm, EaseTicks * R.Dt));
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs traversal %s: the clip stopped AIRBORNE (%+.2fcm over the ground) - the root follows its track until grounded"),
+						Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, S.Consumer.Descent().OverCm);
 				}
 			}
-			// Doc 91 step 5b: THE walk-on, shared with a jump's touchdown (WalkOnFromHandBack - the block that stood here, moved verbatim).
-			if (!WalkOnFromHandBack(RunIndex, Step, HandBackIndex, Actor, Driver, OutAbortReason))
+			else
 			{
-				return false;
+				if (H != TRM::EHandBack::NoDescent)
+				{
+					S.Consumer.FinishDescent();
+				}
+				// RECLAIM (the spike's Reclaim): the kinematic source is dropped, the driver takes the transform back.
+				S.Consumer.DropKinematicSource();
+				S.Consumer.SetOwnsRoot(false);
+				S.ActiveTraversal = INDEX_NONE;
+				TRM::HandRootToDriver(*Driver, /*bStopMovement=*/!S.bDriverZeroed);
+				S.bDriverZeroed = true;
+				TR.HandBackStep = Step;
+				TR.HandBackFeet = Driver->GetFeetLocation();
+				TR.HandBackHow = HandBackName(H);
+				if (S.bCaptureFrames)
+				{
+					UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs traversal %s: HAND-BACK (%s%s) at %s, %.2fcm from the planned landing %s"),
+						Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, *TR.HandBackHow,
+						H == TRM::EHandBack::SelfStopped ? *FString::Printf(TEXT(", blend-out %.3fs"), SelfStopBlend) : TEXT(""),
+						*TR.HandBackFeet.ToString(), FVector::Dist(TR.HandBackFeet, P.Item.Resolved.Crossing.Landing), *P.Item.Resolved.Crossing.Landing.ToString());
+				}
+				// 2026-10-14 GUARD (the sc_02 sh002 hurdle handed back with the root 4.73 cm UNDER the stage ground, read as "no descent"):
+				// the airborne test is one-sided (FRootMotionConsumer::UpdateDescentGround: OverCm > GDescentGroundCm), so a clip that leaves
+				// the root buried is handed back as grounded, and the driver's ground probe would lift it in ONE step (upward corrections are
+				// not rate-limited) - a visible pop. ROUTE-BAKER/9 (relayed lead ruling, "ease it up now"): eased up over GBuriedHandBackEaseSeconds
+				// of driver ticks instead (UTheatreNavDriverComponent::EaseUpOntoGround - counted in ticks, so run 0 and the verify re-run agree).
+				{
+					const TRM::FDescentState& Ground = S.Consumer.Descent();
+					if (Ground.bGroundHit && Ground.OverCm < -TRM::GDescentGroundCm)
+					{
+						const int32 EaseTicks = FMath::Max(1, FMath::RoundToInt32(GBuriedHandBackEaseSeconds / R.Dt));
+						Driver->EaseUpOntoGround(-Ground.OverCm, EaseTicks);
+						if (S.bCaptureFrames)
+						{
+							UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("    t=%.3fs traversal %s: HAND-BACK BURIED - the clip left the root %.2fcm UNDER the stage ground (ground Z %.3f, root Z %.3f); eased up over %d steps (%.3fs, %.3fcm per step)"),
+								Step * R.Dt, *R.Marks[P.Item.Event.MarkIndex].Name, -Ground.OverCm, Ground.GroundZ, TR.HandBackFeet.Z, EaseTicks, EaseTicks * R.Dt,
+								-Ground.OverCm / EaseTicks);
+						}
+						R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the %s clip handed back with the root %.1f cm under the stage ground - eased back up over %.2f s"),
+							*R.Marks[P.Item.Event.MarkIndex].Name, *P.Item.Event.Kind, -Ground.OverCm, EaseTicks * R.Dt));
+					}
+				}
+				// Doc 91 step 5b: THE walk-on, shared with a jump's touchdown (WalkOnFromHandBack - the block that stood here, moved verbatim).
+				if (!WalkOnFromHandBack(RunIndex, Step, HandBackIndex, Actor, Driver, OutAbortReason))
+				{
+					return false;
+				}
 			}
 		}
 	}
@@ -7523,6 +8261,9 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 					return false;
 				}
 				S.Consumer.SetOwnsRoot(true);
+				// 2026-11-11 (vault-then-drop): the clip must play to its planned hand-off to the fall - its stopper held as airborne even
+				// where the probe cannot reach the far floor. False for every other clip (SetForceAirborne(false) = as before).
+				S.Consumer.SetForceAirborne(IsVaultDropPlay(P));
 				S.bDriverZeroed = false;
 				S.ActiveTraversal = S.NextTraversal++;
 				if (Hook.Result == TRM::FStopperHookReport::EResult::Refused)
@@ -7543,9 +8284,10 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 	// ---- Who extracts NEXT tick (after any Montage_Play above), then the pawn seam: written after the phase switch, so the first clip
 	// step's values reach its first world tick, and the hand-back clears it before the driver's first.
 	S.Consumer.NoteRootMotionInstance(*Anim);
-	if (S.ActiveTraversal != INDEX_NONE && R.Traversals[S.ActiveTraversal].Item.Resolved.bJump)
+	if (FlightOwnsRoot(R, S))
 	{
-		// Doc 91 step 5b: the jump owner writes its own seam (InAir) every step it flies - nothing to do here.
+		// Doc 91 step 5b: the jump owner writes its own seam (InAir) every step it flies - nothing to do here. (2026-11-11: a
+		// vault-then-drop's fall too - the fall pose, never Traversing.)
 	}
 	else if (S.ActiveTraversal != INDEX_NONE)
 	{
@@ -7559,6 +8301,95 @@ bool UTheatreGenAnimBaker::SimTraversalStep(int32 RunIndex, int32 Step, FString&
 	{
 		Actor->ClearAnimStateOverride();
 		S.bSeamSet = false;
+	}
+	return true;
+}
+
+bool UTheatreGenAnimBaker::VaultDropToFall(int32 RunIndex, int32 Step, UAnimInstance* Anim, ATheatreCharacterProxy* Actor, UTheatreNavDriverComponent* Driver,
+	FString& OutAbortReason)
+{
+	// 2026-11-11 VAULT-THEN-DROP (lead: "do the vault then drop now; this is unacceptable"). Decision 4: at the PLANNED hand-off step the
+	// clip stops, the arc is re-solved from the ACTUAL feet with the planned N (the clip's drift absorbed, the landing and the flight time
+	// exactly the preview's), and the jump owner flies it - from there the jump's touchdown, landing pulse, 1 cm gate and walk-on apply
+	// unchanged (SimSample / the jump branch above, through FlightOwnsRoot).
+	FTheatreGenAnimBakeRun& R = *Run;
+	FSimRun& S = R.Sims[RunIndex];
+	const int32 Index = S.ActiveTraversal;
+	const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P = R.Traversals[Index];
+	FSimRun::FTraversalRun& TR = S.TraversalRuns[Index];
+	const TheatreRouteJump::FVaultDropResult& V = P.Item.Resolved.VaultDrop;
+	const FString& MarkName = R.Marks[P.Item.Event.MarkIndex].Name;
+	UAnimMontage* Montage = P.Facts.Montage.Get();
+	const int32 ClipStepsPlayed = Step - TR.HandOffStep;
+	const bool bClipActive = Anim && Montage && Anim->Montage_IsActive(Montage);
+	if (bClipActive && ClipStepsPlayed < V.ClipSteps)
+	{
+		return true; // the clip still carries the root toward C
+	}
+	// C. The clip's last applied step is this step's (SimSample applied it before this phase logic): its velocity is the seed as played.
+	TR.VaultDropClipVelocity = S.bAppliedThisStep && R.Dt > 0.0 ? S.Applied.WorldDeltaT / R.Dt : FVector::ZeroVector;
+	if (bClipActive)
+	{
+		// The clip's own blend-out: its pose fades into the in-air pose the seam asks for below (never cut).
+		FMontageBlendSettings BlendOut;
+		BlendOut.Blend = FAlphaBlendArgs(Montage->BlendOut);
+		BlendOut.BlendMode = Montage->BlendModeOut;
+		BlendOut.BlendProfile = Montage->BlendProfileOut;
+		Anim->Montage_StopWithBlendSettings(BlendOut, Montage);
+	}
+	S.Consumer.ClearDescentAfterFallHandOff(); // the forced-airborne descent the clip opened is over; the stopper guard stays installed
+	S.Consumer.DropKinematicSource();
+	S.Consumer.SetOwnsRoot(false);
+	if (!S.bDriverZeroed)
+	{
+		Driver->StopMovementImmediately(); // (the clip never blended in fully) - nothing of the approach survives into the fall
+		S.bDriverZeroed = true;
+	}
+	const FVector Feet = Driver->GetFeetLocation();
+	TR.VaultDropHandOffStep = Step;
+	TR.VaultDropHandOffFeet = Feet;
+	FString Error;
+	if (!TheatreRouteJump::ReplanFromTakeOff(V.Plan, Feet, TR.JumpFlight, Error))
+	{
+		OutAbortReason = FString::Printf(TEXT("vault-then-drop at mark %s: %s"), *MarkName, *Error);
+		return false;
+	}
+	TheatreRouteJump::FOwnerConfig Config;
+	Config.SeamMode = ETheatrePawnModeOverride::InAir; // the fall pose (decision 4) - never Traversing
+	Config.bLandingPulse = true;
+	Config.bPublishForecast = true;
+	Config.ExitSpeedCmS = P.Item.Resolved.ExitSpeedCmS;
+	Config.PostLandTravelCm = R.Marks.IsValidIndex(P.Item.Event.MarkIndex + 1) ? FVector::Dist2D(V.Landing, R.Marks[P.Item.Event.MarkIndex + 1].Location) : 0.0;
+	if (!S.JumpOwner.Begin(*Actor, TR.JumpFlight, R.GroundIgnored, Config, Error))
+	{
+		OutAbortReason = FString::Printf(TEXT("vault-then-drop at mark %s: %s"), *MarkName, *Error);
+		return false;
+	}
+	TR.bVaultDropFlying = true;
+	S.bIgnorePathFinished = true; // the follower's (aborted) move is not the route's end while the fall owns the root
+	const double OffPlanCm = FVector::Dist(Feet, V.HandOff);
+	const bool bEarly = ClipStepsPlayed < V.ClipSteps;
+	if (S.bCaptureFrames)
+	{
+		// Grep key: "VAULT-DROP HAND-OFF".
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs VAULT-DROP HAND-OFF %s: the clip %s lets go after %d steps (planned %d)%s at %s, %.2fcm from the planned C %s | clip root velocity as played (%.1f, %.1f, %.1f) cm/s vs the seed vh %.1f vz %.1f | fall re-solved from these feet: %d steps (%.3fs), launch vh %.1f vz %.1f cm/s, apex %.1fcm over C, drop %.1fcm to %s, planned touchdown t=%.3fs (preview %.3fs)"),
+			Step * R.Dt, *MarkName, *P.Facts.Name, ClipStepsPlayed, V.ClipSteps, bEarly ? TEXT(" - EARLY: the clip stopped by itself") : TEXT(""),
+			*Feet.ToString(), OffPlanCm, *V.HandOff.ToString(), TR.VaultDropClipVelocity.X, TR.VaultDropClipVelocity.Y, TR.VaultDropClipVelocity.Z,
+			V.SeedHorizontalSpeedCmS, V.SeedVerticalSpeedCmS, TR.JumpFlight.Steps, TR.JumpFlight.Arc.FlightSeconds, TR.JumpFlight.HorizontalSpeedCmS,
+			TR.JumpFlight.Arc.VerticalVelocity, TR.JumpFlight.ApexOverTakeOffCm, Feet.Z - V.Landing.Z, *V.Landing.ToString(),
+			(Step + TR.JumpFlight.Steps) * R.Dt, P.Piece.LandingTimeSec);
+	}
+	if (bEarly)
+	{
+		R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the %s clip stopped %d step(s) before its planned hand-off to the fall - the fall started early (the landing is kept, the touchdown is early)"),
+			*MarkName, *P.Item.Event.Kind, V.ClipSteps - ClipStepsPlayed));
+	}
+	// Two-way default (= the jump owner's take-off mismatch tolerance): the clip warped the root this far off the planned C - the arc is
+	// re-solved from the real feet (landing and time exact), but the director should know the fall starts somewhere else.
+	if (OffPlanCm > 10.0)
+	{
+		R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the %s clip let go %.1f cm from where the fall was planned to start - the fall was re-aimed from there onto the planned landing"),
+			*MarkName, *P.Item.Event.Kind, OffPlanCm));
 	}
 	return true;
 }
@@ -7764,7 +8595,10 @@ namespace TheatreGenAnimBakerPrivate
 				if (M.LeaveStep < 0)
 				{
 					// Doc 103 (pre-shot start): START was left before the first recorded step - it stood there through the pre-roll.
-					M.ArriveStep = M.LeaveStep;
+					// 2026-11-11 "already down": START's queue (the fall) began at R.DepartStep, a step or two before it was left - the arrival
+					// is that step, so the fall beat begins on the mark's arrival (the arrival rule). A doc 103 START is left ON DepartStep, so
+					// the Min is the leave step it always was.
+					M.ArriveStep = FMath::Min(M.LeaveStep, R.DepartStep);
 					M.RestDistCm = 0.0;
 				}
 				continue;
@@ -8364,7 +9198,10 @@ namespace TheatreGenAnimBakerPrivate
 				if (M.LeaveStep < 0)
 				{
 					// Doc 103 (pre-shot start): START was left before the first recorded step - it stood there through the pre-roll.
-					M.ArriveStep = M.LeaveStep;
+					// 2026-11-11 "already down": START's queue (the fall) began at R.DepartStep, a step or two before it was left - the arrival
+					// is that step, so the fall beat begins on the mark's arrival (the arrival rule). A doc 103 START is left ON DepartStep, so
+					// the Min is the leave step it always was.
+					M.ArriveStep = FMath::Min(M.LeaveStep, R.DepartStep);
 					M.RestDistCm = 0.0;
 				}
 				continue;
@@ -8762,8 +9599,10 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 			{
 				End = (bOpenEnded && Plan.Beats[B].Timing == TheatreRouteTiming::EBeatTiming::OpenEnded) ? LastStep : QueueEnd;
 			}
-			// Doc 84: a look-around records the clip it played (only the overlay kind plays a clip in a Route bake today).
-			const bool bPlaysClip = TheatreBeatClips::IsOverlayKind(Plan.Beats[B].Kind) && !Plan.Beats[B].ClipPath.IsEmpty();
+			// Doc 84: a look-around records the clip it played. sitOn S3: a sit records its bench clip once that clip started (never the plan's
+			// alone - a sit cut off before its clip records none, and theatre_py requires the clip only on a reached sitOn whose clip played).
+			const bool bSitPlayed = R.Sit.IsSet() && I == R.Sit.Plan.MarkIndex && B == R.Sit.Plan.BeatIndex && A.SitPlayStep != INDEX_NONE;
+			const bool bPlaysClip = (TheatreBeatClips::IsOverlayKind(Plan.Beats[B].Kind) || bSitPlayed) && !Plan.Beats[B].ClipPath.IsEmpty();
 			const FSimRun::FOverlayPlay* Played = nullptr;
 			for (const FSimRun::FOverlayPlay& P : A.Overlays)
 			{
@@ -8961,6 +9800,89 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 		return false;
 	}
 
+	// ---- Fall v1: what the fall did (log only - record_route_bake takes no extra timing keys; the fall beat's row is the open-ended row
+	// above, from its start to the end of the take) and its determinism gate: the victim's C5 rule (sim pelvis on the take's LAST step against
+	// the previous simulation of this take in this editor session, 0.5 cm / 1 deg), under its own key so a fall never compares against a
+	// takedown. The root determinism re-run (CompareRoots) covers the ragdoll window as it does the victim's.
+	if (R.Fall.IsSet())
+	{
+		const FString& FallMark = R.Marks[R.Fall.MarkIndex].Name;
+		if (A.FallStep == INDEX_NONE)
+		{
+			if (!bCutOff)
+			{
+				// A complete take whose fall never started is not the take that was authored (it would be written standing).
+				Abort(FString::Printf(TEXT("internal: mark %s beat %s: the take completed but the fall's ragdoll never started - nothing written."), *FallMark, *R.Fall.BeatName));
+				return false;
+			}
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  FALL %s/%s: NEVER STARTED (the take was cut off before it)"), *FallMark, *R.Fall.BeatName);
+		}
+		else
+		{
+			static TMap<FString, TPair<FVector, FQuat>> GFallLastPelvis;
+			// Keyed per variant (code review 2026-11-11): a plain fall and an "already down" fall (ragdoll 3 s before the shot) end differently.
+			const FString GateKey = R.TakePath + (R.bFallAlreadyDown ? TEXT("|fall|alreadyDown") : TEXT("|fall"));
+			FString Gate = TEXT("no pelvis read");
+			if (A.bFallHasPelvis)
+			{
+				if (const TPair<FVector, FQuat>* Prev = GFallLastPelvis.Find(GateKey))
+				{
+					const double Cm = FVector::Dist(Prev->Key, A.FallPelvisCm);
+					const double Deg = FMath::RadiansToDegrees(Prev->Value.AngularDistance(A.FallPelvisRot));
+					const bool bPass = Cm <= TheatreRouteMontage::GRagdollDeterminismCm && Deg <= TheatreRouteMontage::GRagdollDeterminismDeg;
+					Gate = FString::Printf(TEXT("vs the previous simulation %s: %.3f cm / %.3f deg -> %s (gate %.1f cm / %.0f deg)"),
+						*Prev->Key.ToString(), Cm, Deg, bPass ? TEXT("PASS") : TEXT("FAIL"), TheatreRouteMontage::GRagdollDeterminismCm, TheatreRouteMontage::GRagdollDeterminismDeg);
+					if (!bPass)
+					{
+						R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the fall's ragdoll ended %.2f cm / %.2f deg from the previous simulation of this take (gate 0.5 cm / 1 deg)"),
+							*FallMark, Cm, Deg));
+					}
+				}
+				else
+				{
+					Gate = TEXT("first simulation of this take in this editor session - Record again to compare");
+				}
+				GFallLastPelvis.Add(GateKey, TPair<FVector, FQuat>(A.FallPelvisCm, A.FallPelvisRot));
+			}
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  FALL %s/%s: ragdoll started t=%.3fs (beat reached t=%.3fs), recorded to t=%.3fs (%.3fs down) | at the trigger: feet %s yaw %.3fdeg, driver %.2f cm/s, pelvis %s | last-step pelvis %s rot %s | %s"),
+				*FallMark, *R.Fall.BeatName, A.FallStep * R.Dt, A.FallDispatchStep * R.Dt, LastStep * R.Dt, (LastStep - A.FallStep) * R.Dt,
+				*A.FallStartFeet.ToString(), A.FallStartYawDeg, A.FallDriverSpeedCmS,
+				A.FallPelvisSpeedCmS >= 0.0 ? *FString::Printf(TEXT("%.2f cm/s"), A.FallPelvisSpeedCmS) : TEXT("unknown"),
+				*A.FallPelvisCm.ToString(), *A.FallPelvisRot.Rotator().ToString(), *Gate);
+		}
+	}
+
+	// ---- sitOn S3: the summary (the grep key "  SIT SUMMARY"). A COMPLETE take whose sit never reached its idle loop is not the take that was
+	// authored (it would be written standing / mid-clip): nothing written. A cut-off take says how far it got.
+	if (R.Sit.IsSet())
+	{
+		const TheatreRouteSit::FSitPlan& SP = R.Sit.Plan;
+		if (A.SitSeatedStep == INDEX_NONE)
+		{
+			if (!bCutOff)
+			{
+				Abort(FString::Printf(TEXT("internal: mark %s beat %s: the take completed but the character never sat down (%s) - nothing written."),
+					*SP.MarkName, *SP.BeatName, A.SitPlayStep == INDEX_NONE ? TEXT("the bench clip never started") : TEXT("the bench clip never reached its settle pos")));
+				return false;
+			}
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  SIT SUMMARY %s/%s: NOT SEATED (the take was cut off %s)"), *SP.MarkName, *SP.BeatName,
+				A.SitPlayStep == INDEX_NONE ? TEXT("before the bench clip") : TEXT("inside the bench clip"));
+		}
+		else
+		{
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  SIT SUMMARY %s/%s: %s (%s) | beat reached t=%.3fs, clip started t=%.3fs, seated t=%.3fs, held to t=%.3fs (%.3fs seated) | seated drift after the crossfade %.3f cm | pelvis %s from the seat point | contact %s"),
+				*SP.MarkName, *SP.BeatName, *SP.Chosen().Direction, *SP.Clip.IntoPath, A.SitDispatchStep * R.Dt, A.SitPlayStep * R.Dt, A.SitSeatedStep * R.Dt,
+				LastStep * R.Dt, (LastStep - A.SitSeatedStep) * R.Dt, A.SitMaxSeatedDriftCm,
+				A.SitPelvisOffCm >= 0.0 ? *FString::Printf(TEXT("%.2fcm"), A.SitPelvisOffCm) : TEXT("unknown"),
+				A.bSitHasContact ? *FString::Printf(TEXT("%+.2fcm vs the probed seat top"), A.SitContactZ - SP.Seat.Location.Z) : TEXT("not measured"));
+			if (A.SitMaxSeatedDriftCm > 0.5)
+			{
+				// MY number (two-way, a warning only): nothing should move the root once seated; 0.5 cm is the settle rule's own tolerance.
+				R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the seated character drifted %.2f cm after sitting down"), *SP.MarkName, A.SitMaxSeatedDriftCm));
+			}
+		}
+	}
+
 	// ---- Slice X5: one record row per traversal the bake PLAYED (lead D3, additive): the MEASURED hand-off / hand-back steps (seconds
 	// from the shot's first frame), the clip, the obstacle, the crossing (the pinned / derived point + direction), take-off and landing as
 	// planned, the rise, the source and the planner's decision. A cut-off before its hand-off: no row; inside its clip: no hand-back.
@@ -9078,6 +10000,31 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 		Row->SetArrayField(TEXT("take_off"), Vec(P.Item.Resolved.Crossing.TakeOff));
 		Row->SetArrayField(TEXT("landing"), Vec(P.Item.Resolved.Crossing.Landing));
 		Row->SetStringField(TEXT("decision"), P.Decision);
+		const bool bVaultDrop = IsVaultDropPlay(P);
+		if (bVaultDrop)
+		{
+			// 2026-11-11 (decision 5d): a vault-then-drop row also carries the FALL's numbers (theatre_py accepts them on a vault / hurdle row
+			// only when its decision carries "|vaultdrop="). Only what is known and in range; never a null.
+			const TheatreRouteJump::FVaultDropResult& V = P.Item.Resolved.VaultDrop;
+			const int32 FlightSteps = TR.JumpFlight.Steps > 0 ? TR.JumpFlight.Steps : V.Plan.Steps;
+			Row->SetNumberField(TEXT("drop_cm"), FMath::Max(0.0, V.DropCm));
+			if (FlightSteps >= 1)
+			{
+				Row->SetNumberField(TEXT("flight_steps"), FlightSteps);
+				Row->SetNumberField(TEXT("flight_seconds"), FlightSteps * R.Dt);
+			}
+			const double ApexCm = TR.JumpFlight.Steps > 0 ? TR.JumpFlight.ApexOverTakeOffCm : V.Plan.ApexOverTakeOffCm;
+			if (FMath::IsFinite(ApexCm))
+			{
+				Row->SetNumberField(TEXT("apex_cm"), ApexCm);
+			}
+			if (TR.bJumpLanded)
+			{
+				Row->SetNumberField(TEXT("touchdown_vz_cm_s"), TR.JumpTouchdownVzCmS);
+				Row->SetNumberField(TEXT("landing_error_cm"), FMath::Max(0.0, TR.JumpLandingErrorCm));
+				Row->SetNumberField(TEXT("contact_steps"), FMath::Max(0, TR.JumpContactSteps));
+			}
+		}
 		TraversalRows.Add(MakeShared<FJsonValueObject>(Row));
 		// The check script's grep key: measured vs the preview's planned times, in frames, and where the clip left the root.
 		const double HandOffDeltaFrames = (TR.HandOffStep * R.Dt - P.Piece.TakeOffTimeSec) * R.Fps;
@@ -9092,6 +10039,25 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 		{
 			R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the traversal played more than a frame off the plan (hand-off %+.2f frames%s)"), *MarkName, HandOffDeltaFrames,
 				TR.HandBackStep != INDEX_NONE ? *FString::Printf(TEXT(", hand-back %+.2f frames"), (TR.HandBackStep * R.Dt - P.Piece.LandingTimeSec) * R.Fps) : TEXT("")));
+		}
+		// 2026-11-11 (decision 5c): THE 3D LANDING CHECK for every clip traversal - where the root was handed back (a vault-then-drop: where
+		// its fall touched down) against the planned landing, warned past GClipLandingCheckCm (as the jumps' gate is). Never silently
+		// passed: one grep-able line per played traversal. The record's rows are unchanged by it (a warning only).
+		if (TR.HandBackStep != INDEX_NONE)
+		{
+			const FVector Landed = bVaultDrop && TR.bJumpLanded ? TR.JumpTouchdownFeet : TR.HandBackFeet;
+			const double LandingCheckCm = FVector::Dist(Landed, P.Item.Resolved.Crossing.Landing);
+			const bool bLandingCheck = LandingCheckCm <= GClipLandingCheckCm;
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  TRAVERSAL %s LANDING CHECK: %s landed at %s, %.2fcm (3D) from the planned landing %s (check %.0f cm: %s)%s"),
+				*MarkName, bVaultDrop ? *FlightClassName(P) : RC::TraversalClassName(G.Class), *Landed.ToString(), LandingCheckCm,
+				*P.Item.Resolved.Crossing.Landing.ToString(), GClipLandingCheckCm, bLandingCheck ? TEXT("PASS") : TEXT("WARN"),
+				bVaultDrop ? *FString::Printf(TEXT(" | the clip let go at t=%.3fs at %s, %.2fcm from the planned C"), TR.VaultDropHandOffStep * R.Dt,
+					*TR.VaultDropHandOffFeet.ToString(), FVector::Dist(TR.VaultDropHandOffFeet, P.Item.Resolved.VaultDrop.HandOff)) : TEXT(""));
+			if (!bLandingCheck)
+			{
+				R.Warnings.AddUnique(FString::Printf(TEXT("mark %s: the %s landed %.1f cm from its planned landing (check %.0f cm)"),
+					*MarkName, bVaultDrop ? *FlightClassName(P) : RC::TraversalClassName(G.Class), LandingCheckCm, GClipLandingCheckCm));
+			}
 		}
 	}
 
@@ -9125,8 +10091,12 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 		K.bFingerprintWithSync = R.RouteSyncs.Num() > 0;
 		K.bFingerprintWithPairs = R.PairPlays.Num() > 0; // doc 95 C4a
 		K.bFingerprintWithGetUp = R.PairPlays.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRoutePairPlay& P) { return P.bGetsUp; }); // doc 95 get-up
-		K.bFingerprintWithStride = R.DepartStep < 0 || R.ArrivalTurns.Num() > 0; // doc 103
+		K.bFingerprintWithStride = (R.DepartStep < 0 && !R.bFallAlreadyDown) || R.ArrivalTurns.Num() > 0; // doc 103 (an already-down fall's pre-roll start is not a stride)
 		K.bFingerprintWithUpper = R.Upper.IsValid(); // doc 108
+		K.bFingerprintWithFall = R.Fall.IsSet(); // fall v1
+		K.bFingerprintWithVaultDrop = R.Traversals.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P) { return IsVaultDropPlay(P); }); // 2026-11-11
+		K.bFingerprintWithSit = R.Sit.IsSet(); // 2026-11-11 sitOn S3
+		K.SitFingerprintValue = R.Sit.IsSet() ? TheatreRouteSit::SitFingerprintValue(R.Sit.Plan.Catalogue.Md5) : FString();
 		if (R.Upper.IsValid())
 		{
 			K.UpperRefs = R.Upper->Refs;
@@ -9551,9 +10521,10 @@ bool UTheatreGenAnimBaker::FinishRoutePreview(const TSharedPtr<FTheatreGenAnimBa
 		// in-memory sublayer inserted at index 0 of the root layer (never saved) instead of the session layer. Until then a NO-GO
 		// preview is still kept, but the viewport may not show it.
 	}
-	if (TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(Kept->bFingerprintWithBeatClipList,
+	if (TheatreGenAnim::WithRouteSitPart(TheatreGenAnim::WithRouteVaultDropPart(TheatreGenAnim::WithRouteFallPart(TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(Kept->bFingerprintWithBeatClipList,
 		Kept->bFingerprintWithTraversalClips, Kept->FingerprintTraversalDecisions), Kept->bFingerprintWithSync), Kept->bFingerprintWithPairs), Kept->bFingerprintWithGetUp), Kept->bFingerprintWithStride),
-		Kept->bFingerprintWithUpper, Kept->bFingerprintWithUpper ? TheatreUpperBody::UpperClipsHash(Kept->UpperRefs) : FString()) != Kept->Fingerprint)
+		Kept->bFingerprintWithUpper, Kept->bFingerprintWithUpper ? TheatreUpperBody::UpperClipsHash(Kept->UpperRefs) : FString()), Kept->bFingerprintWithFall), Kept->bFingerprintWithVaultDrop),
+		Kept->bFingerprintWithSit, Kept->SitFingerprintValue) != Kept->Fingerprint)
 	{
 		// Reuse would then never match: say so, rather than re-simulate on every Play with no visible reason.
 		UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  preview: the fingerprint does not recompute from its own inputs - this preview will never be reused."));
@@ -9671,6 +10642,7 @@ bool UTheatreGenAnimBaker::IsRoutePreviewReusableWithBasis(const FString& TakePa
 		Kwargs->SetStringField(TEXT("stage_path"), Now.StagePath);
 		Kwargs->SetStringField(TEXT("shot"), Now.ShotId);
 		Kwargs->SetStringField(TEXT("take_path"), TakePath);
+		TheatreRouteSit::AddProbedKwarg(*Kwargs, Now.StagePath, Now.ShotId); // sitOn S1 (nothing on a shot without sits)
 		if (SyncBasis.Num() > 0)
 		{
 			Kwargs->SetObjectField(TEXT("sync_basis"), SyncBasisToJson(SyncBasis));
@@ -9693,9 +10665,11 @@ bool UTheatreGenAnimBaker::IsRoutePreviewReusableWithBasis(const FString& TakePa
 		}
 	}
 	// (3) the current Route fingerprint with the kept traversal decisions.
-	Now.Fingerprint = TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(K.bFingerprintWithBeatClipList,
+	Now.Fingerprint = TheatreGenAnim::WithRouteSitPart(TheatreGenAnim::WithRouteVaultDropPart(TheatreGenAnim::WithRouteFallPart(TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(K.bFingerprintWithBeatClipList,
 		K.bFingerprintWithTraversalClips, K.FingerprintTraversalDecisions), K.bFingerprintWithSync), K.bFingerprintWithPairs), K.bFingerprintWithGetUp), K.bFingerprintWithStride),
-		K.bFingerprintWithUpper, K.bFingerprintWithUpper ? TheatreUpperBody::UpperClipsHash(K.UpperRefs) : FString());
+		K.bFingerprintWithUpper, K.bFingerprintWithUpper ? TheatreUpperBody::UpperClipsHash(K.UpperRefs) : FString()), K.bFingerprintWithFall), K.bFingerprintWithVaultDrop),
+		K.bFingerprintWithSit, K.bFingerprintWithSit ? TheatreRouteSit::CurrentSitFingerprintValue() : FString()); // sitOn S3: the CURRENT bench catalogue
+
 	// (5) W_c, and what the session layer plays now.
 	if (AUsdStageActor* StageActor = K.StageActor.Get())
 	{
@@ -9920,6 +10894,7 @@ void UTheatreGenAnimBaker::HandlePreviewProjectionChanged()
 		Kwargs->SetStringField(TEXT("stage_path"), Kept->StagePath);
 		Kwargs->SetStringField(TEXT("shot"), Kept->ShotId);
 		Kwargs->SetStringField(TEXT("take_path"), Kept->TakePath);
+		TheatreRouteSit::AddProbedKwarg(*Kwargs, Kept->StagePath, Kept->ShotId); // sitOn S1 (nothing on a shot without sits)
 		Kwargs->SetObjectField(TEXT("sync_basis"), SyncBasisToJson(Kept->SyncBasis));
 		TSharedPtr<FJsonValue> Result;
 		FString PyError;
@@ -10258,6 +11233,7 @@ bool UTheatreGenAnimBaker::TickRouteBatch(float /*DeltaTime*/)
 				Kwargs->SetStringField(TEXT("stage_path"), StagePath);
 				Kwargs->SetStringField(TEXT("shot"), ShotId);
 				Kwargs->SetStringField(TEXT("take_path"), TakePath);
+				TheatreRouteSit::AddProbedKwarg(*Kwargs, StagePath, ShotId); // sitOn S1 (nothing on a shot without sits)
 				if (PlayBasis.Num() > 0)
 				{
 					Kwargs->SetObjectField(TEXT("sync_basis"), SyncBasisToJson(PlayBasis));

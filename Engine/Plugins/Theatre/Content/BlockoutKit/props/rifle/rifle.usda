@@ -13,6 +13,12 @@ def Xform "rifle" (
     variantSets = "prpType"
 )
 {
+    custom uniform double3 theatre:hold:foregrip = (0.07016934006592886, 0.16713813418521695, 0.059710158459652225)
+    custom uniform double3 theatre:hold:foregripForward = (-0.5033494356101778, -0.4354333002930056, 0.7463492390743471)
+    custom uniform double3 theatre:hold:foregripUp = (-0.3481241400110115, -0.6883545718619704, -0.6363784774317226)
+    custom uniform double3 theatre:hold:gripForward = (0.0732410701800783, 0.16940455005382918, -0.9828213693545418)
+    custom uniform double3 theatre:hold:gripLocation = (-23.953829965695935, -13.357660763484361, -6.527356695904159)
+    custom uniform double3 theatre:hold:gripUp = (-0.11388792037402298, 0.9804422052495941, 0.1605073947149881)
     custom uniform token theatre:hold:weapon = "rifle"
     variantSet "prpType" = {
         "base" (

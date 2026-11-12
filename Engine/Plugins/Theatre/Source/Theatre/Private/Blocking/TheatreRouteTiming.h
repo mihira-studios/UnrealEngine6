@@ -40,7 +40,11 @@
 //   lookAround      (doc 84) max(authored duration, the clip's play time) when FOptions::ResolveAnimClip resolves the clip (the
 //                   clip plays first, any authored slack is stood AFTER it); the clip is carried on the beat (ClipPath) so the
 //                   bake plays exactly the clip the plan timed. No clip: authored duration if any (partial), else unknown.
-//   sitOn / standUp authored duration if any (partial: whether the clip fits it is a bake matter); else the length of the
+//   sitOn           (2026-11-11, S3) RESOLVED by the caller (FBeatInput::SitClipPath, from TheatreRouteSit::ResolveSitTake - only the
+//                   GOAL's last beat): the standing turn onto the bench clip's start facing + the clip from its turn to the idle
+//                   crossfade; the mark is then held to the end of the take (seated). The turn needs the arrival yaw: unknown on pass 1
+//                   (the clip's time is the lower bound), timed on pass 2. Unresolved sitOn: as standUp below.
+//   standUp         authored duration if any (partial: whether the clip fits it is a bake matter); else the length of the
 //                   animation asset FOptions::ResolveAnimClip identifies from the beat's variant; else unknown-until-baked.
 //   after a get-up  (doc 95 "As built (beats after a get-up)") on the LAST mark, the beats after a victim's paired beat set to get up
 //                   (pairAfter getsUp, FindAfterGetUpFrom): turn / idle / lookAround only. They play once the get-up ENDS - a bake fact - so
@@ -72,7 +76,8 @@ namespace TheatreRouteTiming
 		Timed,
 		/** DurationSeconds is UNSET: "duration unknown until baked" (an animation length / an angle / slack the plan cannot see). */
 		UnknownUntilBaked,
-		/** DurationSeconds is UNSET: the beat runs through the end of the sim range (untilShotEnd, C69-1). Offset is known. */
+		/** DurationSeconds is UNSET: the beat runs through the end of the sim range (untilShotEnd, C69-1; a fall, which stays down).
+		 *  Offset is known. */
 		OpenEnded,
 		/** DurationSeconds is UNSET: the plan does not time this kind of beat at all (lookAt, moment, unknown kind). */
 		NotTimed,
@@ -116,6 +121,19 @@ namespace TheatreRouteTiming
 		/** Doc 108 s3.1 (stream C): a `perform` beat's `loop` (get_route_take's beat `loop`, authored only as true): the clip repeats to fill
 		 *  the authored duration. False on every other beat. */
 		bool bLoop = false;
+		/** 2026-11-11 (fall "already down"): a `fall` beat's alreadyDown (get_route_take's beat `already_down`, authored only as true): the
+		 *  character is lying down at the shot's first frame - the bake starts the ragdoll GAlreadyDownLeadSeconds before the shot. Read on
+		 *  a fall only; false on every other beat. Valid only as the one beat of a lone START (FALL_ALREADY_DOWN_NOT_START otherwise). */
+		bool bAlreadyDown = false;
+		/** 2026-11-11 (choreoGRAPH sitOn, S3): set by the CALLER (the preview and the bake, from TheatreRouteSit::ResolveSitTake) on the ONE
+		 *  sitOn it plans - the GOAL's last beat - never parsed from JSON: the bench `into` clip, its play seconds from its turn to the
+		 *  idle loop's crossfade, the montage position it starts at, the actor yaw it starts facing (the turn before it is planned onto it)
+		 *  and the seat's facing (the facing after the beat). Empty SitClipPath = not resolved (SitWhyNot): the beat keeps its old plan. */
+		FString SitClipPath;
+		double SitClipSeconds = 0.0;
+		double SitClipStartPos = 0.0;
+		TOptional<double> SitStartYawDeg;
+		TOptional<double> SitSeatYawDeg;
 	};
 
 	struct FMarkInput
@@ -256,6 +274,18 @@ namespace TheatreRouteTiming
 		/** Doc 108 s3.1 (stream C): a looped `perform` - ClipSeconds stays the ONE clip's play time; the beat (DurationSeconds) is the
 		 *  authored duration the clip is repeated over (fractionally: the last repeat is cut). False on every other beat. */
 		bool bLoop = false;
+
+		/** A `fall` set to already down (FBeatInput::bAlreadyDown). False on every other beat. */
+		bool bAlreadyDown = false;
+
+		/** 2026-11-11 (choreoGRAPH sitOn, S3), a resolved sitOn only (ClipPath / ClipSeconds = the bench `into` clip and its play seconds from
+		 *  its turn to the idle crossfade): the beat = [a standing turn of SitTurnDeg onto SitStartYawDeg, SitTurnSeconds] + the clip, then
+		 *  seated to the end of the take (the mark is bHeldUntilShotEnd). SitClipStartPos = the montage position the clip starts at. */
+		bool bSit = false;
+		double SitClipStartPos = 0.0;
+		TOptional<double> SitStartYawDeg;
+		double SitTurnDeg = 0.0;
+		double SitTurnSeconds = 0.0;
 	};
 
 	struct FMarkPlan
@@ -284,6 +314,9 @@ namespace TheatreRouteTiming
 
 		bool bHoldEpsilon = false;
 		bool bHeldUntilShotEnd = false;
+		/** 2026-11-11 (one-mark standing takes): the take has this ONE mark (a lone START is also its last mark). BuildPlaySteps lets a fall
+		 *  end it as it would a GOAL; nothing else reads it (untilShotEnd stays GOAL-only, as theatre_py's validity says). */
+		bool bOnlyMark = false;
 		bool bLosesTime = false;   // a beat that takes time contributed none (or only an authored lower bound)
 		bool bHasChip = false;     // a moment chip: arrival fine, departure and everything after unsynchronised
 
@@ -374,6 +407,14 @@ namespace TheatreRouteTiming
 		 *  root - unlike the in-place Montage overlay). BudgetSeconds = ClipSeconds. The victim's starts on the beat's start, the
 		 *  attacker's on the pinned step. */
 		PairedMontage,
+		/** Fall v1 (stays down, 2026-11-11): the last beat of the GOAL. The character goes ragdoll on the beat's start - no clip - keeping
+		 *  the motion it has, and the ragdoll is recorded to the end of the take; nothing plays after it and it never gets up.
+		 *  BudgetSeconds is 0: the beat has no length of its own (its plan is OpenEnded). */
+		Fall,
+		/** 2026-11-11 (choreoGRAPH sitOn, S3): the LAST beat of the GOAL, after its Turn steps onto the clip's start facing. The bench `into`
+		 *  clip (ClipPath) plays from ClipStartPos with its ROOT MOTION, warped onto the seat (the driver is released - the clip owns the
+		 *  root, like PairedMontage), then the seated idle loop holds to the end of the take. BudgetSeconds = ClipSeconds (to the crossfade). */
+		SeatMontage,
 		// (A departure delay - FMarkPlan::DepartureHoldSeconds - is played as a plain Hold step with BeatIndex INDEX_NONE and BeatKind
 		//  GDepartureHoldKind, the last step of its mark's queue.)
 	};
@@ -405,6 +446,10 @@ namespace TheatreRouteTiming
 		/** Doc 95, PinnedHold / PairedMontage: the role and the catalogue entry id. */
 		FString PairRole;
 		FString PairClipId;
+		/** Fall: the beat is set to already down - the bake starts the ragdoll before the shot (AlreadyDownStartStep), no hold first. */
+		bool bAlreadyDown = false;
+		/** SeatMontage: the montage position the clip starts at (the into clip's turn, standing entry). */
+		double ClipStartPos = 0.0;
 	};
 
 	/** A mark's beats -> the steps the simulation plays on arrival, IN AUTHORED ORDER. False + OutRefusal (one sentence naming the mark
@@ -427,6 +472,43 @@ namespace TheatreRouteTiming
 	/** The standing-victim take shape (doc 95), one rule for the bake, the preview and the tray (theatre_py is_standing_pair_take): the
 	 *  ONLY mark's beat kinds hold a `paired` beat and every beat after the last one is an IsAfterGetUpKind (none = the old rule). */
 	bool IsStandingPairBeatKinds(const TArray<FString>& Kinds);
+
+	// ---- 2026-11-11: one-mark STANDING takes and the fall's "already down" (pure) ----------------------------------------------------
+
+	/** The in-place beat kinds a lone START may hold and still bake (lead 2026-11-11): idle, turn (but not toward a `target`), lookAround,
+	 *  perform, fall. theatre_py _route_bakeable.STANDING_BEAT_KINDS. */
+	bool IsStandingBeatKind(const FString& Kind);
+
+	/** One beat of a lone START as the standing-take rule reads it: its kind, and whether a turn names a `target`. */
+	struct FStandingBeat
+	{
+		FString Kind;
+		bool bHasTarget = false;
+	};
+
+	/**
+	 * THE standing-take rule, one for the bake (StartRouteBake), the solve preview, the tray (UTheatreRouteEditService::SchedulePreview) and
+	 * the cast view (theatre_py querylib._route_solve_preview.is_standing_take): a take whose ONLY mark is START bakes without a route when
+	 * START's beats are (a) none - the character stands there for the shot, (b) every one an IsStandingBeatKind (a turn with no target),
+	 * or (c) the standing takedown victim (IsStandingPairBeatKinds, unchanged). Every other one-mark take keeps the "need two marks"
+	 * refusal. Beats are START's, in authored order.
+	 */
+	bool IsStandingTakeBeats(const TArray<FStandingBeat>& Beats);
+
+	/** IsStandingTakeBeats on a get_route_take / preview marks array: exactly one object mark; its `beats` (absent = none), each beat's
+	 *  `kind` and `target` (a non-empty string = has a target). False for any other shape. */
+	bool IsStandingTakeJson(const TArray<TSharedPtr<FJsonValue>>& Marks);
+
+	/** "Already down": how long before the shot's first frame the ragdoll starts, so the body has settled by frame 1 (lead 2026-11-11:
+	 *  "start it at -3.0 s"). theatre_py _route_take.ALREADY_DOWN_SECONDS. */
+	inline constexpr double GAlreadyDownLeadSeconds = 3.0;
+	/** The validity code of an already-down fall anywhere but as the one beat of a lone START (theatre_py's sentence carries the same code). */
+	inline constexpr const TCHAR* GCodeFallAlreadyDownNotStart = TEXT("FALL_ALREADY_DOWN_NOT_START");
+
+	/** The record step (0 = the shot's first frame, StepSeconds each) an already-down fall starts its ragdoll on: -round(GAlreadyDownLeadSeconds
+	 *  / StepSeconds), never earlier than -StoredPreRollSteps (the first STORED pre-roll step - the unrecorded ABP warm-up is in front of
+	 *  it), with bOutClamped saying so. 0 (and not clamped) for StepSeconds <= 0 or StoredPreRollSteps <= 0: nothing to start in. */
+	int32 AlreadyDownStartStep(double StepSeconds, int32 StoredPreRollSteps, bool& bOutClamped);
 
 	/**
 	 * The play steps of the beats Mark.Beats[From..] - what plays after the get-up - planned as their own GOAL mark ARRIVED at StoodYawDeg

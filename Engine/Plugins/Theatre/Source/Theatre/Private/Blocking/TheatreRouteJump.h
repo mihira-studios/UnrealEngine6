@@ -355,6 +355,114 @@ namespace TheatreRouteJump
 	 *  flight=<runup|runupshort> (a /7-/9 "flight=boost" jump reads out of date; carry / flat / drop strings are unchanged). */
 	FString JumpFingerprint(const FJumpLegResult& R);
 
+	// ---- VAULT-THEN-DROP (2026-11-11, lead: "do the vault then drop now; this is unacceptable") - PURE -------------------------
+	//
+	// A vault / hurdle whose far floor (the stage ground under the clip's FLAT landing, TheatreRouteCrossing::PlaceTakeOffAndLanding's
+	// Landing.Z) is more than GVaultDropMinCm BELOW the take-off's surface. The clip plays to its hand-back C - the frame, past the far
+	// face, where its root is back at the take-off's height: exactly the landing the crossing already measures (LandingAlongCm), so C =
+	// that landing's XY at the TAKE-OFF's Z - and the character then FALLS on the jump's closed-form arc, seeded with the clip root's
+	// MEASURED velocity at C (TheatreBeatClips::FTraversalFacts::HandBackVelocityCs: horizontal along the crossing AND vertical):
+	//     T0 = (Vz0 + sqrt(Vz0^2 + 2 g (Zc - Zfloor))) / g        the descending root onto the far floor
+	//     landing XY = C + dir x Vh x T0                            the stage ground re-queried THERE (none, or not within GVaultDropMinCm
+	//                                                               of the far floor = NO_ROOM_TO_LAND, the crossing's code)
+	//     N = max(1, round(T0 / dt)); SolveArcInSteps(C, landing on that ground, N)   lands exactly; Vh / Vz within one step's
+	//                                                               quantisation of the seed (logged, never hidden)
+	// The piece the solver times = ClipSteps + N whole steps, ClipSteps = max(1, round(clip seconds to C / dt)). The bake stops the clip
+	// on step hand-off + ClipSteps and flies the arc with the jump owner (ReplanFromTakeOff from the real feet, the planned N), then the
+	// jump's touchdown / landing pulse / walk-on apply. A crossing that is NOT a vault-then-drop gets PlanVaultDrop's default result
+	// (bVaultDrop false, every other field default) and is planned and baked exactly as before.
+
+	/** The trigger: the far floor more than this below the take-off's surface (strictly) - the detector's step height (decision 1). */
+	inline constexpr double GVaultDropMinCm = TheatreRouteDetect::GStepUpCm;
+	/** A clip that hands back slower than this along the crossing has no momentum to carry it off the far side (refused, never a fall
+	 *  straight down beside the far face). TWO-WAY DEFAULT: the same 1 cm/s floor PlanGapJump / PlanDropJump put on an entry speed. */
+	inline constexpr double GVaultDropMinHandBackSpeedCmS = 1.0;
+
+	namespace Codes
+	{
+		/** The clip hands back with (almost) no speed along the crossing: nothing carries the character off the far side. */
+		inline constexpr const TCHAR* VaultDropNoSpeed = TEXT("VAULT_DROP_NO_SPEED");
+	}
+
+	/** PURE, THE TRIGGER (decision 1): a vault / hurdle (never a mantle / climb) whose far floor is more than GVaultDropMinCm below the
+	 *  take-off's surface. At exactly GVaultDropMinCm: false (a step, as today). */
+	bool IsVaultThenDrop(TheatreRouteCrossing::ETraversalClass Class, double TakeOffSurfaceZ, double FarFloorZ);
+
+	struct FVaultDropInput
+	{
+		/** What plays (the trigger: vault / hurdle only). */
+		TheatreRouteCrossing::ETraversalClass Class = TheatreRouteCrossing::ETraversalClass::Vault;
+		/** The crossing's take-off (feet, on its surface) and its FLAT landing (the clip's landing XY, Z = the far floor there). */
+		FVector TakeOff = FVector::ZeroVector;
+		FVector FlatLanding = FVector::ZeroVector;
+		/** Horizontal, into the obstacle (the crossing's CrossDirection). */
+		FVector Direction = FVector::ZeroVector;
+		/** The clip root's velocity at C, play-time cm/s: along Direction (horizontal) and up (+Z). */
+		double HandBackHorizontalSpeedCmS = 0.0;
+		double HandBackVerticalSpeedCmS = 0.0;
+		/** Play seconds from the take-off to C (the clip's SecondsToHandBack). */
+		double ClipSecondsToHandBack = 0.0;
+		/** The stage ground (required). */
+		TheatreRouteCrossing::FGroundQuery GroundAt;
+		/** Card words. */
+		FString ObstacleName;
+		FString ClipName;
+		/** Optional: the next mark - a landing past it is a warning (the character turns back to it). */
+		TOptional<FVector> Next;
+		double Dt = 1.0 / 72.0;
+		double GravityCmS2 = GGravityCmS2;
+	};
+
+	struct FVaultDropResult
+	{
+		/** IsVaultThenDrop held - every field below is about the drop. False = not a vault-then-drop: nothing else is set. */
+		bool bVaultDrop = false;
+		bool bValid = false;
+		FString Code;
+		FString Reason;
+		/** Amber / card sentences (the description first, then the heavy-landing line, then any other). */
+		TArray<FString> Warnings;
+		/** "vaults over <obstacle>, drops N cm to land M cm past the far face" (decision 5a). */
+		FString Description;
+		/** C: where the clip hands the root to the flight (the flat landing's XY at the take-off's Z). */
+		FVector HandOff = FVector::ZeroVector;
+		/** The far floor the trigger measured (= FlatLanding.Z). */
+		double FarFloorZ = 0.0;
+		/** The arc's landing (on the re-queried ground) - THE landing of the traversal from here on. */
+		FVector Landing = FVector::ZeroVector;
+		/** The arc C -> Landing, N = Plan.Steps. */
+		FJumpPlan Plan;
+		/** The clip's part of the piece, in whole steps: max(1, round(ClipSecondsToHandBack / Dt)). */
+		int32 ClipSteps = 0;
+		/** The seed (the clip's measured velocity at C) - the solved arc's Vh / Vz differ by the quantisation only. */
+		double SeedHorizontalSpeedCmS = 0.0;
+		double SeedVerticalSpeedCmS = 0.0;
+		/** C.Z - Landing.Z (> 0 = down): the drop the record and the heavy-landing warning read. */
+		double DropCm = 0.0;
+		/** Horizontal C -> Landing (how far the fall carries). */
+		double CarryCm = 0.0;
+	};
+
+	/** PURE: the trigger (IsVaultThenDrop on In.Class / In.TakeOff.Z / In.FlatLanding.Z - false = the default result), then the arc and
+	 *  its validity (see the block above). The arc is not swept here (SweepVaultDrop, with the caller's world sweep). */
+	FVaultDropResult PlanVaultDrop(const FVaultDropInput& In);
+
+	/** PURE (the sweep is injected): FirstArcBlocker's rule along every step of a valid vault-drop's arc - the first step that hits
+	 *  makes it INVALID JUMP_ARC_BLOCKED (the jump's code and sentence shape). False = blocked (R updated). An unset Sweep passes. */
+	bool SweepVaultDrop(FVaultDropResult& R, const FArcSweep& Sweep);
+
+	/** Stable text for the decision string / fingerprint (whole numbers): "drop:<cm>,clip:<steps>,n:<steps>,vh:<cm/s>,vz:<cm/s>"
+	 *  (the seed's speeds). Empty when not a valid vault-drop. */
+	FString VaultDropFingerprint(const FVaultDropResult& R);
+
+	/** The segment a USED vault-then-drop appends to its mark's planner decision (FRouteSolveResult::MarkDecisions), followed by
+	 *  VaultDropFingerprint. theatre_py animlib/_route_bake_records.py VAULT_DROP_DECISION_MARK is this string: a vault / hurdle record row
+	 *  whose decision carries it may carry the fall's numbers (drop_cm, flight_steps, ...). Change both together. */
+	inline constexpr const TCHAR* GVaultDropDecisionMark = TEXT("|vaultdrop=");
+
+	/** The piece the solver times (play seconds): (ClipSteps + Plan.Steps) x dt. */
+	double VaultDropPieceSeconds(const FVaultDropResult& R);
+
 	/**
 	 * Route-baker/10 - ONE BAKE STEP OF THE RUN-OFF (UTheatreGenAnimBaker::SimStep's RUN-OFF block): the solver's branches
 	 * (TheatreGenAnimSolver PieceLegWalkTimeSec, its Walk) in step form, PURE. The solver runs a walk off only while it is above the

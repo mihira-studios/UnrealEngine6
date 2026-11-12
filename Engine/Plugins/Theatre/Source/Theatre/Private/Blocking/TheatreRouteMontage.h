@@ -545,6 +545,17 @@ namespace TheatreRouteMontage
 
 		/** RECLAIM: the kinematic source is dropped. (Ownership itself is SetOwnsRoot.) */
 		void DropKinematicSource() { KinSrc = nullptr; }
+
+		/** 2026-11-11 (vault-then-drop): while set, the stopper guard treats the root as AIRBORNE whatever the ground probe says - the
+		 *  clip of a vault over a lower far side must play its track to the planned hand-off to the fall, and over a drop deeper than the
+		 *  probe's reach the probe misses ("unknown, not airborne") and GASP's stopper would end it early. Set only by the Route baker for
+		 *  that clip; cleared (with ClearDescentAfterFallHandOff) when the fall takes the root; reset by BeginRun / EndRun. False = every
+		 *  other clip, exactly as before. */
+		void SetForceAirborne(bool bForce) { bForceAirborne = bForce; }
+		bool IsForceAirborne() const { return bForceAirborne; }
+		/** 2026-11-11 (vault-then-drop): the clip handed the root to the fall - the descent the forced suppression opened is over (active,
+		 *  hold, ballistic, suppressed, grounded step, source cleared); the guard's installation is kept. Only the vault-then-drop calls it. */
+		void ClearDescentAfterFallHandOff();
 		void NoteRootMotionInstance(UAnimInstance& Anim);
 
 		FDescentState& Descent() { return DescentState; }
@@ -575,6 +586,8 @@ namespace TheatreRouteMontage
 		const FMontageFacts* KinSrc = nullptr;
 		/** PlayMontage's bWarpThisClip for the current kinematic source (doc 95 C4a). */
 		bool bKinWarp = true;
+		/** SetForceAirborne (2026-11-11, vault-then-drop). */
+		bool bForceAirborne = false;
 		int32 KinFirstStep = 0;
 		float KinStartPos = 0.0f;
 		TArray<const FMontageFacts*> Played;

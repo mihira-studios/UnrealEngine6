@@ -61,6 +61,38 @@
         "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Death_Left_01.MM_Death_Left_01",
         "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Death_Right_01.MM_Death_Right_01"
       ]
+    },
+    "sitOn": {
+      "_note": "Bench catalogue for a sitOn beat (choreoGRAPH sit v1, 2026-11-11). Read ONLY by TheatreRouteSit::ParseSitCatalogue: one 'into' montage per approach direction relative to the seat's facing; the one whose derived approach point lies nearest (by bearing around the seat) to the previous mark plays, ties to the earlier entry; a beat 'variant' naming a direction or a clip's asset name pins it. The lead foot is FIXED per direction (doc 84 section 5: the preview cannot predict a gait phase). R foot for every direction is a two-way default: F_Rfoot is the only bench clip a spike ran; GASP ships both feet for all five. 'idle' is the seated loop held to the end of the take; 'out' (stand up) is listed for S4/S5 and unused. Not in the beat_clips.json= hash: a sit take carries ';sit=...|clips=<md5 of this block>' instead.",
+      "into": [
+        {
+          "direction": "F",
+          "foot": "R",
+          "clip": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Bench/M_interaction_bench_into_F_Rfoot_Montage.M_interaction_bench_into_F_Rfoot_Montage"
+        },
+        {
+          "direction": "BL",
+          "foot": "R",
+          "clip": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Bench/M_interaction_bench_into_BL_RFoot_Montage.M_interaction_bench_into_BL_RFoot_Montage"
+        },
+        {
+          "direction": "BR",
+          "foot": "R",
+          "clip": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Bench/M_interaction_bench_into_BR_RFoot_Montage.M_interaction_bench_into_BR_RFoot_Montage"
+        },
+        {
+          "direction": "L_090",
+          "foot": "R",
+          "clip": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Bench/M_interaction_bench_into_L_090_Rfoot_Montage.M_interaction_bench_into_L_090_Rfoot_Montage"
+        },
+        {
+          "direction": "R_090",
+          "foot": "R",
+          "clip": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Bench/M_interaction_bench_into_R_090_Rfoot_Montage.M_interaction_bench_into_R_090_Rfoot_Montage"
+        }
+      ],
+      "idle": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Bench/M_interaction_bench_idle_loop_Montage.M_interaction_bench_idle_loop_Montage",
+      "out": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Interactions/Bench/M_interaction_bench_out_to_stand_Montage.M_interaction_bench_out_to_stand_Montage"
     }
   },
   "events": {
