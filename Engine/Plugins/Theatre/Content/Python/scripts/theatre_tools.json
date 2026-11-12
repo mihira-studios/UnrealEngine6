@@ -9643,7 +9643,7 @@
     },
     {
       "name": "add_shot_clip",
-      "description": "This only runs when we need to add a shot clip, which will *only* happen if we invoke\nthis via the AddShot routine.\n\nWe first create the shot lay/layout layers, along with the shot.usda file in their requisite\nspaces. We then do a cursory flatten of the layout layer (which will be generated empty atp)\nand then add this flattened clip to the scene_clips.usda. This will be updated when we edit\nthe shot in the shot context, and save the shot/exit out of the shot and back into the scene mode.\n\nArgs:\n    scene_root_path:    Absolute path to the {seq}_scene.usda\n    shot_name:          Name of the shot\n    master_start:       The start frame of the master clips (usually 0.0)\n    shot_start:         The start frame of the shot (usually 1001)\n    shot_end:           The end frame of the shot (1001 + n, where n is the duration)\n    shot_cam:           The camera prim to use for the shot. In case this is blank we will find the first available camera.\nReturns:\n    Absolute path to the scene clips file.",
+      "description": "This only runs when we need to add a shot clip, which will *only* happen if we invoke\nthis via the AddShot routine.\n\nWe first create the shot lay/layout layers, along with the shot.usda file in their requisite\nspaces. We then do a cursory flatten of the layout layer (which will be generated empty atp)\nand then add this flattened clip to the scene_clips.usda. This will be updated when we edit\nthe shot in the shot context, and save the shot/exit out of the shot and back into the scene mode.\n\nArgs:\n    scene_root_path:    Absolute path to the {seq}_scene.usda\n    shot_name:          Name of the shot\n    master_start:       The start frame of the master clips (usually 0.0)\n    shot_start:         The start frame of the shot (usually 1001)\n    shot_end:           The end frame of the shot (1001 + n, where n is the duration)\n    shot_cam:           The camera prim to use for the shot. In case this is blank we will find the first available camera.\n    update_playlist:    False stops after the shot's own files (time codes, clip, camera bake, static keys): the\n                        clips playlist and manifest are left for a later rebuild_scene_clips, e.g. one rebuild after\n                        several shots changed.\nReturns:\n    Absolute path to the scene clips file.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -9664,6 +9664,10 @@
           },
           "shot_cam": {
             "type": "string"
+          },
+          "update_playlist": {
+            "type": "boolean",
+            "default": true
           }
         },
         "required": [
@@ -10182,6 +10186,52 @@
       "x-mutation-scope": "write-stage"
     },
     {
+      "name": "delete_shot_files",
+      "description": "Remove {seq}/{shot_name}/ and everything under it (shot root, lay/, takes/ with every version, clip/, GenAnim\ncaches), and the shot root's agent snapshot cache if one exists.\n\nCall it only after the shot has left the sequence (rebuild_scene_clips without it): from then on nothing in the\nscene composes these files. Every layer under the folder that Theatre pinned is unpinned first, so a later shot of\nthe same name re-reads its files from disk instead of being handed this shot's in-memory content.\n\nFrame/path values only: nothing here crosses the UE-coords contract.\n\nArgs:\n    scene_root_path: Absolute path to {seq}_scene.usda.\n    shot_name:       The shot folder's name, e.g. \"0090\".\n\nReturns:\n    {\"shot_dir\": str, \"deleted\": bool, \"unpinned\": int, \"snapshot_deleted\": bool, \"left_behind\": [str]}\n    deleted is False when the folder did not exist. left_behind lists files that could not be removed (e.g.\n    locked); the call does not raise for those.\n\nRaises:\n    ValueError: shot_name is empty, is a path, or resolves outside the sequence folder.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "scene_root_path": {
+            "type": "string"
+          },
+          "shot_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scene_root_path",
+          "shot_name"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
+      "name": "duplicate_shot_files",
+      "description": "Create {seq}/{dst_shot}/ as a mirror of {seq}/{src_shot}/: every file in the folder is copied, and files whose\nname carries the shot ({seq}_{src}.usda, {seq}_{src}_*) are renamed to {seq}_{dst}. Every file link inside the\ncopied layers (sublayers, references, payloads, asset-valued attributes) is then re-pointed so that a link to a\nfile inside the source folder points at that file's copy, and a link to anything outside it (master, another\nshot, a file picked from elsewhere) keeps pointing at the same file.\n\nThe copy plays exactly like the source: same frames, same clip content, so its clip is not re-flattened (only the\nclip's header doc, which names its source layout, is updated).\nFrame/path values only: nothing here crosses the UE-coords contract.\n\nArgs:\n    scene_root_path: Absolute path to {seq}_scene.usda.\n    src_shot:        Existing shot folder name, e.g. \"0020\".\n    dst_shot:        New shot folder name, e.g. \"0020-1\". Must not exist yet.\n\nReturns:\n    {\"shot_dir\": str, \"copied\": int, \"relinked\": int}\n\nRaises:\n    ValueError:   a name is not a plain folder name, they are equal, src is missing or dst already exists.\n    RuntimeError: a copied layer can't be opened or saved. The new folder is removed again before raising.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "scene_root_path": {
+            "type": "string"
+          },
+          "src_shot": {
+            "type": "string"
+          },
+          "dst_shot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scene_root_path",
+          "src_shot",
+          "dst_shot"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
+    },
+    {
       "name": "ensure_direction_arc",
       "description": "If the shot's direction file (`{shot}/takes/_direction/{seq}_{shot}_direction.usda`) exists on disk (or is\nheld in memory) but no arc composes it, author its reference arc in the shot's edits layer IN MEMORY.\nNever saves. Idempotent. The shot loader calls this next to ensure_route_arcs.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n\nReturns:\n    {\"status\": \"ADDED\" | \"EXISTING\" | \"NO_DIRECTION_FILE\" | \"CONFLICT\", \"added\": bool}. CONFLICT = an\n    arc at `_direction` already references a different file (left alone).",
       "parameters": {
@@ -10311,7 +10361,7 @@
     },
     {
       "name": "exit_shot",
-      "description": "Exit Shot mode for shot_name. Default behavior is \"save and exit\":\n\n  1. Save the shot's edits layer to disk.\n  2. Re-flatten the shot's lay layer (which now composes the saved edits)\n     and upsert its entry in {seq}_scene_clips.usda \u2014 delegated to\n     add_shot_clip, which also bakes shot_cam onto cam_<scope> in the\n     freshly-flattened clip (see bake_active_camera_to_clip).\n  3. Drop the lay sublayer from the scene root and re-add scene_clips\n     above master.\n  4. Set master as the stage's edit target.\n\nThe clip-update step ensures the shot's edits flow into scene-level\nplayback the moment the user leaves Shot mode. master_start /\nshot_start / shot_end echo the values originally passed to AddShotClip\nwhen the shot was created \u2014 pass them through unchanged unless shot\nduration changed during the edit.\n\nArgs:\n    stage_path:    Absolute path to {seq}_scene.usda.\n    shot_name:     Shot identifier (e.g. 'sh001').\n    master_start:  Master-timeline start of this shot.\n    shot_start:    Shot-local start frame.\n    shot_end:      Shot-local end frame.\n    shot_cam:      UTheatreShots.ActiveCamera's current value -- the\n                  shot's approved camera at the moment of exit. Passed\n                  straight through to add_shot_clip; \"\" falls back to\n                  first-camera-found.\n\nReturns:\n    Absolute path to the master layer (now the stage edit target).",
+      "description": "Exit Shot mode for shot_name. Default behavior is \"save and exit\":\n\n  1. Save the shot's edits layer to disk.\n  2. Re-flatten the shot's lay layer (which now composes the saved edits)\n     and upsert its entry in {seq}_scene_clips.usda \u2014 delegated to\n     add_shot_clip, which also bakes shot_cam onto cam_<scope> in the\n     freshly-flattened clip (see bake_active_camera_to_clip).\n  3. Drop the lay sublayer from the scene root and re-add scene_clips\n     above master.\n  4. Set master as the stage's edit target.\n\nThe clip-update step ensures the shot's edits flow into scene-level\nplayback the moment the user leaves Shot mode. master_start /\nshot_start / shot_end echo the values originally passed to AddShotClip\nwhen the shot was created \u2014 pass them through unchanged unless shot\nduration changed during the edit.\n\nArgs:\n    stage_path:    Absolute path to {seq}_scene.usda.\n    shot_name:     Shot identifier (e.g. 'sh001').\n    master_start:  Master-timeline start of this shot.\n    shot_start:    Shot-local start frame.\n    shot_end:      Shot-local end frame.\n    shot_cam:      UTheatreShots.ActiveCamera's current value -- the\n                  shot's approved camera at the moment of exit. Passed\n                  straight through to add_shot_clip; \"\" falls back to\n                  first-camera-found.\n    shot_order:    Every shot of the sequence in playback order, shot_name\n                  included. When given, the clip playlist is rebuilt from\n                  it (rebuild_scene_clips) instead of upserted, and\n                  master_start is unused.\n\nReturns:\n    Absolute path to the master layer (now the stage edit target).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -10332,6 +10382,13 @@
           },
           "shot_cam": {
             "type": "string"
+          },
+          "shot_order": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [
@@ -10499,6 +10556,31 @@
       },
       "x-lib": "stagelib",
       "x-mutation-scope": "write-stage"
+    },
+    {
+      "name": "rebuild_scene_clips",
+      "description": "Author {seq}_scene_clips.usda's set1 (assetPaths / active / times) from scratch for `shot_order`, discarding\nwhatever entries were there. Shots are laid out back to back in list order (see _clip_layout). Each shot's\nlocal range is read from its shot root's startTimeCode / endTimeCode, the range its clip was flattened and\nbaked over.\n\nThe clips layer is edited in place (never unlinked and recreated), so a scene stage that already composes it\npicks the change up through the usual layer change notice.\n\nFrame values only, no spatial data: nothing here crosses the UE-coords contract.\n\nArgs:\n    scene_root_path:     Absolute path to {seq}_scene.usda.\n    shot_order:          Shot names in playback order, e.g. [\"0010\", \"0020\"]. Empty leaves an empty playlist, the\n                         same state create_clip_layer starts a sequence in.\n    regenerate_manifest: Rebuild {seq}_scene_manifest.usda from the listed clips. Needed when a clip's content\n                         changed or a clip joined the list; a pure reorder does not change the manifest.\n\nReturns:\n    {\"clips_path\": str, \"scene_end\": float, \"shot_ranges\": {shot: [stage_start, stage_end]}}\n\nRaises:\n    ValueError:   repeated or empty-named shots.\n    RuntimeError: a shot root or clip file is missing, or a shot root has no time range.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "scene_root_path": {
+            "type": "string"
+          },
+          "shot_order": {
+            "type": "array"
+          },
+          "regenerate_manifest": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "scene_root_path",
+          "shot_order"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "stagelib"
     },
     {
       "name": "refresh_stage",

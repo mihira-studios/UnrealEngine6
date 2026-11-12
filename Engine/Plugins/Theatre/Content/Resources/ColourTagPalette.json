@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 1,
+  "attribute": "theatre:tagColor",
+  "kinds": {
+    "chr": {
+      "label": "Characters",
+      "colours": [
+        {
+          "key": "chr.01",
+          "name": "Yellow",
+          "hex": "#F9DC1F"
+        },
+        {
+          "key": "chr.02",
+          "name": "Red",
+          "hex": "#F91F1F"
+        },
+        {
+          "key": "chr.03",
+          "name": "Ochre",
+          "hex": "#AE7604"
+        },
+        {
+          "key": "chr.04",
+          "name": "Candy Pink",
+          "hex": "#FDB4FD"
+        },
+        {
+          "key": "chr.05",
+          "name": "Raspberry",
+          "hex": "#B23466"
+        },
+        {
+          "key": "chr.06",
+          "name": "Apricot",
+          "hex": "#FCAB83"
+        },
+        {
+          "key": "chr.07",
+          "name": "Dusty Rose",
+          "hex": "#D7757B"
+        },
+        {
+          "key": "chr.08",
+          "name": "Rust",
+          "hex": "#9C4C16"
+        },
+        {
+          "key": "chr.09",
+          "name": "Olive",
+          "hex": "#B2A134"
+        },
+        {
+          "key": "chr.10",
+          "name": "Hot Pink",
+          "hex": "#FB51B7"
+        }
+      ]
+    },
+    "prp": {
+      "label": "Props",
+      "colours": [
+        {
+          "key": "prp.01",
+          "name": "Purple",
+          "hex": "#CE1FF9"
+        },
+        {
+          "key": "prp.02",
+          "name": "Spring Green",
+          "hex": "#1FF994"
+        },
+        {
+          "key": "prp.03",
+          "name": "Cyan",
+          "hex": "#51EFFB"
+        },
+        {
+          "key": "prp.04",
+          "name": "Blue",
+          "hex": "#1F76F9"
+        },
+        {
+          "key": "prp.05",
+          "name": "Forest",
+          "hex": "#288A28"
+        },
+        {
+          "key": "prp.06",
+          "name": "Teal",
+          "hex": "#169C93"
+        },
+        {
+          "key": "prp.07",
+          "name": "Sky",
+          "hex": "#51B7FB"
+        },
+        {
+          "key": "prp.08",
+          "name": "Lime",
+          "hex": "#8FC91D"
+        },
+        {
+          "key": "prp.09",
+          "name": "Periwinkle",
+          "hex": "#9CA1E2"
+        },
+        {
+          "key": "prp.10",
+          "name": "Honeydew",
+          "hex": "#DEF5BC"
+        }
+      ]
+    },
+    "env": {
+      "label": "Environment",
+      "colours": [
+        {
+          "key": "env.01",
+          "name": "Slate Teal",
+          "hex": "#2E5F6B"
+        },
+        {
+          "key": "env.02",
+          "name": "Moss",
+          "hex": "#605C39"
+        }
+      ]
+    }
+  },
+  "untagged": {
+    "name": "Untagged",
+    "hex": "#9E9E9E",
+    "opacity": 0.3
+  },
+  "untaggedOutline": {
+    "name": "Theatre purple",
+    "hex": "#8B5CF6"
+  }
+}
