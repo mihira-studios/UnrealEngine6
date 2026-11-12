@@ -1108,8 +1108,8 @@ void UTheatreTimeline::BeginSceneDraft()
 			// broadcast camera-pilot logic already relies on being safe). Runs before the broadcast so
 			// any listener that pilots/reads a camera off this event sees the corrected value already.
 			CurrentShot->FixUpDegenerateCameraFocusDistances();
-
-			OnShotLoaded.Broadcast(Shot);
+			UTheatreShots* temp = const_cast<UTheatreShots*>(Shot);
+			OnShotLoaded.Broadcast(temp);
 			UTheatreStatics::RefreshCameraBodyVisibility();	// bodies show inside a shot (lead 2026-11-04)
 			if (CurrentUsdStage)
 			{
