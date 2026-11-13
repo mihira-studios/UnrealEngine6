@@ -377,7 +377,6 @@ bool FTheatreSceneDataDccAnimTest::RunTest(const FString&)
 	UTheatreAnimTake* Take = NewObject<UTheatreAnimTake>(Shot, NAME_None, RF_Transient);
 	Take->InitFromDiskReadOnly(Sh010->DccAnimTakes[0], Shot, false);
 	Shot->ActorTakes.Add(Take);
-	Shot->BuildTakesMap();
 	TestTrue(TEXT("read-only"), Take->IsReadOnlyTake());
 	TestTrue(TEXT("active as USD composes it"), Take->IsTakeActive());
 	TestEqual(TEXT("prim"), Take->GetParentPrimPath(), FString(Crate));
@@ -398,10 +397,13 @@ bool FTheatreSceneDataDccAnimTest::RunTest(const FString&)
 	TestEqual(TEXT("adding a section refused"), Take->AddSection(), static_cast<int32>(INDEX_NONE));
 	Shot->RemoveTake(Take);
 	TestTrue(TEXT("removal refused"), Shot->ActorTakes.Contains(Take));
-	UTheatreAnimTake* Other = NewObject<UTheatreAnimTake>(Shot, NAME_None, RF_Transient);
-	Other->SetParentPrimPath(Crate);
-	Shot->ActivateTakeForPrim(Other, Crate);
-	TestFalse(TEXT("switching to another take while a read-only one plays is refused"), Other->IsTakeActive());
+	UTheatreAnimTake* Inactive = NewObject<UTheatreAnimTake>(Shot, NAME_None, RF_Transient);
+	Inactive->InitFromDiskReadOnly(Sh010->DccAnimTakes[1], Shot, false);
+	Shot->ActorTakes.Add(Inactive);
+	TestFalse(TEXT("v002 is not payloaded: inactive"), Inactive->IsTakeActive());
+	TestEqual(TEXT("no time range in the file: length 0"), Inactive->GetTakeLength(), 0);
+	Shot->ActivateTakeForPrim(Inactive, Crate);
+	TestFalse(TEXT("activating a read-only take is refused"), Inactive->IsTakeActive());
 	return true;
 }
 

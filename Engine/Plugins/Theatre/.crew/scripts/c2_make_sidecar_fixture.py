@@ -69,8 +69,9 @@ def main(argv: list[str]) -> int:
                   "takes": takes}
         result = scene_data.write_shot_record(seq_dir, shot["name"], record)
         written += 1
-        print(f"{shot['name']}: {len(takes)} take(s) registered, active camera {camera}, "
-              f"{len(shot['found_on_disk'])} found on disk -> {result['sidecar']} revision {result['revision']}")
+        print(f"{shot['name']} (id {result['id']}): {len(takes)} take(s) registered, active camera {camera}, "
+              f"{len(shot['found_on_disk'])} found on disk, {len(shot.get('dcc_anim_takes', []))} DCC anim take(s) on disk "
+              f"-> {result['sidecar']} revision {result['revision']}")
     print(f"done: {written} shot(s) in {scene_data.sidecar_path(seq_dir)}")
     return 0
 

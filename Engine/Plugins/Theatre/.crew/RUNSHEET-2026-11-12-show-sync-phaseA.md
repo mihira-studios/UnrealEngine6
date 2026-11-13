@@ -17,8 +17,8 @@ Set-Location C:\dev\python\theatre_py
 ```
 
 **Pass looks like this:**
-- First command: `52 passed`.
-- Second command: `3259 passed`, 0 failed.
+- First command: `67 passed`.
+- Second command: `3286 passed`, 1 failed: `test_blockout_style.py` (`amsterdam_canal_house.json` has CRLF line endings; a checkout line-ending issue, not code).
 
 The 8 earlier failures were stale tests, and they were updated on 2026-11-12 to match the lead's intended behaviour:
 - the first add of a light or camera writes master;
@@ -291,8 +291,11 @@ The last line closes the firewall port and must be run in an admin PowerShell.
 
 What it shows: a sequence with a `{seq}_theatre.usda` sidecar gets its timeline (shots, frames, camera / VCam /
 waypoint takes) from USD, read-only, with a warning where this machine's uassets differ; a sequence without one
-(every real scene today) behaves exactly as before. Design notes: doc 116 (`116-c2-read-path-research.md`) and doc 115
-section 14. Launch Theatre for cor `sc_02` as usual (MVL_SCOPE = sc_02).
+(every real scene today) behaves exactly as before. Since the lead's 2026-11-13 rulings (doc 115 sections 15 and 16) it
+also shows: a shot folder with no window in the clips layer is not a shot; each shot has a permanent id in the sidecar;
+anim takes exported from Maya into `{shot}/takes/<asset>/anim/<version>/` that this machine's uasset does not hold are
+shown read-only. Design notes: doc 116 (`116-c2-read-path-research.md`) and doc 115 sections 14 and 16. Launch Theatre
+for cor `sc_02` as usual (MVL_SCOPE = sc_02).
 
 ### 8a. Shell: theatre_py scene-data tests
 
@@ -301,7 +304,7 @@ Set-Location C:\dev\python\theatre_py
 & C:\Python\Python313\python.exe -m pytest -q -p no:cacheprovider tests/test_scene_format_guard.py tests/test_scene_data.py
 ```
 
-**Pass looks like this:** `55 passed` (block 1's 52 plus the 3 preview tests).
+**Pass looks like this:** `67 passed` (block 1's 52, the 3 preview tests and the 12 tests for the 2026-11-13 rulings).
 
 ### 8b. Shell: a scratch copy of sc_02 stamped format 3, with a sidecar (the real scene is not touched)
 
@@ -313,15 +316,20 @@ Remove-Item -Force C:\scratch\c2\sc_02\sc_02_theatre.usda -ErrorAction SilentlyC
 $m = "C:\scratch\c2\sc_02\master\sc_02_master.usda"
 (Get-Content $m -Raw) -replace '"theatre:sceneFormat" = 2', '"theatre:sceneFormat" = 3' | Set-Content $m -NoNewline
 Select-String -Path $m -Pattern sceneFormat
+New-Item -ItemType Directory -Force C:\scratch\c2\sc_02\sh099 | Out-Null
+Copy-Item C:\scratch\c2\sc_02\sh008\sc_02_sh008.usda C:\scratch\c2\sc_02\sh099\sc_02_sh099.usda
+& C:\Python\Python313\python.exe -c "from pxr import Sdf; import os; d=r'C:/scratch/c2/sc_02/sh001/takes/scaler_1/anim/v001'; os.makedirs(d, exist_ok=True); l=Sdf.Layer.CreateNew(d+'/sc_02_sh001_scaler_1_anim_v001.usda'); Sdf.PrimSpec(l, 'Animation', Sdf.SpecifierDef, 'SkelAnimation'); l.startTimeCode=1001; l.endTimeCode=1040; l.timeCodesPerSecond=24; l.Save(); print('dcc anim file written')"
 & C:\Python\Python313\python.exe "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\scripts\c2_make_sidecar_fixture.py" C:/scratch/c2/sc_02
 "fixture exit code: $LASTEXITCODE"
 Get-ChildItem -Recurse C:\scratch\c2\sc_02 -File | Select-Object FullName, LastWriteTime | Export-Csv C:\scratch\c2\mtimes_before.csv -NoTypeInformation
 ```
 
-**Pass looks like this:** the `Select-String` line shows `= 3`; one line per shot such as
-`sh001: 2 take(s) registered, active camera /world/sc_02/cameras/..., 3 found on disk -> ./sc_02_theatre.usda ...`;
-then `done: N shot(s)` and `fixture exit code: 0`. The fixture names every registered take `usd <version>` on
-purpose, so the editor has name differences to report.
+**Pass looks like this:** the `Select-String` line shows `= 3`; `dcc anim file written`; one line per shot such as
+`sh001 (id 1b2c...): 2 take(s) registered, active camera /world/sc_02/cameras/..., 3 found on disk, 1 DCC anim take(s)
+on disk -> ./sc_02_theatre.usda ...`, and **no `sh099` line** (a folder with no window is not a shot); then
+`done: N shot(s)` and `fixture exit code: 0`. The fixture names every registered take `usd <version>` on purpose, so
+the editor has name differences to report. `sh099` (a copied shot root with no window) and the Maya-style anim file
+exist only in this scratch copy.
 
 ### 8c. Editor console: automation tests
 
@@ -330,8 +338,9 @@ Automation RunTests Theatre.SceneData
 Automation RunTests Theatre.SceneFormat
 ```
 
-**Pass looks like this:** six `Theatre.SceneData` tests pass (`Paths`, `Parse`, `Mapping`, `DisplayActive`, `Diff`,
-`Divergence`), and both `Theatre.SceneFormat` tests still pass.
+**Pass looks like this:** eight `Theatre.SceneData` tests pass (`Paths`, `Parse`, `ShotList`, `Mapping`,
+`DisplayActive`, `Diff`, `Divergence`, `DccAnimTakes`), and both `Theatre.SceneFormat` tests still pass.
+`DccAnimTakes` logs four expected `read-only` warnings (they are declared in the test, so they do not fail it).
 
 ### 8d. Editor: control - a real scene behaves exactly as before
 
@@ -364,7 +373,9 @@ Enter Shot Design again.
 **Pass looks like this:**
 - Log: `LogTheatreSceneData: Timeline built from C:/scratch/c2/sc_02/sc_02_theatre.usda (revision ..., source
   theatre, scene format 3, preview): N shot(s), M take(s) (0 sublayered but not registered), K anim take(s) carried
-  from /Game/sequences/sc_02/sc_02_master, F found on disk. READ-ONLY.`
+  from /Game/sequences/sc_02/sc_02_master, 1 DCC anim take(s) shown read-only from disk, F found on disk. READ-ONLY.`
+- Log: `sc_02_theatre.usda: SHOT_FOLDER_NOT_IN_SCENE [sh099] shot folder sh099 has a shot root but no window ...`.
+  The timeline has **no** `sh099`, and the problems notice lists `SHOT_FOLDER_NOT_IN_SCENE`.
 - `DIFFERS sh00x: camera take 'usd niepce_v00x' on cam_...: name - USD: usd niepce_v00x; this machine: <your take
   name>` lines (and others for any take only one side has), then one red notice: "This scene's timeline comes from
   its USD scene data. This machine's older Theatre data differs in N place(s) ... USD is shown".
@@ -377,6 +388,10 @@ Enter Shot Design again.
   inactive take file has no such section.)
 - If any take of the shot had a waypoint path in USD (not with this fixture), a notice says "waypoint path not shown
   yet".
+- Open `sh001`. `scaler_1` has an anim take named `sc_02_sh001_scaler_1_anim_v001` (section
+  `sc_02_sh001_scaler_1_anim_v001.usda`, spanning the shot), not active (lay does not payload it). Click its eye
+  icon: nothing changes, and the log says `UTheatreShots::ActivateTakeForPrim: ... is read-only (shown from disk)`.
+  Your own scaler_1 anim takes from the uassets (if any) are listed as before.
 
 Then set it back and confirm the switch back to the uassets (leave to Set Design first, then enter Shot Design):
 

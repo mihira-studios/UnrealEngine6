@@ -216,7 +216,7 @@ def Scope "theatre"
 
 - **Shot identity** (lead ruling 2026-11-13, doc 115 section 15.2). Every shot record carries `string
   theatre:shot:id`, a UUID, from sidecar version 1.
-  - Written once, never changed, **kept on rename**. Nothing keys on the shot name for identity once this exists.
+  - Written once, never changed, **kept on rename**.
   - The writer (`write_shot_record`, so `write_shot_data` and `add_take_to_shot`) creates it on the shot's first write
     when the sidecar has none, as a random uuid4, and never overwrites it. A record may carry an `id` only while none is
     stored (how a rename step carries it over); an id that differs from the stored one, or that another shot already
@@ -227,10 +227,10 @@ def Scope "theatre"
     today), so adding the field to sidecar version 1 changes nothing on any disk. Doc 115 section 9 ruling 6: a
     theatre_py patch never bumps a format.
 - **Duplicate gives new take ids; rename keeps them** (lead ruling 2026-11-13, doc 115 section 15.3). A duplicated
-  shot is a new shot: its record gets a new shot id and every take in it a new `theatre:take:id`. A renamed shot is the
-  same shot: its shot id and every take id are kept. *Agent proposal, not ruled*: section ids follow their take (new on
-  duplicate, kept on rename). No duplicate or rename helper exists in the scene-data code yet; the shot-management
-  slice (doc 117 section 5) implements this rule.
+  shot gets a new `theatre:take:id` for every take; a renamed shot keeps every take id (and, ruling 15.2, its shot id).
+  *Agent proposals, not ruled*: a duplicate is a new shot, so it also gets a new shot id (the writer refuses an id
+  another shot holds); section ids follow their take (new on duplicate, kept on rename). No duplicate or rename helper
+  exists in the scene-data code yet; the shot-management slice (doc 117 section 5) implements this rule.
 - **Identity.** A take is identified by `theatre:take:id`, a UUID.
   - New takes get one at creation. A new UPROPERTY `FGuid TakeId` is added to UTheatreTakeBase.
   - The upgrader assigns a **deterministic** id to existing takes: uuid5(Theatre namespace, `"{shot}|{relative take file}"`). A take with no file uses `"{shot}|{prim}|{UObject name}"` instead. Re-running the upgrade therefore yields the same ids, which is what makes it idempotent.

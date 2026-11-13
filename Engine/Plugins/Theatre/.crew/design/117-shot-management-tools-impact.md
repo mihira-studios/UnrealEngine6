@@ -295,9 +295,9 @@ because C++ recomputes. Checked: it is harmless for the shot tools too. None of 
 
 Python (`stagelib`):
 
-- `copy_shot_record(seq, src, dst, path_map, new_ids=True)`: a duplicate is a new shot. It gets a **new shot id** and
-  **new take ids** (lead ruling 2026-11-13, doc 115 section 15.3; section ids follow their take, an agent proposal). The
-  sidecar writer refuses a shot id another shot holds, so a copied id cannot slip through.
+- `copy_shot_record(seq, src, dst, path_map, new_ids=True)`: **new take ids** (lead ruling 2026-11-13, doc 115
+  section 15.3). Agent proposals, not ruled: a duplicate is a new shot, so it also gets a **new shot id** (the sidecar
+  writer refuses a shot id another shot holds, so a copied id cannot slip through), and section ids follow their take.
 - `move_shot_record(seq, old, new, path_map)`: a rename is the same shot. It **keeps the shot id** (`theatre:shot:id`,
   ruling 15.2) and **every take id** (ruling 15.3). The writer accepts a carried id only while the new record has none
   stored, which is exactly the move case.
