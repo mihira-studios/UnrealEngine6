@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Fonts/SlateFontInfo.h"
+#include "Framework/SlateDelegates.h"
 #include "Input/Reply.h"
 #include "Layout/Margin.h"
 #include "Styling/SlateBrush.h"
