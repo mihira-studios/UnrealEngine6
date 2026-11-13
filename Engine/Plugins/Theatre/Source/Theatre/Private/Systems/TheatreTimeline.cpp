@@ -46,6 +46,7 @@
 #include "UsdWrappers/UsdPrim.h"
 #include "UnrealUSDWrapper.h"
 #include "Usd/TheatreSceneFormat.h"
+#include "Usd/TheatreSceneDataLoad.h"
 
 
 void UTheatreTimeline::Initialize(FSubsystemCollectionBase& Collection)
@@ -644,6 +645,37 @@ bool UTheatreTimeline::LoadScene()
 		UE_LOG(LogTemp, Error, TEXT("Context hasn't been set properly. Please launch via mvlShell."));
 		return false;
 	}
+
+	// Slice C2 read half (doc 112 section S4): a sequence whose scene-data sidecar theatre_py reads gets its scene, shots
+	// and takes built from USD (transient, READ-ONLY in this build). Without a sidecar - every format-2 scene - this
+	// returns null after one file check and the uasset path below runs exactly as before.
+	if (GEditor)
+	{
+		AUsdStageActor* SceneDataStage = nullptr;
+		for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
+		{
+			SceneDataStage = *It;
+			break;
+		}
+		if (SceneDataStage)
+		{
+			AUsdStageActor* PreviousStage = CurrentUsdStage;
+			CurrentUsdStage = SceneDataStage;	 // FindDefaultActiveCamera reads it
+			const bool bMayRebuild = !CurrentShot && !bSceneDraftActive;
+			if (UTheatreScene* FromUsd = TheatreSceneData::LoadSceneFromUsd(*SceneDataStage, SeqName, CurrentScene, bMayRebuild,
+				[this]() { return FindDefaultActiveCamera(); }))
+			{
+				CurrentScene = FromUsd;
+				Shots = CurrentScene->GetShots();
+				RecomputeShotStartFrame();
+				StartFrame = FFrameNumber(0);
+				EndFrame = GetSceneEndFrame();
+				SetViewRange(FFrameNumberRange(StartFrame - 50, EndFrame + 50));
+				return true;
+			}
+			CurrentUsdStage = PreviousStage;
+		}
+	}
 	
 	// Load by path (e.g., /Game/Data/MyAsset)
 	FStringFormatNamedArguments Args;
@@ -1053,74 +1085,6 @@ void UTheatreTimeline::BeginSceneDraft()
 		{
 			DraftSavedFrameCounts.Add(Shot, Shot->GetFrameCount());
 			DraftSavedStarts.Add(Shot, Shot->StartFrame);
-			if (CurrentShot && CurrentShot != Shot)
-			{
-				FText Reason;
-				if (!CanLeaveCurrentShot(&Reason))
-				{
-					UE_LOG(LogTemp, Warning, TEXT("LoadShot %s refused: %s"), *Shot->ShotName.ToString(), *Reason.ToString());
-					return;
-				}
-				// Leaving the previous shot: its shot-scoped runtime must not outlive it.
-				CurrentShot->OnShotUnload();
-			}
-			CurrentShot = const_cast<UTheatreShots*>(Shot);
-
-			// Resolve the loaded stage actor first — we need its root path
-			// for the EnterShot dispatch below.
-			for (TActorIterator<AUsdStageActor> It(GEditor->GetEditorWorldContext().World()); It; ++It)
-			{
-				CurrentUsdStage = *It;
-				break;
-			}
-
-			if (CurrentUsdStage)
-			{
-				const FString StagePath = CurrentUsdStage->RootLayer.FilePath;
-				if (!StagePath.IsEmpty())
-				{
-					UTheatreStatics::EnterShot(StagePath, CurrentShot->ShotName.ToString());
-				}
-			}
-			else
-			{
-				UE_LOG(LogTemp, Error, TEXT("LoadShot: no UsdStageActor in level"));
-			}
-
-			// OnShotLoad runs the shot's per-load setup (UsdStageActor wiring,
-			// EndFrame computation, takes map). Its legacy load-the-USD path
-			// has been removed; composition is handled by EnterShot above.
-			CurrentShot->OnShotLoad();
-
-			// Auto-populate any chr/camera prims that exist on stage but aren't
-			// in this shot yet. Safe to run on every load — new prims added since
-			// the shot was created get picked up, existing ones are left untouched.
-			SyncMissingPrimsToShot();
-
-			// Keep listening for resyncs on this stage so newly created cameras/
-			// characters get synced into the shot live, not just on next shot-open.
-			EnsureBoundToStage(CurrentUsdStage);
-
-			// Per explicit user request: default every camera's Focus Method/Distance to something
-			// editable (Manual, 250m) unless USD already has a prior save -- called here, not from
-			// OnShotLoad, since by this point SyncMissingPrimsToShot has already run and this shot's
-			// camera actors are guaranteed to exist (same point STimelineOutliner's own OnShotLoaded-
-			// broadcast camera-pilot logic already relies on being safe). Runs before the broadcast so
-			// any listener that pilots/reads a camera off this event sees the corrected value already.
-			CurrentShot->FixUpDegenerateCameraFocusDistances();
-			UTheatreShots* temp = const_cast<UTheatreShots*>(Shot);
-			OnShotLoaded.Broadcast(temp);
-			UTheatreStatics::RefreshCameraBodyVisibility();	// bodies show inside a shot (lead 2026-11-04)
-			if (CurrentUsdStage)
-			{
-				UpdateShotActors();
-			}
-			CurrentFrame = Shot->ShotStartFrame;
-			StartFrame   = Shot->ShotStartFrame;
-			EndFrame     = Shot->GetEndFrame();
-
-			SetViewRange(FFrameNumberRange(StartFrame - 50, EndFrame + 50));
-			return;
 		}
 	}
 	bSceneDraftActive = true;
@@ -2392,6 +2356,7 @@ UTheatreShots* UTheatreTimeline::LoadShot(const FName& ShotName)
 			CurrentShot->FixUpDegenerateCameraFocusDistances();
 
 			OnShotLoaded.Broadcast(Shot);
+			UTheatreStatics::RefreshCameraBodyVisibility();	// bodies show inside a shot (lead 2026-11-04)
 			if (CurrentUsdStage)
 			{
 				UpdateShotActors();

@@ -50,6 +50,11 @@ public:
 	virtual void OnRemovedFromShot() override;
 	// ~End UTheatreTakeBase
 	
+protected:
+	virtual void RestoreSceneDataSections(const FTheatreSceneDataTake& Record, float FrameRate) override;
+
+public:
+	
 	static bool bIsRecording();
 	static void StopRecording(bool bWasAccepted);
 	/** The actor the active FCameraCaptureWorker is currently capturing, or nullptr if

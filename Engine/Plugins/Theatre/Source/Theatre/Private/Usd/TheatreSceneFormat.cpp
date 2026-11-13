@@ -67,6 +67,13 @@ namespace TheatreSceneFormat
 			return Dirs;
 		}
 
+		/** Why a sequence locked by LockReadOnly is read-only (keyed like ReadOnlySequenceDirs). Absent = newer format. */
+		TMap<FString, FString>& ReadOnlyReasons()
+		{
+			static TMap<FString, FString> Reasons;
+			return Reasons;
+		}
+
 		/** The sequence folder a master layer lives in (D for D/master/D_master.usda), normalised, trailing slash. */
 		FString SequenceDirOfMaster(const FString& MasterPath)
 		{
@@ -421,9 +428,18 @@ namespace TheatreSceneFormat
 
 	bool RefuseSaveIfReadOnly(const TCHAR* What)
 	{
-		if (!IsStageReadOnly(FindStageActor()))
+		const AUsdStageActor* StageActor = FindStageActor();
+		if (!IsStageReadOnly(StageActor))
 		{
 			return false;
+		}
+		FString MasterPath;
+		const int32 Found = ReadSceneFormat(*StageActor, &MasterPath);
+		const FString* Why = ReadOnlyReasons().Find(SequenceDirOfMaster(MasterPath));
+		if (Why && ClassifyFormat(Found, CurrentVersion) != EFormatRelation::Newer)
+		{
+			UE_LOG(LogTheatreSceneFormat, Warning, TEXT("REFUSED: %s - this scene is open READ-ONLY (%s); nothing is saved."), What, **Why);
+			return true;
 		}
 		UE_LOG(LogTheatreSceneFormat, Warning, TEXT("REFUSED: %s - this scene was made with a newer Theatre and is open READ-ONLY; nothing is saved. Update Theatre to edit it."), What);
 		return true;
@@ -475,6 +491,14 @@ namespace TheatreSceneFormat
 		FString MasterPath;
 		const int32 Found = ReadSceneFormat(*StageActor, &MasterPath);
 		const EFormatRelation Relation = ClassifyFormat(Found, CurrentVersion);
+		if (Relation != EFormatRelation::Newer && !MasterPath.IsEmpty() && IsPathInReadOnlySequence(MasterPath))
+		{
+			// Locked by LockReadOnly this session: lock the layers added since, and never offer an upgrade (it writes).
+#if USE_USD_SDK
+			LockSequenceLayers(*StageActor, SequenceDirOfMaster(MasterPath));
+#endif	  // USE_USD_SDK
+			return;
+		}
 		if (Relation == EFormatRelation::Newer)
 		{
 			// Locked on EVERY call, notified once: a layer added to the stack after the first call (a shot entered, a
@@ -545,6 +569,32 @@ namespace TheatreSceneFormat
 		{
 			*WeakHolder = Item;
 			Item->SetCompletionState(SNotificationItem::CS_Pending);
+		}
+	}
+
+	void LockReadOnly(AUsdStageActor& StageActor, const FText& Why)
+	{
+		FString MasterPath;
+		ReadSceneFormat(StageActor, &MasterPath);
+		if (MasterPath.IsEmpty())
+		{
+			return;
+		}
+		const FString SequenceDir = SequenceDirOfMaster(MasterPath);
+		ReadOnlySequenceDirs().Add(SequenceDir);
+		ReadOnlyReasons().Add(SequenceDir, Why.ToString());
+		int32 NumLocked = 0;
+#if USE_USD_SDK
+		NumLocked = LockSequenceLayers(StageActor, SequenceDir);
+#endif	  // USE_USD_SDK
+		UE_LOG(LogTheatreSceneFormat, Warning, TEXT("%s: READ-ONLY for this session (%s), %d layer(s) locked against saving."),
+			*MasterPath, *Why.ToString(), NumLocked);
+		const FString Key = NormalisePath(MasterPath);
+		if (FSlateApplication::IsInitialized() && !OfferedMasters().Contains(Key))
+		{
+			OfferedMasters().Add(Key);
+			Post(FText::Format(LOCTEXT("LockedReadOnly", "This scene is open READ-ONLY: {0} Nothing you change will be saved."), Why),
+				SNotificationItem::CS_Fail, /*bPersistent*/ true);
 		}
 	}
 

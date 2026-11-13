@@ -257,3 +257,260 @@ What this means:
 - **The scene-data registry, discovery and writer do not model anim takes.** No slice changes how they are authored,
   activated or registered.
 - **The A3 open question is closed.** Do not raise it again in later slices.
+
+## 13. Carry-forward from B1/B2 (showsync store + locks, 2026-11-13)
+
+Built in `C:\dev\python\showsync` (`showsync.store`, `showsync.locks`, `showsync.worktree.checkout`). Every item
+below is an **agent decision** (the B1/B2 implementer's), not a lead ruling, unless it cites one. All are two-way
+doors unless marked.
+
+**Records**
+
+- **`machine_id` is in every identity block** (`by`, `holder`, `created_by`) beside `sub`, `name`, `os_user`,
+  `machine`. This follows lead ruling 3 (section 9): `checkout.json` is copied from the lock record, so the lock
+  record has to carry the machine id. Additive to the doc 111 section 4.1 shapes, which are a ratified one-way door;
+  no store record exists anywhere yet, so it is still free to change. **Lead visibility item.**
+- `checkout.json` format 1, the store format guard and the shared fixture: see doc 111 "Store format version (lead
+  2026-11-13)". Added state `readonly` for read-only fetches (reconciliation 3). Identity comparison is ASCII
+  case-insensitive (GUID-style machine ids vary in case).
+- Unit name segments per kind: scene 1, assembly 2, dprim 2, environment 1 (a fixed count, so one unit's directory
+  can never be a sub-path of another's). **B4 must revisit dprim**: doc 113 section 5 keys a dprim unit by its
+  content hash, which may need a third segment.
+- Only canonical zero-padded names (`000124.json`, `gen-000042.json`) count as versions or generations; a stray
+  `124.json` is ignored, so two names can never claim one number.
+- Manifests are canonical ASCII JSON; a manifest whose bytes are not canonical is refused on read. Excluded paths are
+  refused at build (not silently filtered: a scanner bug should be loud). A path that is both a file and a directory
+  is refused. Manifest paths may start with `tmp/` (only store keys reserve it).
+
+**OutcomeUnknown (section 11 carry-forward)**
+
+- One helper, `store._create.create_record`, resolves every record write: after AlreadyExists or OutcomeUnknown it
+  reads the key back. Ours = done; someone else's = lost; NotFound after OutcomeUnknown = never created, so the
+  create is retried (at most 3 times; a retry that collides is resolved the same way); still unreadable =
+  OutcomeUnknown propagates, and the journal retries the whole operation with the same id. "Ours" is decided by
+  `checkin_id` (head), `acquire_id` (lock), creator `sub` + `machine_id` (`unit.json`), exact content (`.broken`), or
+  "anything at this key" (`.released`, audit, inbox: unique or idempotent keys).
+- A torn record at a number a writer needs is re-read once after `STALE_BOUND_S` before it counts as burned, so an
+  in-flight writer is never mistaken for a dead one. Costs 30 s, only on the rare torn path.
+
+**Commit**
+
+- **No 30 s "fresh read" before a commit** (doc 111 section 5.3 asks for one). The create is the compare-and-swap: a
+  stale view can only aim at a number that already exists, which collides at the server and is resolved by
+  read-back. The force-break keeps the fresh read, because its `fence_version` depends on it.
+- Check order: own `checkin_id` already committed (so a retry still succeeds after the lock was released) → grant
+  live (record ours, no tombstone) → head equals parent → manifest verifies and every blob it lists exists (one stat
+  per blob) → claim → after the create, re-read the tombstones and raise `Fenced` if a break with a lower
+  `fence_version` raced the commit.
+- Every commit needs a live lock grant, including `import` and `publish`. Lock-free publish-once for dprims (doc 113
+  section 5) is B4's to add.
+- Rollback targets must be on the current history chain (abandoned versions are refused); rolling back to the head
+  is refused.
+
+**Locks**
+
+- **Torn generations are never completed in place.** Doc 111 section 5.2 offers "complete it or release it"; only
+  release is safe, because two clients can both believe they might own a torn record. A grant is returned only after
+  the client saw its own valid record, so no live grant ever rests on a torn one. A torn generation still torn after
+  `STALE_BOUND_S` is tombstoned `.released` by `recover_acquire` (journal path) or by an `acquire` whose own create
+  ended in OutcomeUnknown. A torn generation found by anyone else reads "held (record incomplete)" until its creator
+  recovers or an admin breaks it.
+- **A torn `.broken` means broken but fences nothing.** It blocks the holder's own pre-commit check, but carries no
+  `fence_version`. Fencing everything of that generation would retroactively hide versions everyone already fetched.
+- `release` of a broken generation raises `LockLost(state="broken")` instead of writing `.released`: the holder's
+  work must go to `.orphaned`. Breaking is allowed only on the current generation; breaking an already-broken one
+  returns the existing record.
+- Break authority is a caller-supplied `BreakAuthority`. `GroupClaimAuthority(groups, admin_group=...)` takes the
+  group name from the caller with **no default**, because the group name (section 7 Q8) has not been ruled.
+  `DenyBreak` is the safe stand-in.
+- `acquire` makes at most 3 attempts when a generation keeps changing hands mid-acquire; a commit steps over at
+  most 16 burned numbers in a row.
+
+**Audit, inbox, writer id, fetch**
+
+- Audit and inbox records are written after the operation they report. A failed write is logged at ERROR and
+  reported (`audit_written` / `notice_posted` on the result), and never undoes the operation. Audit lives in
+  `showsync.store` (not `locks`, as doc 111 section 17 sketched) because a commit writes audit events and the store
+  must not import the lock layer. Events: `unit.create`, `lock.acquire`, `lock.release`, `lock.release_torn`,
+  `lock.break`, `version.commit` (`detail.kind` = checkin / import / publish / rollback).
+- `writer_id` = `w-<32 hex>` in `<state_dir>/writer_id` (the launcher passes its local state directory). It is
+  created once and published no-replace, so two launcher instances starting together agree.
+- `fetch_version` re-hashes a cached blob before reusing it and replaces a corrupt entry.
+
+**Open (not blocking B1/B2)**
+
+- **Unit names that differ only by case** (`sc_01`, `SC_01`) are one directory on a Windows server and two on a
+  case-sensitive Samba share. The layout stays as doc 111 section 4 says. Proposal for E1: import refuses a name
+  that case-folds onto an existing unit (one listing).
+- `rollback` reads every head record to check the chain. Fine at today's sizes; page it if histories reach
+  thousands of versions.
+- The real-share variants (53 store/lock tests) have not run on `T:`; they are in RUNSHEET-2026-11-12 block 6.
+
+## 14. Carry-forward from C2 read path (2026-11-13, unbuilt)
+
+The read half of slice C2 (doc 112 S4). Research: `116-c2-read-path-research.md`. Every item below is an **agent
+decision** (the C2 implementer's), not a lead ruling, unless it cites one. All are two-way doors; none changes what
+is stored in USD.
+
+**What was built**
+
+- `UTheatreTimeline::LoadScene` first asks `TheatreSceneData::LoadSceneFromUsd`. No sidecar file = one file check and
+  the uasset path runs unchanged (every format-2 scene today). A sidecar that theatre_py reads = transient scene, shot
+  and take objects built from `querylib.get_scene_data`; USD wins; this machine's uasset is loaded only to compare.
+- The pure rules (parse, mapping, display-active rule, diff, doc 112 section 3.4 table) are in
+  `Private/Usd/TheatreSceneData.*`, tested by `Theatre.SceneData.*` (6 tests).
+
+**Decisions**
+
+1. **The read path is dormant until the format bump.** theatre_py reads the sidecar only at `3 <= format <=
+   SCENE_FORMAT_VERSION` (= 2). To test it now: a read-only `preview_format_3` flag on `get_scene_data` (reads a
+   format-3 sidecar while theatre_py writes 2; `writable` stays false) and the CVar `Theatre.SceneData.PreviewFormat3`.
+   No format version was bumped (lead ruling 6). The flag is a no-op once theatre_py writes 3.
+2. **A scene built from USD is always READ-ONLY in this build.** At format 3, A0 already makes it read-only. If it is
+   ever writable (C1 bumps `CurrentVersion` before the save half lands), `TheatreSceneFormat::LockReadOnly` locks it,
+   with a notice. So an edit can never land in the uasset only and be silently reverted on the next load.
+3. **Objects live in the transient package** (doc 112 3.2 said `/Temp/TheatreScene/{seq}`): Save All never sees them,
+   and `MarkPackageDirty` is a no-op on them.
+4. **Object identity is kept.** The scene is rebuilt only when no shot or scene draft is open and the sidecar, master
+   or preview setting changed. A scene not built from the sidecar is never swapped out while a shot is open.
+5. **Anim takes come from this machine's uasset, unchanged** (ruling 12): `UTheatreAnimTake`s are duplicated into the
+   in-memory shot. Registry `anim` entries are not built (noted as `ANIM_TAKE_NOT_MODELLED`). Discovery files typed
+   `anim` are neither built nor listed as Found on disk; that also keeps out choreoGRAPH's prop recordings
+   (`route` prefix), which the Route projection already shows.
+6. **Waypoint payload not read.** Its JSON layout belongs to the C1 exporter and does not exist. A waypoint take built
+   from USD shows its sections and bake, no path, with a warning; the payload string is kept in memory unchanged.
+7. **Take id** = new transient `UTheatreTakeBase::SceneDataTakeId` (FGuid; registry uuids round-trip as text). Not
+   `TakeId`: GenAnim and Route takes already declare `FString TakeId`.
+8. **Which take list** follows the prim on the stage (`IsCameraPrim`), as doc 112 says; camera / VCam takes always go
+   to the camera list.
+9. **Unregistered sublayered files** show as active takes named after their version folder, one section spanning
+   the shot (deterministic section id). **Display-active rule**: a prim with nothing active shows its newest
+   registered take that has no file; a recorded take that is not sublayered is never shown active.
+10. **ActiveCamera** not stored = `FindDefaultActiveCamera` (CreateShot's rule, doc 112 5.3). **ShotPrims** not stored =
+    empty (SyncMissingPrimsToShot adds chr / camera slots on shot load, in memory).
+11. **Diff**: every uasset is stamp-less until the save half, so it is always compared (doc 112 3.4 row 4). Takes match
+    by file, then prim + type + name; anim takes never compared; ShotPrims / ActiveCamera only where USD stores them.
+    One persistent notice, details in `LogTheatreSceneData`. "Import from older Theatre" is a stub button.
+12. **Found on disk** = `UTheatreShots::FoundOnDiskTakes` (in memory), listed in the take "+" menu as a disabled
+    "Add to shot" entry. Doc 112 described a timeline row; the menu is the smaller surface. Anim-typed files excluded.
+13. **Not handled in this half**: format 3 with the sidecar missing (doc 112 3.1 row 2: build in memory, read-only,
+    "Rebuild scene data") - it can only occur once format 3 is current, so it belongs with C1 / the save half.
+    A Python failure or an unreadable sidecar falls back to the uasset path with a loud notice (today's behaviour).
+
+**Findings for the next slices**
+
+- **Anim duration unit (one-way door, schema).** Doc 112 / A3 store `theatre:section:animationDurationSeconds`, but
+  C++ `FTheatreAnimationSection::AnimationDuration` holds FRAMES (`TheatreAnimTake.cpp:140, 151`). Moot while ruling 12
+  keeps anim takes out of the registry; fix the name or convert before anything writes it.
+- **TAKE_TYPE_MISMATCH is wrong for camera waypoint / animation takes.** The take menu creates them
+  (`STimelineOutliner.cpp:302-326`); theatre_py flags any non-camera, non-vcam take on a camera prim. The upgrader
+  (B3) will report every one.
+- **Anim takes on a fresh machine** (no uasset) disappear from the timeline at format 3 (their USD still plays):
+  ruling 12 keeps them out of the registry and doc 112 D9 never opens the uasset. Needs a lead decision before C1.
+- Ungated uasset writes on a read-only scene: `WriteSceneAsset`, `CreateNewShotAsset`, `CreateDuplicateShotAsset`
+  (and `CreateScene`, which the USD path never reaches). D1's.
+- `RunUpgrade` on a sequence locked by `LockReadOnly` says "made with a newer Theatre"; reword when the save half
+  lands.
+- `theatre_tools.json` will regenerate on the next editor start (the `get_scene_data` signature gained
+  `preview_format_3`); not regenerated by hand here (F4).
+- Full theatre_py suite: 3266 passed, 9 failed, none in scene data (light master save, kit item, blockout style CRLF,
+  camera move, route kinematic preview). Block 1's "0 failed" no longer holds; not investigated here.
+
+
+## 15. Lead rulings 2026-11-13 (recorded by the main agent; answers to doc 117 section 7 and the C2 read-path report)
+
+1. A shot folder with NO window in the scene clips layer is **not a shot** (doc 112's own rule). theatre_py
+   `scene_data` (the windowless append at `utils/scene_data.py:181`) and the C2 read mapping must both drop such
+   folders (report them as a problem, never list them).
+2. Every shot gets a **permanent shot id** (`theatre:shot:id`) in the `{seq}_theatre.usda` sidecar, from sidecar
+   version 1. Rename keeps it.
+3. **Duplicate gives new take ids; rename keeps them.**
+4. Anim takes on a machine with no uasset: **show them**, read-only, from what is on disk. Reading only; nothing about
+   anim takes on disk changes (section 12 still holds).
+5. The Cognito lock-break group is deferred ("we'll take that on later"). Until named, `DenyBreak` stands: nobody breaks.
+6. `machine_id` in every identity block of every store record (section 13): **agreed**.
+
+Also 2026-11-13: `BeginSceneDraft` (`TheatreTimeline.cpp`) held a pasted copy of `LoadShot`'s body, so the first draft
+edit on a scene with shots entered shot 1 instead of starting the draft (lead hit it on Add Shot). Fixed by the main
+agent (pasted block removed; `RefreshCameraBodyVisibility` moved into `LoadShot` after `OnShotLoaded`). Unbuilt.
+
+## 16. Carry-forward from the 2026-11-13 rulings (unbuilt)
+
+Implements section 15 rulings 1-4 in theatre_py (`utils/scene_data.py`, `querylib/get_scene_data.py`,
+`stagelib/write_shot_data.py`) and the C2 read path (`TheatreSceneData.*`, `TheatreSceneDataLoad.cpp`,
+`TheatreSceneDataTypes.h`, `TheatreAnimTake.*`, `TheatreTakeBase.h`, `TheatreShots.cpp`). Doc 112 (sections 1, 2.3,
+2.4, the anim take note, 7), doc 116-c2 (mapping rows) and doc 117 (section 5, the additions table, section 7) are
+updated. No format version was bumped (ruling 6 in section 9). Everything below is an **agent decision** unless it
+cites section 15. All are two-way doors except where marked.
+
+**Ruling 1: a windowless shot folder is not a shot**
+
+1. "A clips layer exists" = `{seq}_scene_clips.usda` is a file. With it, a shot folder with no window is left out and
+   reported `SHOT_FOLDER_NOT_IN_SCENE`; a clips layer with no window at all means no shots. With no clips layer the
+   folders are the shots, by name (doc 112's own fallback). theatre_py reports which as `shot_list_source`
+   (`clips` | `folders`).
+2. A sidecar record for such a folder reads `REGISTRY_SHOT_NOT_IN_SCENE` (new code, split from `REGISTRY_SHOT_UNKNOWN`,
+   which keeps meaning "no shot root"). The record is not removed: no writer removes records yet (doc 117's
+   `remove_shot_record`).
+3. The C++ mapping applies the rule itself (`BuildShotModels`), not only trusting theatre_py, because theatre_py and
+   Theatre ship separately (doc 112 Q6). With no `shot_list_source` (an older theatre_py) it infers "clips" when any
+   shot has a window.
+
+**Ruling 2: the permanent shot id**
+
+4. A new id is a random uuid4, not a uuid5 of the name: a shot recreated under a deleted shot's name (doc 117 risk 12)
+   must not inherit its identity. Re-running the C1 upgrade stays idempotent because the writer is set-if-unset.
+   Becomes one-way once a sidecar is live.
+5. The writer accepts a record `id` only while none is stored (the rename / move case). It refuses an id that differs
+   from the stored one ("never changed") and an id another shot holds (so a duplicate cannot inherit). A stored id
+   that is not a UUID refuses the write rather than being kept or replaced.
+6. A missing id reads as null with no problem record (the ruling: not an error); the next write assigns one. Two shots
+   holding one id read as `SHOT_ID_DUPLICATE`.
+7. C++ carries the id in `FShotData` / `FShotModel` only, not on `UTheatreShots`: nothing reads it yet, and the save
+   half never has to send it back (the writer keeps it).
+
+**Ruling 3: duplicate gives new take ids, rename keeps them**
+
+8. Written into doc 112 section 2.4 and doc 117 section 5. A duplicate also gets a new shot id. Section ids follow their
+   take (new on duplicate, kept on rename): an agent proposal the lead has not ruled on. No duplicate or rename helper
+   exists in the scene-data code (only `write_shot_record` / `add_take_to_shot`), so no code changed for this ruling.
+
+**Ruling 4: DCC anim takes shown read-only from disk**
+
+9. **Telling them apart, by path shape.** A DCC anim take is a USD layer in `{shot}/takes/<asset>/anim/<v>/` where the
+   version folder is a bare version (`^v?\d+$`: `v001`; bb3 `sq01/0010` is the evidence). Theatre's own take folders
+   are always `<prefix>_vNNN` (`next_take_version`). So choreoGRAPH's prop recordings (`takes/<prim>/route/route_vNNN/`,
+   typed anim by their prim) and a `save_animation` take with the default prefix (`takes/<prim>/anim/anim_vNNN/`) are
+   never DCC anim takes. The two discoveries are disjoint by construction (tested).
+10. Every USD layer in a DCC version folder is shown as its own take, named after the file stem. bb3 has stray files
+    beside the real export (`..._anim_v001__.usda`, `test.usda`); they show too. Picking "the" file by a naming rule
+    would guess.
+11. Active = lay payloads the file (any prim spec in lay, any list-op position), the way `load_skel_anim_to_layer`
+    activates it. Not sublayers.
+12. Prim = the master prim named after the asset folder when it is unique, else the payload holder's ancestor of that
+    name. Unresolved = `TAKE_PRIM_UNRESOLVED`, not shown.
+13. "Covered by the uasset" is per FILE: a take carried from this machine's uasset whose `GetTakeUsdPath` is the same
+    file (case- and slash-insensitive). A uasset take pointing outside the sequence covers nothing, so the disk file
+    shows beside it.
+14. **Length.** Shown in FRAMES, the unit `FTheatreAnimationSection::AnimationDuration` holds (`InitFromFile` stores
+    `LastFrame - FirstFrame + 1`; `GetTakeLength` returns it as frames). Read from the file: `startTimeCode` /
+    `endTimeCode` from a metadata-only open, else the first and last time sample (full anonymous open), scaled by
+    shot fps / the file's time codes per second (USD's own scaling of a payloaded layer). Inclusive count. No range =
+    0, logged. The section spans the shot, as `AddSection` makes it.
+15. **Read-only.** `UTheatreAnimTake::bDiskReadOnly` (transient): every mutator refuses and logs (activate,
+    deactivate, add / remove section, rename, retarget, split, set file). New `UTheatreTakeBase::IsReadOnlyTake()`;
+    `UTheatreShots::ActivateTakeForPrim` refuses to switch to or away from such a take, `RemoveTake` refuses it. Nothing
+    under the anim take folders is written, moved, renamed or registered (tested: bytes and mtimes unchanged, no
+    sidecar created, never in the registry after a registry write of the same shot). The UI does not mark them yet: a
+    click logs a refusal.
+
+**Findings (report only)**
+
+- **Duration unit, unchanged.** Doc 112 / A3 name the sidecar field `theatre:section:animationDurationSeconds` (double,
+  seconds); C++ `AnimationDuration` holds frames. Nothing writes the field (section 12). Not changed, per the brief.
+  Also: `AddSection`'s dialog path never sets `AnimationDuration`, so uasset anim takes made that way report a length
+  of 0 while the same file shown from disk reports its real length.
+- `theatre_tools.json` was not regenerated (the `get_scene_data` docstring changed); regenerate deliberately before
+  committing (CLAUDE.md).
+- `DuplicateObject` drops the transient read-only flag. Only the uasset duplicate path could copy such a take, and that
+  path is refused on a read-only scene.

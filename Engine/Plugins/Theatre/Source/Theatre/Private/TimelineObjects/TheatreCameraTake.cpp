@@ -700,3 +700,14 @@ void UTheatreCameraTake::CancelCountdown()
 	CamTakeCountdown::CountdownHandle.Reset();
 	STheatreToast::UpdateMessage(FText::FromString(TEXT("Recording cancelled.")));
 }
+
+void UTheatreCameraTake::RestoreSceneDataSections(const FTheatreSceneDataTake& Record, float FrameRate)
+{
+	Sections.Reset();
+	for (const FTheatreSceneDataSection& In : Record.Sections)
+	{
+		FTheatreCameraSection Section;
+		FillSceneDataSection(Section, In, FrameRate);
+		Sections.Add(TInstancedStruct<FTheatreCameraSection>::Make(Section));
+	}
+}

@@ -359,6 +359,13 @@ UTheatreTakeBase* UTheatreShots::AddTakeForPrim(const FString& PrimPath, TSubcla
 
 void UTheatreShots::RemoveTake(UTheatreTakeBase* Take)
 {
+	if (Take && Take->IsReadOnlyTake())
+	{
+		// Doc 115 section 15.4: shown from files Theatre only reads; removing it would hand activation to a sibling.
+		UE_LOG(LogTemp, Warning, TEXT("UTheatreShots::RemoveTake: '%s' on %s is read-only (shown from disk); not removed."),
+			*Take->GetTakeName().ToString(), *Take->GetParentPrimPath());
+		return;
+	}
 	Modify();	
 	Take->RemoveAnimationPayload();
 	if (ActorTakes.Contains(Take))
@@ -403,6 +410,15 @@ void UTheatreShots::ActivateTakeForPrim(UTheatreTakeBase* Take, const FString& P
 {
 	if (!PrimPath.IsEmpty() && !Take->IsTakeActive())
 	{
+		// Doc 115 section 15.4: a read-only take (shown from disk) is never activated, and the prim's take is never
+		// switched away from one - either would author lay's payload for files Theatre only reads.
+		const UTheatreTakeBase* Current = GetActiveTakeForPrim(PrimPath);
+		if (Take->IsReadOnlyTake() || (Current && Current->IsReadOnlyTake()))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("UTheatreShots::ActivateTakeForPrim: %s's takes cannot be switched: '%s' is read-only (shown from disk)."),
+				*PrimPath, Take->IsReadOnlyTake() ? *Take->GetTakeName().ToString() : *Current->GetTakeName().ToString());
+			return;
+		}
 		if (UTheatreTakeBase* CurrentActiveTake = GetActiveTakeForPrim(PrimPath))
 		{
 			CurrentActiveTake->SetTakeActiveState(false);

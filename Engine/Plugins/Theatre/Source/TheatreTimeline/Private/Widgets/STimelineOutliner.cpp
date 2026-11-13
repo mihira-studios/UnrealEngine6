@@ -38,6 +38,7 @@
 #include "Textures/SlateIcon.h"
 #include "Editor.h"
 #include "Modules/ModuleManager.h"
+#include "Misc/Paths.h"
 #include "StructUtils/StructView.h"
 #include "Widgets/STimelineTrackArea.h"
 
@@ -401,6 +402,46 @@ FReply STimelineOutliner::OnAddTake(FString Prim)
 	}
 
 	MenuBuilder.EndSection();
+
+	// Slice C2 read half (doc 112 section 2.4): take files of this prim that are on disk but neither registered nor
+	// sublayered. Only a shot built from the scene-data sidecar has any. Listed, never added automatically.
+	if (const UTheatreShots* MenuShot = Shot.Get())
+	{
+		bool bFoundSection = false;
+		for (const FTheatreFoundTakeFile& Found : MenuShot->FoundOnDiskTakes)
+		{
+			if (Found.Prim != Prim)
+			{
+				continue;
+			}
+			if (!bFoundSection)
+			{
+				MenuBuilder.BeginSection("FoundOnDisk", LOCTEXT("FoundOnDisk", "Found on disk:"));
+				bFoundSection = true;
+			}
+			const TCHAR* TypeLabel = TEXT("camera");
+			switch (Found.Type)
+			{
+			case ETheatreSceneDataTakeType::Camera:   TypeLabel = TEXT("camera"); break;
+			case ETheatreSceneDataTakeType::VCam:     TypeLabel = TEXT("vcam"); break;
+			case ETheatreSceneDataTakeType::Anim:     TypeLabel = TEXT("anim"); break;
+			case ETheatreSceneDataTakeType::Waypoint: TypeLabel = TEXT("waypoint"); break;
+			}
+			// TODO(C2 save half): "Add to shot" registers the file in the scene data (stagelib.write_shot_data) and
+			// activates it. Until then the entry is listed and disabled.
+			MenuBuilder.AddMenuEntry(
+				FText::Format(LOCTEXT("FoundOnDiskEntry", "{0} ({1}) - Add to shot"),
+					FText::FromString(Found.Version.IsEmpty() ? FPaths::GetBaseFilename(Found.File) : Found.Version), FText::FromString(TypeLabel)),
+				FText::Format(LOCTEXT("FoundOnDiskEntryToolTip", "{0}\nThis take file is on disk but is not one of this shot's takes. Adding it comes with the scene-data save update."),
+					FText::FromString(Found.RelativeFile)),
+				FSlateIcon(),
+				FUIAction(FExecuteAction(), FCanExecuteAction::CreateLambda([]() { return false; })));
+		}
+		if (bFoundSection)
+		{
+			MenuBuilder.EndSection();
+		}
+	}
 
 	TSharedRef< SWidget > PanelWidget = WidgetsUnderCursor.GetDeepestWindow();
 	// Show dialog to choose take type

@@ -829,3 +829,52 @@ Unchanged, with these **refinements** (112/113 must read them):
    Theatre writes `deps.json` immediately before the marker.
 6. Exclusions: `.theatre_sync/`, `.orphaned/`, `.theatre_backup/` (decided, 9.3), plus OS noise and
    `*.showsync-tmp`.
+
+## Store format version (lead 2026-11-13)
+
+Added with slices B1/B2. Same rule as Theatre's scene format (doc 105): read every older format, write only the
+current one, and never guess at a newer one.
+
+**`store.json`** carries an integer `format` (the store format; the key already in section 4). Missing means 1.
+Current = 1 (`showsync.store.STORE_FORMAT_VERSION`).
+
+| `store.json` says | Client behaviour |
+|---|---|
+| `format` = the client's own | read and write |
+| `format` newer than the client's | **read-only**: no lock acquire, release, break or last-seen stamp; no unit create; no blob upload; no check-in or rollback (no head advance); no audit or inbox record. Head, history, manifests and fetch still work. The UI says "update the launcher". |
+| `format` older than the client's | read-only until an explicit store upgrade (none exists at format 1) |
+| `format` not a positive integer, or `hash` not `sha256`, or an unknown `mode` | refused loudly (`TornRecord` / `UnsupportedFormat`); not even reads |
+| `mode: "service"` | read-only for a direct-writing client (section 16) |
+
+Refused writes raise `StoreReadOnly` (a `PermissionDenied`) carrying the reason. Every write path checks the guard
+before touching the share, so a read-only client writes nothing. Individual records keep their own `format` and
+the section 4.1 rule: a newer record format is refused loudly (`UnsupportedFormat`), never skipped. A store format
+bump is what announces a record format change.
+
+**`checkout.json`** (`{seq}/.theatre_sync/checkout.json`, section 12) also carries an integer `format`, missing
+means 1, current = 1 (`showsync.worktree.CHECKOUT_FORMAT_VERSION`). A reader that finds a newer format treats the
+scene as read-only. Format 1 is the section 12 shape with two changes that follow lead ruling 3 in doc 115
+(read-only is keyed on the Cognito `sub` plus a stable machine id, not on the OS user):
+
+- `holder` carries `machine_id` beside `sub`, `name`, `os_user`, `machine`. Writable requires `state: "held"` and
+  `holder.sub` + `holder.machine_id` equal to the current user's (ASCII case-insensitive). `os_user` and `machine`
+  are display only.
+- `state` may also be `"readonly"`: what the launcher writes after a read-only fetch, so a managed scene is never
+  taken for an unmanaged one (doc 115 reconciliation 3). Any state other than `held` is read-only, including
+  states a future format adds.
+
+Only `state`, `holder.sub` and `holder.machine_id` decide access. Unknown extra fields are ignored, so adding a
+field is not a format bump.
+
+**Shared fixture — both sides must test against it.** `C:\dev\python\showsync\tests\fixtures\checkout\`:
+
+| File | Content |
+|---|---|
+| `cases.json` | One case per rule: the exact file text (or none), whether `.theatre_sync/` exists, the current `sub` and machine id, and the expected access (`writable` / `readonly`) plus a reason code (`unmanaged`, `held_by_you`, `no_checkout`, `unparseable`, `newer_format`, `lock_broken`, `not_held`, `no_identity`, `other_user`, `other_machine`). |
+| `checkout_v1_held.json` | The golden file the launcher writes for a held checkout (canonical JSON). |
+
+showsync runs every case against its reference implementation (`showsync.worktree.decide`,
+`tests/store/test_formats.py`). Theatre's C++ reader (slice D1) must run the same cases in an automation test
+and get the same access and reason for each. A change to the rule changes `cases.json` first, so a side that
+disagrees fails its own test. How Theatre learns the current `sub` and machine id is slice D1's to decide; with
+neither known, the answer is read-only (`no_identity`).

@@ -179,15 +179,22 @@ void SNewShotDialog::Construct(const FArguments& InArgs)
 							bAccepted = true;
 							FText Error;
 							UTheatreTimeline* Timeline = GEditor->GetEditorSubsystem<UTheatreTimeline>();
-							if (Timeline && !Timeline->DraftAddShot(FName(ShotName), Duration, &Error))
+							if (Timeline)
 							{
-								FNotificationInfo Info(FText::Format(NSLOCTEXT("TheatreTimeline", "AddShotFailed", "Couldn't add shot {0}: {1}"),
-									FText::FromString(ShotName), Error));
-								Info.ExpireDuration = 8.f;
-								Info.bUseSuccessFailIcons = true;
-								if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+								if (!Timeline->DraftAddShot(FName(ShotName), Duration, &Error))
 								{
-									Item->SetCompletionState(SNotificationItem::CS_Fail);
+									FNotificationInfo Info(FText::Format(NSLOCTEXT("TheatreTimeline", "AddShotFailed", "Couldn't add shot {0}: {1}"),
+									   FText::FromString(ShotName), Error));
+								   Info.ExpireDuration = 8.f;
+								   Info.bUseSuccessFailIcons = true;
+								   if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+								   {
+									   Item->SetCompletionState(SNotificationItem::CS_Fail);
+								   }
+								}
+								else
+								{
+									Timeline->ApplySceneDraft();
 								}
 							}
 							RequestClose();

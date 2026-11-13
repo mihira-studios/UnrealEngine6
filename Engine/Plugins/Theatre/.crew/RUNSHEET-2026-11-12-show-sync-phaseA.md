@@ -39,7 +39,8 @@ Set-Location C:\dev\python\showsync
 ```
 
 **Pass looks like this:**
-- `188 passed, 71 skipped`. The 71 skips are the real-share tests, which run in block 6.
+- `335 passed, 124 skipped` (updated 2026-11-13 for the store and lock slices B1/B2; it was `188 passed, 71 skipped`).
+  The 124 skips are the real-share tests, which run in block 6.
 - `ac11 exit code: 0`.
 
 ---
@@ -247,6 +248,31 @@ Remove-Item Env:SHOWSYNC_TEST_SHARE
 **Pass looks like this:** both runs pass with 0 skipped. The tests leave their folders under
 `T:\_showsync_contract`, and block 7 removes them.
 
+### 6b. Store and lock tests on the share only (slices B1/B2, added 2026-11-13)
+
+The two runs above already include these. Use this block to re-run only the store and lock tests against the
+share, for example after a fix. It runs the 53 real-share variants (head and lock races, lost replies, torn
+records, fencing, the store format guard), once by drive letter and once by UNC.
+
+```powershell
+New-Item -ItemType Directory -Force "T:\_showsync_contract" | Out-Null
+$unc = (Get-PSDrive T).DisplayRoot
+if (-not $unc) { throw "T: is not a mapped network drive" }
+Set-Location C:\dev\python\showsync
+$env:SHOWSYNC_TEST_SHARE = "T:\_showsync_contract"
+& C:\Python\Python313\python.exe -m pytest -q -p no:cacheprovider tests\store -k smb-share
+"store/locks on T: exit code: $LASTEXITCODE"
+$env:SHOWSYNC_TEST_SHARE = "$unc\_showsync_contract"
+& C:\Python\Python313\python.exe -m pytest -q -p no:cacheprovider tests\store -k smb-share
+"store/locks on UNC exit code: $LASTEXITCODE"
+Remove-Item Env:SHOWSYNC_TEST_SHARE
+```
+
+**Pass looks like this:** each run prints `53 passed, 147 deselected` and `exit code: 0`. A failure in
+`test_concurrent_head_advance_exactly_one_winner` or `test_lock_race_exactly_one_holder` means the share's
+create-exclusive is not atomic between threads of one machine: stop and report it, because it is the same
+question block 5 answers across machines.
+
 ---
 
 ## Block 7: clean up (only after you have reviewed the results)
@@ -258,3 +284,123 @@ Remove-NetFirewallRule -DisplayName "theatre sync spike 47811"
 ```
 
 The last line closes the firewall port and must be run in an admin PowerShell.
+
+---
+
+## Block 8: scene data read from USD (slice C2, read half), after you build
+
+What it shows: a sequence with a `{seq}_theatre.usda` sidecar gets its timeline (shots, frames, camera / VCam /
+waypoint takes) from USD, read-only, with a warning where this machine's uassets differ; a sequence without one
+(every real scene today) behaves exactly as before. Design notes: doc 116 (`116-c2-read-path-research.md`) and doc 115
+section 14. Launch Theatre for cor `sc_02` as usual (MVL_SCOPE = sc_02).
+
+### 8a. Shell: theatre_py scene-data tests
+
+```powershell
+Set-Location C:\dev\python\theatre_py
+& C:\Python\Python313\python.exe -m pytest -q -p no:cacheprovider tests/test_scene_format_guard.py tests/test_scene_data.py
+```
+
+**Pass looks like this:** `55 passed` (block 1's 52 plus the 3 preview tests).
+
+### 8b. Shell: a scratch copy of sc_02 stamped format 3, with a sidecar (the real scene is not touched)
+
+```powershell
+Remove-Item -Recurse -Force C:\scratch\c2 -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force C:\scratch\c2 | Out-Null
+Copy-Item -Recurse C:\projects\cor\publish\sequences\sc_02 C:\scratch\c2\sc_02
+Remove-Item -Force C:\scratch\c2\sc_02\sc_02_theatre.usda -ErrorAction SilentlyContinue
+$m = "C:\scratch\c2\sc_02\master\sc_02_master.usda"
+(Get-Content $m -Raw) -replace '"theatre:sceneFormat" = 2', '"theatre:sceneFormat" = 3' | Set-Content $m -NoNewline
+Select-String -Path $m -Pattern sceneFormat
+& C:\Python\Python313\python.exe "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\scripts\c2_make_sidecar_fixture.py" C:/scratch/c2/sc_02
+"fixture exit code: $LASTEXITCODE"
+Get-ChildItem -Recurse C:\scratch\c2\sc_02 -File | Select-Object FullName, LastWriteTime | Export-Csv C:\scratch\c2\mtimes_before.csv -NoTypeInformation
+```
+
+**Pass looks like this:** the `Select-String` line shows `= 3`; one line per shot such as
+`sh001: 2 take(s) registered, active camera /world/sc_02/cameras/..., 3 found on disk -> ./sc_02_theatre.usda ...`;
+then `done: N shot(s)` and `fixture exit code: 0`. The fixture names every registered take `usd <version>` on
+purpose, so the editor has name differences to report.
+
+### 8c. Editor console: automation tests
+
+```
+Automation RunTests Theatre.SceneData
+Automation RunTests Theatre.SceneFormat
+```
+
+**Pass looks like this:** six `Theatre.SceneData` tests pass (`Paths`, `Parse`, `Mapping`, `DisplayActive`, `Diff`,
+`Divergence`), and both `Theatre.SceneFormat` tests still pass.
+
+### 8d. Editor: control - a real scene behaves exactly as before
+
+Open `C:/projects/cor/publish/sequences/sc_02/sc_02_scene.usda` as the scene root, enter Shot Design, open a shot,
+switch a take, save.
+
+**Pass looks like this:** everything as before; the Output Log has **no** `LogTheatreSceneData` line at all (no
+sidecar = one file check, no Python call).
+
+### 8e. Editor: the scratch copy without the preview - still the uassets
+
+Open `C:/scratch/c2/sc_02/sc_02_scene.usda` as the scene root, then enter Shot Design.
+
+**Pass looks like this:**
+- A0's red READ-ONLY notice ("made with a newer Theatre (format 3 ...)"), as in block 4.
+- One `LogTheatreSceneData` line: `... sc_02_theatre.usda exists but is not read at scene format 3 (FORMAT_NEWER):
+  the timeline comes from this machine's uassets as before. Theatre.SceneData.PreviewFormat3 1 previews it read-only.`
+- The timeline shows your usual sc_02 take names (from the uassets).
+
+### 8f. Editor: the scratch copy WITH the preview - the timeline from USD
+
+Leave Shot Design to Set Design (no shot open), then paste in the console:
+
+```
+Theatre.SceneData.PreviewFormat3 1
+```
+
+Enter Shot Design again.
+
+**Pass looks like this:**
+- Log: `LogTheatreSceneData: Timeline built from C:/scratch/c2/sc_02/sc_02_theatre.usda (revision ..., source
+  theatre, scene format 3, preview): N shot(s), M take(s) (0 sublayered but not registered), K anim take(s) carried
+  from /Game/sequences/sc_02/sc_02_master, F found on disk. READ-ONLY.`
+- `DIFFERS sh00x: camera take 'usd niepce_v00x' on cam_...: name - USD: usd niepce_v00x; this machine: <your take
+  name>` lines (and others for any take only one side has), then one red notice: "This scene's timeline comes from
+  its USD scene data. This machine's older Theatre data differs in N place(s) ... USD is shown".
+- Press **Import from older Theatre** on that notice: a toast "Import from older Theatre is not in this build yet
+  ..." and a log line saying nothing was changed.
+- The shots have the same names, order and lengths as before. Open a shot: its camera takes are named
+  `usd <version>`, the active one is the one that plays, and playback looks as it did.
+- Click a camera's take "+" button: below "New Take:" a **Found on disk:** section lists that camera's inactive take
+  files (`niepce_v00x (camera) - Add to shot`), greyed out, with the file path in the tooltip. (A camera with no
+  inactive take file has no such section.)
+- If any take of the shot had a waypoint path in USD (not with this fixture), a notice says "waypoint path not shown
+  yet".
+
+Then set it back and confirm the switch back to the uassets (leave to Set Design first, then enter Shot Design):
+
+```
+Theatre.SceneData.PreviewFormat3 0
+```
+
+**Pass looks like this:** your own take names are back (from the uassets). No new `LogTheatreSceneData` line: the
+8e answer for this file and setting is remembered for the session.
+
+### 8g. Shell: prove nothing was written
+
+```powershell
+$before = Import-Csv C:\scratch\c2\mtimes_before.csv
+$after = Get-ChildItem -Recurse C:\scratch\c2\sc_02 -File | Select-Object FullName, @{n='LastWriteTime';e={$_.LastWriteTime.ToString()}}
+Compare-Object $before $after -Property FullName, LastWriteTime
+"compare done"
+```
+
+**Pass looks like this:** only `compare done`. Also check that your project's `Content/sequences/sc_02` uassets kept
+their timestamps (the read path never saves them).
+
+### 8h. Clean up
+
+```powershell
+Remove-Item -Recurse -Force C:\scratch\c2
+```

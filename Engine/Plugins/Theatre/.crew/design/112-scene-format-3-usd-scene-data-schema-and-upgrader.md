@@ -42,7 +42,7 @@ Classes:
 | Field | Type | Meaning / writer | Class | Rule |
 |---|---|---|---|---|
 | Name | FName | `{seq}_master`, set by `CreateScene` | Derive | From the sequence directory name. |
-| Shots | TArray<UTheatreShots*> | Shot list, `CreateShot` | Derive | Order and names from the clips layer `set1` `active` / `assetPaths` (`scene_clip_windows`). If there is no clips layer, the shot directories sorted by name (`sequence_layout`). |
+| Shots | TArray<UTheatreShots*> | Shot list, `CreateShot` | Derive | Order and names from the clips layer `set1` `active` / `assetPaths` (`scene_clip_windows`). If there is no clips layer, the shot directories sorted by name (`sequence_layout`). **A shot folder with no window in the clips layer is not a shot** (lead ruling 2026-11-13, doc 115 section 15.1): it is left out and reported as `SHOT_FOLDER_NOT_IN_SCENE`, never listed (a deleted shot keeps its folder). Built 2026-11-13 in theatre_py `derive` and the C++ read mapping (`shot_list_source`). |
 | UsdStagePath | FString | Never set by current code | Drop | F6. |
 | StartFrame | FFrameNumber | Default 0 | Derive | First clip window start, or 0. |
 | EndFrame | FFrameNumber | `CreateShot`: sum of shot frame counts | Derive | Sum of `(end - start)` of the shot roots in clip order. This equals today's `NewTotal` whenever durations are whole frames (F7). |
@@ -53,6 +53,7 @@ Classes:
 | Field | Type | Meaning / writer | Class | Rule |
 |---|---|---|---|---|
 | ShotName | FName | `CreateShot` | Derive | From the clip asset path or the shot directory. |
+| (new) shot id | - | The sidecar writer | **Move** (new) | `string theatre:shot:id`, a UUID: the shot's permanent identity (lead ruling 2026-11-13, doc 115 section 15.2). See 2.4. |
 | UsdStagePath | FString | Legacy `LoadOrCreateShotLayer` (dead path) | Drop | F6. |
 | ActorTakes / CameraTakes | Instanced TArray | `AddTakeForPrim`, `RemoveTake`, `RepairCameras` | **Move** | Becomes the take registry (2.4). Which list a take sits in is **derived** from the prim type. A camera prim goes in CameraTakes with bIsCamera = true. This is the same test `BuildTakesMap` uses (`IsCameraPrim`). The upgrader reports any take whose stored bIsCamera disagrees. |
 | GenAnimTakes / RouteTakes | Transient maps | Projections | Derive | Unchanged. Already USD-sourced. |
@@ -92,6 +93,12 @@ Classes:
 Camera and VCam takes hold **one** current file and, after re-recording, one section (`CommitSection` and `KeepOnlySection` overwrite). The schema still allows several sections, as the class does.
 
 ### Anim take (`UTheatreAnimTake`, `FTheatreAnimationSection`)
+
+**Superseded for the registry by lead rulings 2026-11-12 and 2026-11-13** (doc 115 sections 12 and 15.4): anim takes
+are exported from a DCC into `{shot}/takes/<asset>/anim/<versionnum>/` and are left alone. The registry does not model
+them. A machine whose uasset does not hold one shows it **read-only, from disk** (`get_scene_data` `dcc_anim_takes`;
+active = lay payloads the file; length read from the file, in frames). Nothing about them is written. The table below
+is kept as the record of what the uasset holds.
 
 | Field | Class | Rule |
 |---|---|---|
@@ -169,6 +176,7 @@ def Scope "theatre"
         def Scope "sh010"                                  # sanitised shot name (stagelib._route_paths.sanitise_leaf rule)
         {
             string theatre:shot:name = "sh010"             # the real name; the prim name is only a handle
+            string theatre:shot:id = "7c0e...-..."         # permanent shot id (2.4): written once, kept on rename
             rel theatre:shotPrims = [</world/sc_01/chr/manny1>, </world/sc_01/cameras/cam_a>, </world/sc_01/prp/crate>]
             rel theatre:activeCamera = </world/sc_01/cameras/cam_a>
             asset[] theatre:shot:dismissedTakeFiles = [@./sh010/takes/cam_a/controller/controller_v002.usda@]
@@ -206,6 +214,23 @@ def Scope "theatre"
 
 ### 2.4 Take identity and the registry vs the files — Door: one-way
 
+- **Shot identity** (lead ruling 2026-11-13, doc 115 section 15.2). Every shot record carries `string
+  theatre:shot:id`, a UUID, from sidecar version 1.
+  - Written once, never changed, **kept on rename**. Nothing keys on the shot name for identity once this exists.
+  - The writer (`write_shot_record`, so `write_shot_data` and `add_take_to_shot`) creates it on the shot's first write
+    when the sidecar has none, as a random uuid4, and never overwrites it. A record may carry an `id` only while none is
+    stored (how a rename step carries it over); an id that differs from the stored one, or that another shot already
+    holds, is refused, so a duplicated shot can never inherit its source's id. (Agent decisions: doc 115 section 16.)
+  - The reader returns it (`get_scene_data` shot `id`). A missing id on read is **not an error**: it reads as null and
+    the C1 upgrade (or the next write) assigns one. Two shots holding one id read as `SHOT_ID_DUPLICATE`.
+  - **No format bump.** The sidecar is not live yet (theatre_py writes it only at scene format 3, which no build writes
+    today), so adding the field to sidecar version 1 changes nothing on any disk. Doc 115 section 9 ruling 6: a
+    theatre_py patch never bumps a format.
+- **Duplicate gives new take ids; rename keeps them** (lead ruling 2026-11-13, doc 115 section 15.3). A duplicated
+  shot is a new shot: its record gets a new shot id and every take in it a new `theatre:take:id`. A renamed shot is the
+  same shot: its shot id and every take id are kept. *Agent proposal, not ruled*: section ids follow their take (new on
+  duplicate, kept on rename). No duplicate or rename helper exists in the scene-data code yet; the shot-management
+  slice (doc 117 section 5) implements this rule.
 - **Identity.** A take is identified by `theatre:take:id`, a UUID.
   - New takes get one at creation. A new UPROPERTY `FGuid TakeId` is added to UTheatreTakeBase.
   - The upgrader assigns a **deterministic** id to existing takes: uuid5(Theatre namespace, `"{shot}|{relative take file}"`). A take with no file uses `"{shot}|{prim}|{UObject name}"` instead. Re-running the upgrade therefore yields the same ids, which is what makes it idempotent.
@@ -433,6 +458,7 @@ Unknown: whether theatre_py is pinned per build (Q6). If it is not, the newer-fo
 | Sidecar file name and location `{seq}/{seq}_theatre.usda`, never composed | **One-way** |
 | Prim / attribute names, types, token values (2.3), relative-asset rule | **One-way** |
 | Take identity = UUID, plus the deterministic uuid5 recipe for upgraded takes | **One-way** (re-running a changed recipe duplicates takes) |
+| Shot identity `theatre:shot:id` (UUID, written once, kept on rename; ruled 2026-11-13) | **One-way** once a sidecar is live |
 | Registry stores existence and metadata only; active = lay sublayers; dismissed list | **One-way** |
 | Waypoint payload as versioned JSON in UE units | **One-way** for the field. The content is versioned. |
 | Export JSON `theatre_uasset_export/1` | Two-way until December, then frozen with the exporter |

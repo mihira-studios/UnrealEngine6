@@ -24,10 +24,59 @@ int32 UTheatreAnimTake::GetNumSections()
 	return Sections.Num();
 }
 
+bool UTheatreAnimTake::RefuseIfDiskReadOnly(const TCHAR* What) const
+{
+	if (!bDiskReadOnly)
+	{
+		return false;
+	}
+	UE_LOG(LogTemp, Warning, TEXT("UTheatreAnimTake::%s: '%s' on %s is a DCC anim take shown read-only from disk (%s); nothing was changed."),
+		What, *GetTakeName().ToString(), *GetParentPrimPath(), *GetTakeUsdPath());
+	return true;
+}
+
+void UTheatreAnimTake::InitFromDiskReadOnly(const FTheatreSceneDataAnimFile& File, UTheatreShots* InParentShot, bool bInIsCamera)
+{
+	if (!InParentShot || File.File.IsEmpty())
+	{
+		return;
+	}
+	TakeType = ETheatreTakeType::AnimationTake;
+	Name = FName(*File.Name);
+	ParentPrimPath = File.Prim;
+	ParentShot = InParentShot;
+	bIsCamera = bInIsCamera;
+	bIsBaked = true;
+	// What USD composes (lay payloads the file); set directly, never through SetTakeActiveState, which would author.
+	bIsTakeActive = File.bActive;
+	SetTakeUsdPath(File.File);
+
+	// As AddSection's section: over the shot, named after the file.
+	FTheatreAnimationSection Section = FTheatreAnimationSection();
+	// Deterministic, so a rebuild keeps the same section identity; never stored.
+	Section.SectionId = FGuid::NewDeterministicGuid(File.File.ToLower());
+	Section.StartFrame = InParentShot->ShotStartFrame;
+	Section.SectionLength = InParentShot->ShotDuration;
+	Section.EndFrame = InParentShot->GetEndFrame();
+	Section.AnimationFilePath = File.File;
+	Section.Name = FName(*FPaths::GetCleanFilename(File.File));
+	// FRAMES, as InitFromFile stores it (not seconds; see doc 115 section 16): read from the file by theatre_py, in the
+	// shot's frames, both ends included. 0 = the file has no time range.
+	Section.AnimationDuration = static_cast<float>(FMath::Max(File.Frames.Get(0), 0));
+	Sections.Reset();
+	Sections.Add(TInstancedStruct<FTheatreAnimationSection>::Make(Section));
+	SetCurrentSectionId(0);
+	bDiskReadOnly = true;
+}
+
 int32 UTheatreAnimTake::AddSection()
 {
 	if (!GetParentShot())
 		return -1;
+	if (RefuseIfDiskReadOnly(TEXT("AddSection")))
+	{
+		return INDEX_NONE;
+	}
 	
 	if (Sections.Num() > 0)
 	{
@@ -119,7 +168,7 @@ int32 UTheatreAnimTake::AddSection()
 bool UTheatreAnimTake::InitFromFile(const FString& UsdFilePath, FName SectionName, int32 NumFrames)
 {
 	UTheatreShots* Shot = GetParentShot();
-	if (!Shot || Sections.Num() > 0 || UsdFilePath.IsEmpty())
+	if (!Shot || Sections.Num() > 0 || UsdFilePath.IsEmpty() || RefuseIfDiskReadOnly(TEXT("InitFromFile")))
 	{
 		return false;
 	}
@@ -160,6 +209,10 @@ bool UTheatreAnimTake::IsTakeEmpty()
 
 void UTheatreAnimTake::RemoveSection(int Index)
 {
+	if (RefuseIfDiskReadOnly(TEXT("RemoveSection")))
+	{
+		return;
+	}
 	// Remove all sections. We will first clear the animation layer
 	// if it has been loaded and applied in.
 
@@ -219,7 +272,7 @@ void UTheatreAnimTake::OnTakeFrameUpdated(FFrameNumber OldFrame, FFrameNumber Ne
 
 bool UTheatreAnimTake::RetargetLastImportedTakeFilePath(const FString& OldPath, const FString& NewPath)
 {
-	if (OldPath.IsEmpty() || NewPath.IsEmpty() || LastImportedTakeFilePath.IsEmpty())
+	if (OldPath.IsEmpty() || NewPath.IsEmpty() || LastImportedTakeFilePath.IsEmpty() || RefuseIfDiskReadOnly(TEXT("RetargetLastImportedTakeFilePath")))
 	{
 		return false;
 	}
@@ -241,6 +294,10 @@ bool UTheatreAnimTake::RetargetLastImportedTakeFilePath(const FString& OldPath, 
 
 void UTheatreAnimTake::RemoveAnimationPayload()
 {
+	if (RefuseIfDiskReadOnly(TEXT("RemoveAnimationPayload")))
+	{
+		return;
+	}
 	const FString LayoutLayerPath = GetParentShot()->GetShotLayoutLayerPath();
 	// Pass the slot ParentPrimPath — UnloadAnimationFromLayer derives the
 	// .../root/Animation leaf the same way LoadAnimationLayer does. The
@@ -263,6 +320,10 @@ FSlateColor UTheatreAnimTake::GetIconColor() const
 
 void UTheatreAnimTake::SetTakeActiveState(bool bNewActive)
 {
+	if (RefuseIfDiskReadOnly(bNewActive ? TEXT("SetTakeActiveState(activate)") : TEXT("SetTakeActiveState(deactivate)")))
+	{
+		return;
+	}
 	const FString LayoutLayerPath = GetParentShot()->GetShotLayoutLayerPath();
 	if (bNewActive)
 	{
@@ -295,6 +356,10 @@ void UTheatreAnimTake::SetTakeActiveState(bool bNewActive)
 
 void UTheatreAnimTake::RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap)
 {
+	if (RefuseIfDiskReadOnly(TEXT("RetargetFilePaths")))
+	{
+		return;
+	}
 	Super::RetargetFilePaths(Remap);
 	LastImportedTakeFilePath = Remap(LastImportedTakeFilePath);
 	for (TInstancedStruct<FTheatreAnimationSection>& Section : Sections)
@@ -315,6 +380,10 @@ void UTheatreAnimTake::RetargetFilePaths(TFunctionRef<FString(const FString&)> R
 
 void UTheatreAnimTake::OnShotSplit(int32 CutOffset, bool bSecondPart, const FString& ShotFolder)
 {
+	if (RefuseIfDiskReadOnly(TEXT("OnShotSplit")))
+	{
+		return;
+	}
 	Super::OnShotSplit(CutOffset, bSecondPart, ShotFolder);
 	if (bSecondPart && !GetTakeUsdPath().IsEmpty())
 	{
@@ -324,6 +393,10 @@ void UTheatreAnimTake::OnShotSplit(int32 CutOffset, bool bSecondPart, const FStr
 
 void UTheatreAnimTake::SetTakeUsdPath(const FString& NewUsdPath)
 {
+	if (RefuseIfDiskReadOnly(TEXT("SetTakeUsdPath")))
+	{
+		return;
+	}
 	FString InPath = NewUsdPath;
 	FPaths::NormalizeFilename(InPath);
 
@@ -337,11 +410,19 @@ void UTheatreAnimTake::SetTakeUsdPath(const FString& NewUsdPath)
 
 void UTheatreAnimTake::ModifyName(FName NewName)
 {
+	if (RefuseIfDiskReadOnly(TEXT("ModifyName")))
+	{
+		return;
+	}
 	Sections[CurrentSectionId].GetMutablePtr()->Name = NewName;
 }
 
 void UTheatreAnimTake::ModifyStartFrame(FFrameNumber NewStartFrame)
 {
+	if (RefuseIfDiskReadOnly(TEXT("ModifyStartFrame")))
+	{
+		return;
+	}
 	Sections[CurrentSectionId].GetMutablePtr()->StartFrame = NewStartFrame;
 }
 

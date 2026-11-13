@@ -11,6 +11,7 @@
 #include "StructUtils/StructView.h"
 #include "UObject/Object.h"
 #include "TimelineObjects/TheatreSection.h"
+#include "TimelineObjects/TheatreSceneDataTypes.h"
 #include "Styling/SlateBrush.h"
 #include "Styling/SlateColor.h"
 #include "TheatreTakeBase.generated.h"
@@ -141,6 +142,15 @@ private:
 	UPROPERTY(EditAnywhere, Category="Takes")
 	FString TakeFilePath;
 
+	/**
+	 * Slice C2 (doc 112 section 2.4): this take's id in the sequence's scene-data registry. Set only on a take built
+	 * from the sidecar; invalid on every other take, and on a sublayered file the registry does not list yet.
+	 * Transient in the read half: the save half decides whether it is persisted. Not "TakeId": UTheatreGenAnimTake and
+	 * UTheatreRouteTake already declare their own FString TakeId.
+	 */
+	UPROPERTY(Transient, VisibleAnywhere, Category="Takes")
+	FGuid SceneDataTakeId;
+
 public:
 	/* Does this take have baked data */
 	virtual bool HasBakedData() const { return bIsBaked; }
@@ -192,6 +202,13 @@ public:
 	 */
 	virtual bool IsBlockingOwned() const { return false; }
 
+	/**
+	 * True for a take shown from files Theatre must only READ (a DCC anim take found on disk with no uasset entry, doc
+	 * 115 section 15.4): UTheatreShots never activates, deactivates or removes it, and the take refuses every edit.
+	 * Not a UPROPERTY. Default false: every existing take behaves exactly as before.
+	 */
+	virtual bool IsReadOnlyTake() const { return false; }
+
 	bool IsTakeActive() const { return bIsTakeActive; }
   
     virtual const FSlateBrush* GetIcon() const PURE_VIRTUAL(UTheatreTakeBase::GetIcon, return nullptr;);
@@ -213,6 +230,15 @@ public:
 	FString GetTakeFilePath() const { return TakeFilePath; }
 	void SetTakeFilePath(const FString& NewTakeFilePath) { TakeFilePath = NewTakeFilePath; }
 
+	FGuid GetSceneDataTakeId() const { return SceneDataTakeId; }
+
+	/**
+	 * Fill a freshly created take from a scene-data record (slice C2 read half): name, prim, parent shot, camera list,
+	 * file, baked and ACTIVE state, then the type's sections (RestoreSceneDataSections). Sets the stored state directly
+	 * - never SetTakeActiveState, which would dispatch a USD activation for what USD already composes. Saves nothing.
+	 */
+	void ApplySceneDataRecord(const FTheatreSceneDataTake& Record, UTheatreShots* InParentShot, bool bInIsCamera, float FrameRate);
+
 	/** Pass every file path this take stores through Remap and keep the result (used when a shot is duplicated). */
 	virtual void RetargetFilePaths(TFunctionRef<FString(const FString&)> Remap)
 	{
@@ -224,6 +250,15 @@ public:
 	 *  start and end, and the frame keys of a transform section's cached Transforms. */
 	virtual void ShiftFrames(int32 Delta);
 
+protected:
+	/** Rebuild this type's sections from Record (ApplySceneDataRecord). Default: none. FrameRate gives SectionLength,
+	 *  as CommitSection computes it. */
+	virtual void RestoreSceneDataSections(const FTheatreSceneDataTake& Record, float FrameRate) {}
+
+	/** Id, name, frames and SectionLength of one restored section. */
+	static void FillSceneDataSection(FTheatreSectionBase& Out, const FTheatreSceneDataSection& In, float FrameRate);
+
+public:
 	/** This take's shot was split CutOffset frames after its start. In the first part (bSecondPart false) nothing
 	 *  changes by default; in the second part every stored frame moves CutOffset earlier (ShiftFrames). ShotFolder is
 	 *  this part's shot folder: files inside it were renumbered, files outside it were left as they are. */

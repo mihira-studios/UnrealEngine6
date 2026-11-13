@@ -69,6 +69,12 @@ namespace TheatreSceneFormat
 	 *  session says so. It can still be edited in memory; nothing is written. */
 	void OfferUpgradeIfOlder(AUsdStageActor* StageActor);
 
+	/** Make the actor's sequence READ-ONLY for this session for a reason other than its format: the same lock as a newer
+	 *  format (layers locked against saving, Theatre's save gates refuse, no upgrade offer, layers added later locked by
+	 *  OfferUpgradeIfOlder) and one persistent notice per sequence per session saying Why. Slice C2: a timeline built
+	 *  from the scene-data sidecar while this build cannot save scene data yet. No-op without a sequence master. */
+	void LockReadOnly(AUsdStageActor& StageActor, const FText& Why);
+
 	/** Offer on EVERY way a stage gets opened, not only Theatre's scene open: binds AUsdStageActor::OnActorLoaded and
 	 *  each editor-world stage actor's OnStageChanged (SetRootLayer from any caller - scene open, a shot root,
 	 *  UTheatreShots, a level load restoring the actor, the stock USD Stage editor), and offers one tick later (one

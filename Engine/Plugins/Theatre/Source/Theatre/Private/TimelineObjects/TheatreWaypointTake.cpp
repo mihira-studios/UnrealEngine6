@@ -1802,3 +1802,18 @@ void UTheatreWaypointTake::WriteToUsd(pxr::UsdPrim& Prim) const
 		}
 	}
 }
+
+void UTheatreWaypointTake::RestoreSceneDataSections(const FTheatreSceneDataTake& Record, float FrameRate)
+{
+	Sections.Reset();
+	CurveCache.Reset();
+	for (const FTheatreSceneDataSection& In : Record.Sections)
+	{
+		FTheatreWaypointSection Section;
+		FillSceneDataSection(Section, In, FrameRate);
+		Sections.Add(TInstancedStruct<FTheatreWaypointSection>::Make(Section));
+	}
+	AuthoredTakePaths = Record.AuthoredFiles;
+	SceneDataWaypointPayload = Record.WaypointPayload;
+	SceneDataWaypointPayloadVersion = Record.WaypointPayloadVersion;
+}

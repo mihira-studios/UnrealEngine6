@@ -63,6 +63,18 @@ public:
 	
 	// ~End UTheatreTakeBase
 
+	/** Slice C2 read half: the authoring payload (waypoints, orientation, dirty flag; doc 112 section 2.5) this take
+	 *  was read with, carried unread - its JSON layout is defined by the uasset exporter (slice C1), so a take built
+	 *  from USD shows its bake and sections but no path yet. Empty for every take not built from the sidecar. */
+	const FString& GetSceneDataWaypointPayload() const { return SceneDataWaypointPayload; }
+	int32 GetSceneDataWaypointPayloadVersion() const { return SceneDataWaypointPayloadVersion; }
+
+protected:
+	/** Sections (frames only, no waypoints), AuthoredTakePaths and the unread payload (GetSceneDataWaypointPayload). */
+	virtual void RestoreSceneDataSections(const FTheatreSceneDataTake& Record, float FrameRate) override;
+
+public:
+
 	// --- Waypoint authoring -------------------------------------------------------------------
 	//
 	// Every mutator rebuilds the section's cached curve, resizes the section to the new authored
@@ -326,5 +338,9 @@ private:
 	/** Curves keyed by SectionId rather than index, so adding or removing a section cannot
 	 *  silently hand one section another's path. Transient - rebuilt on demand. */
 	mutable TMap<FGuid, TSharedPtr<FTheatreWaypointCurve>> CurveCache;
+
+	/** See GetSceneDataWaypointPayload. In memory only. */
+	FString SceneDataWaypointPayload;
+	int32 SceneDataWaypointPayloadVersion = 0;
 
 };

@@ -65,6 +65,14 @@ private:
 	UPROPERTY(VisibleAnywhere, Category="Takes")
 	float TimeOffset = 0.f;
 
+	/** Built by InitFromDiskReadOnly: shown from a DCC anim file on disk, never edited, activated or saved. Transient:
+	 *  such a take lives only in a scene built from USD scene data (transient package). */
+	UPROPERTY(Transient)
+	bool bDiskReadOnly = false;
+
+	/** True (and logged) when this take is a read-only disk take: the caller must not change anything. */
+	bool RefuseIfDiskReadOnly(const TCHAR* What) const;
+
 public:
 	// ~UTheatreTakeBase 
 	virtual int32 GetNumSections() override;
@@ -108,6 +116,17 @@ public:
 	 * changed) if the take already has a section, has no parent shot, or UsdFilePath is empty.
 	 */
 	bool InitFromFile(const FString& UsdFilePath, FName SectionName, int32 NumFrames);
+
+	/**
+	 * Lead ruling 2026-11-13 (doc 115 section 15.4): fill a fresh take from a DCC anim file found on disk that this
+	 * machine's uasset does not hold, READ-ONLY. As AddSection's take (one section over the shot, named after the file,
+	 * TakeUsdPath = the file) with AnimationDuration = File.Frames (frames, read from the file; 0 when unknown) and the
+	 * active state USD composes (lay payloads it). Sets state directly: no USD call, no save, nothing on disk changes.
+	 * From then on every edit, activation and removal is refused (IsReadOnlyTake).
+	 */
+	void InitFromDiskReadOnly(const FTheatreSceneDataAnimFile& File, UTheatreShots* InParentShot, bool bInIsCamera);
+
+	virtual bool IsReadOnlyTake() const override { return bDiskReadOnly; }
 
 	/* Change the section name */
 	void ModifyName(FName NewName);

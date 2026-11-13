@@ -71,6 +71,11 @@ public:
 	virtual void SetTakeActiveState(bool bNewActive) override;
 	virtual void OnRemovedFromShot() override;
 	// ~End UTheatreTakeBase
+
+protected:
+	virtual void RestoreSceneDataSections(const FTheatreSceneDataTake& Record, float FrameRate) override;
+
+public:
 	
 	/** Record: starts the session if needed, prepares a section, runs the 5s countdown, then records.
 	 *  @return false (and logs why) if recording could not start. */

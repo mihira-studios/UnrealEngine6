@@ -4,6 +4,30 @@
 #include "TimelineObjects/TheatreTakeBase.h"
 
 #include "TimelineObjects/TheatreSection.h"
+#include "TimelineObjects/TheatreShots.h"
+
+void UTheatreTakeBase::ApplySceneDataRecord(const FTheatreSceneDataTake& Record, UTheatreShots* InParentShot, bool bInIsCamera, float FrameRate)
+{
+	SceneDataTakeId = Record.Id;
+	Name = FName(*Record.Name);
+	ParentPrimPath = Record.Prim;
+	ParentShot = InParentShot;
+	bIsCamera = bInIsCamera;
+	bIsBaked = Record.bFileExists;
+	bIsTakeActive = Record.bActive;
+	TakeFilePath = Record.File;
+	RestoreSceneDataSections(Record, FrameRate > 0.f ? FrameRate : 24.f);
+}
+
+void UTheatreTakeBase::FillSceneDataSection(FTheatreSectionBase& Out, const FTheatreSceneDataSection& In, float FrameRate)
+{
+	// A section with no stored id still needs a stable identity for the UI's by-id lookups; never written anywhere.
+	Out.SectionId = In.Id.IsValid() ? In.Id : FGuid::NewGuid();
+	Out.Name = FName(*In.Name);
+	Out.StartFrame = FFrameNumber(In.StartFrame);
+	Out.EndFrame = FFrameNumber(In.EndFrame);
+	Out.SectionLength = (In.EndFrame - In.StartFrame) / FrameRate;
+}
 
 void UTheatreTakeBase::ShiftFrames(int32 Delta)
 {

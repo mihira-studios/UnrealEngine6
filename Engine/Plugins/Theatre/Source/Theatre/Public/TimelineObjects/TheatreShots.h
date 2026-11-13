@@ -7,6 +7,7 @@
 #include "TheatreTimeline/Public/Widgets/STakeRow.h"
 #include "UsdWrappers/SdfLayer.h"
 #include "Systems/TheatreTimeline.h"
+#include "TimelineObjects/TheatreSceneDataTypes.h"
 
 #include "TheatreShots.generated.h"
 
@@ -107,6 +108,13 @@ public:
 	UPROPERTY(VisibleAnywhere, Category = "Shot|Stage")
 	FString ActiveCamera;
 	
+	/**
+	 * Slice C2 read half (doc 112 section 2.4): take files under this shot's takes/ folder that are neither registered,
+	 * dismissed nor sublayered - "Found on disk", never added automatically. Filled only for a shot built from the
+	 * sequence's scene-data sidecar (TheatreSceneDataLoad); in memory only, never saved.
+	 */
+	TArray<FTheatreFoundTakeFile> FoundOnDiskTakes;
+
 	FPrimDelegate OnPrimAdded;
 	FPrimDelegate OnPrimRemoved;
 	FSimpleMulticastDelegate OnTakesMapUpdated;
