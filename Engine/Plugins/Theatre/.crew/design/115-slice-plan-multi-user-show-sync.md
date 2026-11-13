@@ -243,3 +243,17 @@ The main agent accepted all of these. Each is a two-way door.
   names the third-party path and a reason. Rules stay strict for first-party code. The launcher packaging slice (E1)
   owns this.
 - **Not yet verified:** the `\?\UNC\` long-path form on a real share. Run with `SHOWSYNC_TEST_SHARE` once on T:.
+
+## 12. Lead ruling 2026-11-12: anim takes are out of scope
+
+The A3 finisher reported that character anim takes don't fit doc 112's model: they are activated by a payload on lay's
+`Animation` prim, and it claimed their caches are "usually outside the sequence". The lead's correction, verbatim:
+"anim takes are animations which have been exported from something like maya, and are stored in a path similar to
+this: ..\<prjname>\publish\sequences\sq01\0010\takes\<assetname>\anim\<versionnum> please leave these alone".
+
+What this means:
+- **Anim takes live inside the sequence folder,** so the scene lock covers them and they sync with the scene. No new
+  unit kind and no path exception are needed.
+- **The scene-data registry, discovery and writer do not model anim takes.** No slice changes how they are authored,
+  activated or registered.
+- **The A3 open question is closed.** Do not raise it again in later slices.
