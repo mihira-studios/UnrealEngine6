@@ -14,6 +14,7 @@
 #include "USDStageActor.h"
 #include "USDStageOptions.h"
 #include "USDTypesConversion.h"
+#include "UnrealUSDWrapper.h"	// UnrealIdentifiers::Invisible / Inherited: the stock write-back's visibility tag rule
 #include "UsdWrappers/UsdPrim.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
@@ -377,6 +378,52 @@ namespace TheatreTakeOffsetWriteBack
 				{
 					return false;
 				}
+				// UNCHANGED -> AUTHOR NOTHING (2026-11-17), as the take branch below already does. The stock path re-authors the full
+				// transform + visibility on ANY property event: an undo of a drag (PostEditUndo -> OnObjectPropertyChanged), a cancelled
+				// drag, a details-panel commit of the same value. cor sc_05 sh001's edits gained the manny asset root's own transform
+				// (rotateXYZ -90 / scale 0.01 re-expressed as translate / orient / scale + visibility) with nothing moved, and that stray
+				// per-shot opinion is what leaked into the scene manifest.
+				const pxr::UsdTimeCode StaticTime = pxr::UsdTimeCode::Default();
+				pxr::GfMatrix4d CurrentLocal(1.0);
+				bool bResetsStack = false;
+				Xformable.GetLocalTransformation(&CurrentLocal, &bResetsStack, StaticTime);
+				const pxr::GfMatrix4d Desired = UnrealToUsd::ConvertTransform(FUsdStageInfo(Prim.GetStage()), RelativeTransform);
+				bool bTransformUnchanged = true;
+				for (int32 Row = 0; Row < 4 && bTransformUnchanged; ++Row)
+				{
+					for (int32 Col = 0; Col < 4 && bTransformUnchanged; ++Col)
+					{
+						// Relative: entries span a 0.01 asset scale to km translations; a quatf orient rebuilds to ~1e-7.
+						const double Tolerance = 1e-5 * FMath::Max(1.0, FMath::Abs(CurrentLocal[Row][Col]));
+						bTransformUnchanged = FMath::Abs(Desired[Row][Col] - CurrentLocal[Row][Col]) <= Tolerance;
+					}
+				}
+
+				// The token the stock path would write (USDPrimConversion.cpp ConvertSceneComponent, same tag rule).
+				pxr::TfToken WantVisibility = pxr::UsdGeomTokens->inherited;
+				if (Component.ComponentTags.Contains(UnrealIdentifiers::Invisible))
+				{
+					WantVisibility = pxr::UsdGeomTokens->invisible;
+				}
+				else if (!Component.ComponentTags.Contains(UnrealIdentifiers::Inherited) && Component.bHiddenInGame)
+				{
+					WantVisibility = pxr::UsdGeomTokens->invisible;
+				}
+				pxr::TfToken HaveVisibility = pxr::UsdGeomTokens->inherited;	 // the schema fallback when unauthored
+				if (const pxr::UsdAttribute VisAttr = Xformable.GetVisibilityAttr())
+				{
+					VisAttr.Get(&HaveVisibility, StaticTime);
+				}
+
+				if (bTransformUnchanged)
+				{
+					if (WantVisibility != HaveVisibility)
+					{
+						Xformable.CreateVisibilityAttr().Set(WantVisibility);	 // a real visibility change: that, and nothing else
+					}
+					return true;	// no movement: no transform opinion, and the stock path must not run either
+				}
+
 				pxr::UsdPrim MutablePrim = Prim;
 				UnrealToUsd::ConvertSceneComponent(Prim.GetStage(), &Component, MutablePrim);	 // stock: the matrix + visibility
 				RewriteStockMatrixAsTrs(Prim, RelativeTransform);

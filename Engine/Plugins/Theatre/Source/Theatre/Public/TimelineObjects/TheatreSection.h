@@ -52,6 +52,11 @@ public:
 	UPROPERTY(EditAnywhere, Category="Section|Animation")
 	FName AnimationName;
 	
+	/** The animation's length in FRAMES (the shot's frames, both ends included), despite the float type and despite the
+	 *  scene-data sidecar's `theatre:section:animationDurationSeconds` (which is SECONDS, as named, and is not written
+	 *  for anim takes: they are never registered, doc 115 section 12). Never copy one into the other. Set by AddSection /
+	 *  InitFromFile / InitFromDiskReadOnly; 0 = unknown (filled on shot load, UTheatreShots::FillMissingAnimTakeLengths).
+	 *  Not renamed: it is persisted in every shot uasset. */
 	UPROPERTY(EditAnywhere, Category="Section|Animation")
 	float AnimationDuration;	
 	

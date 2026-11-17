@@ -2355,6 +2355,9 @@ UTheatreShots* UTheatreTimeline::LoadShot(const FName& ShotName)
 			// any listener that pilots/reads a camera off this event sees the corrected value already.
 			CurrentShot->FixUpDegenerateCameraFocusDistances();
 
+			// Anim takes saved with no length (file-dialog takes before 2026-11-13) read it from their file, in memory.
+			CurrentShot->FillMissingAnimTakeLengths();
+
 			OnShotLoaded.Broadcast(Shot);
 			UTheatreStatics::RefreshCameraBodyVisibility();	// bodies show inside a shot (lead 2026-11-04)
 			if (CurrentUsdStage)

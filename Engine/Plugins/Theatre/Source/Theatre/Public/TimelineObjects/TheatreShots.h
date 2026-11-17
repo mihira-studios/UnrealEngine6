@@ -207,6 +207,12 @@ public:
 	 *  sequence (before this shot's camera actors are guaranteed to exist post-resync) and caused
 	 *  instability when this lived there previously. */
 	void FixUpDegenerateCameraFocusDistances();
+
+	/** Every anim take (character, prop and camera: UTheatreAnimTake in ActorTakes and CameraTakes) saved with no length
+	 *  (AnimationDuration 0: AddSection never set it before 2026-11-13) gets it from its file
+	 *  (UTheatreAnimTake::FillMissingLengthFromFile), in memory, without marking this shot dirty. Called from
+	 *  UTheatreTimeline::LoadShot once the stage is bound (the lay layer gives the shot's frame rate). Game thread. */
+	void FillMissingAnimTakeLengths();
 	
 	/*UFUNCTION()
 	void OnTimeChanged(FFrameNumber PrevFrame, FFrameNumber NewFrame);*/

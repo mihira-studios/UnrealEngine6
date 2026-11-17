@@ -619,11 +619,15 @@ FReply SCameraConsoleTimelineBar::OnAddTakeClicked(bool bVCam)
 	{
 		if (!Prim.IsEmpty())
 		{
-			// Default (AddTakeClass unset, bIsCamera true) = UTheatreCameraTake, a Controller take,
-			// matching what this console actually operates (see this class's header comment on
-			// OnAddTakeClicked). Other consumers inject their own class (doc 66 §9A.4).
-			const TSubclassOf<UTheatreTakeBase> TakeClass = AddTakeClass ? AddTakeClass : TSubclassOf<UTheatreTakeBase>(UTheatreCameraTake::StaticClass());
-			Shot->AddTakeForPrim(Prim, TakeClass, bIsCamera);
+			// The VCam button always makes a VCam (phone) take, as the Shot Timeline outliner's VCam entry does; it used
+			// to fall through to AddTakeClass and make a Controller take (fixed 2026-11-13). The Controller button keeps
+			// the injected class: default (AddTakeClass unset, bIsCamera true) = UTheatreCameraTake, a Controller take;
+			// the viewfinder injects UTheatreCameraTake explicitly (doc 66 §9A.4); Blocking's bar hides the take sheet.
+			const TSubclassOf<UTheatreTakeBase> TakeClass = bVCam
+				? TSubclassOf<UTheatreTakeBase>(UTheatreVCamTake::StaticClass())
+				: (AddTakeClass ? AddTakeClass : TSubclassOf<UTheatreTakeBase>(UTheatreCameraTake::StaticClass()));
+			// A VCam take is always a camera take (CameraTakes), whatever bIsCamera this bar was built with.
+			Shot->AddTakeForPrim(Prim, TakeClass, bVCam || bIsCamera);
 		}
 	}
 	RefreshTakeSheet();

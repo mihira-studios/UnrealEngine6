@@ -40,7 +40,7 @@ from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutTimeout
 from datetime import datetime, timezone
 
-VERSION = "1.0"
+VERSION = "1.1"  # 1.1: create = showsync's exact CreateFileW call; O1 orphan gate; T3 forks
 ROOT_DIRNAME = "_theatre_sync_spike"
 MARKER_NAME = "SPIKE_ROOT.txt"
 MARKER_MAGIC = "THEATRE_SYNC_SPIKE_ROOT"
@@ -136,20 +136,67 @@ def classify_exc(e: BaseException) -> str:
 # ----------------------------------------------------------------------------- primitives under test
 
 class CreatedThenFailed(Exception):
-    """open('xb') succeeded (the NAME is now taken) but write/fsync/close failed: a torn record."""
+    """the create succeeded (the NAME is now taken) but write/fsync/close failed: a torn record."""
 
     def __init__(self, cause: BaseException):
         super().__init__(repr(cause))
         self.cause = cause
 
 
+if IS_WIN:
+    import msvcrt
+    from ctypes import wintypes
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _CreateFileW = _k32.CreateFileW
+    _CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                             wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    _CreateFileW.restype = wintypes.HANDLE
+    _CloseHandle = _k32.CloseHandle
+    _CloseHandle.argtypes = [wintypes.HANDLE]
+    _CloseHandle.restype = wintypes.BOOL
+    _INVALID_HANDLE = wintypes.HANDLE(-1).value
+
+
+def open_create_new(path: str):
+    """The PRODUCT's create, byte for byte: showsync/platforms/smb/_win32.py `create_new` =
+    CreateFileW(GENERIC_WRITE, share mode 0, CREATE_NEW, NORMAL | WRITE_THROUGH).
+
+    v1.0 used open(path, "xb"), which also reaches CREATE_NEW but with FILE_SHARE_READ|WRITE, so
+    another machine could open a record while it was still empty.  RUN1 (2026-11-17) left 334 empty,
+    unclaimed files in T3 with that call; v1.1 measures the call showsync ships.  Share mode 0: a
+    concurrent reader gets a sharing violation (winerror 32) until our handle closes.
+    Returns an unbuffered binary file.  FileExistsError if the name is taken."""
+    if not IS_WIN:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    else:
+        h = _CreateFileW(path, 0x40000000, 0, None, 1, 0x80 | 0x80000000, None)
+        if h is None or h == _INVALID_HANDLE:
+            code = ctypes.get_last_error()
+            raise OSError(None, ctypes.FormatError(code), path, code)  # winerror -> FileExistsError etc.
+        try:
+            fd = msvcrt.open_osfhandle(h, os.O_WRONLY | os.O_BINARY)
+        except BaseException:
+            _CloseHandle(h)
+            raise
+    return os.fdopen(fd, "wb", buffering=0)
+
+
+def is_sharing_violation(e: BaseException) -> bool:
+    """winerror 32/33 from a Win32 call; Python's open() (the CRT's _wopen) reports the same
+    sharing violation as a bare EACCES with no winerror (showsync's smb platform notes this too)."""
+    if not isinstance(e, OSError):
+        return False
+    w = getattr(e, "winerror", None)
+    return w in (32, 33) or (w is None and isinstance(e, PermissionError))
+
+
 def create_exclusive(path: str, data: bytes) -> None:
     """doc 111 / 114 `create_exclusive` for the smb backend.
 
-    f = open(path, "xb")  -> CPython opens with O_CREAT|O_EXCL|O_BINARY, which on Windows is the
-    CRT's mapping to CreateFileW(CREATE_NEW): the SERVER decides whether the name exists, with no
-    client-side pre-check.  FileExistsError (ERROR_FILE_EXISTS/ALREADY_EXISTS) == AlreadyExists.
-    Then ONE write of the whole record, flush, os.fsync (SMB2 FLUSH), close.
+    f = open_create_new(path) -> CreateFileW(CREATE_NEW, share mode 0): the SERVER decides whether
+    the name exists, with no client-side pre-check.  FileExistsError (ERROR_FILE_EXISTS) ==
+    AlreadyExists.  Then ONE write of the whole record, os.fsync (SMB2 FLUSH), close.
     The name appears before the content, so a failure after open is a TORN record: the name is
     taken even though this call raised.  That is reported as CreatedThenFailed.
     """
@@ -157,11 +204,10 @@ def create_exclusive(path: str, data: bytes) -> None:
         with open(path, "wb") as bf:
             bf.write(data)
         return
-    f = open(path, "xb")  # may raise FileExistsError / PermissionError / OSError: nothing created
+    f = open_create_new(path)  # may raise FileExistsError / PermissionError / OSError: nothing created
     try:
         try:
             f.write(data)
-            f.flush()
             os.fsync(f.fileno())
         finally:
             f.close()
@@ -678,13 +724,20 @@ class Worker:
         nums = sorted(int(m.group(1)) for n in list_names(d) if (m := re.fullmatch(r"(\d+)\.json", n)))
 
         def valid(n):
-            try:
-                with open(os.path.join(d, f"{n:06d}.json"), "rb") as f:
-                    return json.loads(f.read().decode()).get("version") == n
-            except FileNotFoundError:
-                raise
-            except Exception:
-                return False
+            deadline = time.perf_counter() + 2.0  # an in-flight create holds share mode 0 for ms
+            while True:
+                try:
+                    with open(os.path.join(d, f"{n:06d}.json"), "rb") as f:
+                        return json.loads(f.read().decode()).get("version") == n
+                except FileNotFoundError:
+                    raise
+                except OSError as e:
+                    if is_sharing_violation(e) and time.perf_counter() < deadline:
+                        time.sleep(0.01)
+                        continue
+                    return False
+                except Exception:
+                    return False
 
         top = nums[-1] if nums else 0
         n_valid = 0
@@ -962,7 +1015,7 @@ class Worker:
     # T8b ------------------------------------------------------------------
     def h_t8b_open(self, msg):
         p = self.path(msg["target"])
-        f = open(p, "xb")  # create_exclusive's create step; the write is deliberately delayed
+        f = open_create_new(p)  # create_exclusive's create step; the write is deliberately delayed
         self.t8b[msg["target"]] = (f, time.perf_counter())
         print("\n" + "=" * 60 + "\nHOLDING - DROP NETWORK NOW\n" + "=" * 60, flush=True)
         return {"opened": True}
@@ -1011,8 +1064,8 @@ def cmd_child(args) -> int:
     BROKEN_CREATE = bool(args.broken_create)
     data = det_bytes(args.seed, args.size)
     try:
-        # same create call as the product (open "xb"); buffering=0 so every write is one WriteFile
-        f = open(args.path, "wb" if BROKEN_CREATE else "xb", buffering=0)
+        # same create call as the product (open_create_new); unbuffered, so every write is one WriteFile
+        f = open(args.path, "wb", buffering=0) if BROKEN_CREATE else open_create_new(args.path)
     except FileExistsError:
         print("EXISTS", flush=True)
         return 2
@@ -1306,6 +1359,7 @@ def run_t3(ctx: Ctx):
     multi = zero = s3_kill = s3_inv = 0
     stale_first = stale_fixed = 0
     claimed: dict = {}
+    parents: Counter = Counter()
     expected_head = 0
     read_ms = []
     for i in range(1, rounds + 1):
@@ -1347,6 +1401,7 @@ def run_t3(ctx: Ctx):
                     s3_inv += 1
         for w in winners:
             claimed[res[w]["version"]] = f"{w}:{i}"
+            parents[res[w]["parent"]] += 1
         if winners:
             expected_head = res[winners[0]]["version"]
         for w in W:
@@ -1362,16 +1417,18 @@ def run_t3(ctx: Ctx):
     mx = max(claimed) if claimed else 0
     gaps = [v for v in range(1, mx + 1) if v not in claimed]
     phantoms = [v for v in ver["present"] if v not in claimed]
-    s1 = multi + len(ver["mismatch"])
+    forks = sum(c - 1 for c in parents.values() if c > 1)
+    s1 = multi + len(ver["mismatch"]) + forks
     ws = _win_split(ctx, wins)
     an = {"rounds": rounds, "s1": s1, "s3_kill": s3_kill, "s3_investigate": s3_inv + len(ver["missing"]),
           "zero_winner_rounds": zero, "multi_winner_rounds": multi, "error_classes": dict(errs),
           "read_wait_ms": vstats(read_ms), "wins": dict(wins), "gaps": gaps, "unclaimed_versions": phantoms,
           "content_mismatch": ver["mismatch"], "stale_first_reads": stale_first,
-          "stale_fixed_by_second_probe": stale_fixed, "fresh_read": bool(fresh),
+          "stale_fixed_by_second_probe": stale_fixed, "fresh_read": bool(fresh), "forks": forks,
           **ws}
     line = (f"{rounds} rounds{' (fresh-read ' + str(fresh) + ' s)' if fresh else ''}, {multi} multi-creator, "
-            f"{zero} zero-winner, {len(gaps)} gaps, {len(phantoms)} unclaimed, stale first reads {stale_first}, "
+            f"{zero} zero-winner, {forks} forks, {len(gaps)} gaps, {len(phantoms)} unclaimed (orphans), "
+            f"stale first reads {stale_first}, "
             f"wins {dict(wins)}")
     return an, line
 
@@ -1856,9 +1913,28 @@ def build_summary(root: str, run: str, e1_override=None, e1_note=None) -> dict:
     crit["B1"] = ("FAIL" if b1 else "PASS" if covb else "INCONCLUSIVE",
                   f"{b1} blob reads with wrong bytes" if b1 else "every concurrent-rename blob read back intact"
                   if covb else "t4b coverage incomplete")
+    # O1: an exclusive create that left a name nobody owns (RUN1: 334/1000 in T3 with v1.0's call).
+    # Never a second owner, so not an S1 kill; but showsync must burn the number (versions) or
+    # tombstone it after the stale bound (locks), so any orphan needs the lead's look.
+    orph, wo = 0, []
+    for (kind, t), lst in best.items():
+        for l, td in lst:
+            a = td["analysis"]
+            n_o = len(a.get("unclaimed_versions", [])) if t == "t3" else (
+                len(a.get("unclaimed_generations", [])) if t == "t2" else 0)
+            if n_o:
+                orph += n_o
+                wo.append(f"{t}/{l['label']}: {n_o}")
+    if orph:
+        crit["O1"] = ("INVESTIGATE", f"{orph} names created that no worker owns ({', '.join(wo)}); "
+                                     f"showsync burns / tombstones them - decide if the rate is acceptable")
+    elif runs("drive", "t3"):
+        crit["O1"] = ("PASS", "every created name has an owner (no orphan records)")
+    else:
+        crit["O1"] = ("NOT_RUN", "t3 not run")
     # E1
     crit["E1"] = _eval_e1(envs, e1_override, e1_note)
-    gating = ["S1", "S2", "S3", "B1", "E1"]
+    gating = ["S1", "S2", "S3", "B1", "O1", "E1"]
     if any(crit[c][0] == "FAIL" for c in gating):
         verdict = "SERVICE_ONLY"
     elif all(crit[c][0] == "PASS" for c in gating):
@@ -1964,8 +2040,8 @@ def render_summary(s: dict) -> str:
         tag = "ERROR" if t["status"] != "DONE" else "done "
         L.append(f"  {k:<14} [{t['form']:<5}] {tag} {t.get('line') or t.get('error')}")
     L.append("")
-    L.append("CRITERIA (gating: S1 S2 S3 B1 E1)")
-    for c in ("S1", "S2", "S3", "L1", "V1", "R1", "B1", "H1", "E1"):
+    L.append("CRITERIA (gating: S1 S2 S3 B1 O1 E1)")
+    for c in ("S1", "S2", "S3", "L1", "V1", "R1", "B1", "O1", "H1", "E1"):
         v = s["criteria"][c]
         L.append(f"  {c}  {v['status']:<12} {v['detail']}")
     L.append("")
@@ -2219,6 +2295,26 @@ def _selftest_case(py, root, tmp, run, label, tests, rounds, extra, broken):
     return rc
 
 
+def _selftest_share0(tmp) -> bool:
+    p = os.path.join(tmp, "share0-probe.json")
+    f = open_create_new(p)
+    try:
+        try:
+            open_create_new(p).close()
+            return False  # second create succeeded: not exclusive
+        except FileExistsError:
+            pass
+        if not IS_WIN:
+            return True  # POSIX has no share modes; exclusivity checked above
+        try:
+            with open(p, "rb"):
+                return False  # readable while held: not share mode 0
+        except OSError as e:
+            return is_sharing_violation(e)
+    finally:
+        f.close()
+
+
 def cmd_selftest(args) -> int:
     py = sys.executable
     tmp = tempfile.mkdtemp(prefix="smbrace_selftest_", dir=args.tmp_dir)
@@ -2248,6 +2344,8 @@ def cmd_selftest(args) -> int:
             "t8a made kills": s["tests"]["t8a/local"]["analysis"]["rounds"] > 0,
             "t8b victim write landed after sim-drop reconnect": s["tests"]["t8b/local"]["analysis"]["writes_landed_after_reconnect"] == 1,
             "verdict is not TRUSTED_OK on one machine": s["verdict"] != "TRUSTED_OK",
+            "O1 PASS (no orphan records)": s["criteria"]["O1"]["status"] == "PASS",
+            "create is share mode 0 (a reader of an in-flight record is refused)": _selftest_share0(tmp),
         }
         log("--- negative control: worker --broken-create (non-exclusive create) must be DETECTED ---")
         _selftest_case(py, root, tmp, "ST-NEG", "neg", "t1,t2,t3", max(20, n // 2), ["--jitter-ms", "2"], True)

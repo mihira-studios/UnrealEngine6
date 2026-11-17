@@ -75,6 +75,15 @@ void FTheatreSelectionBridge::Shutdown()
 		}
 	}
 	PushedActors.Reset();
+	for (const TWeakObjectPtr<UPrimitiveComponent>& WeakPrimitive : SubtreePrims)
+	{
+		if (UPrimitiveComponent* Primitive = WeakPrimitive.Get())
+		{
+			Primitive->SelectionOverrideDelegate.Unbind();
+			Primitive->PushSelectionToProxy();
+		}
+	}
+	SubtreePrims.Reset();
 
 	if (GEditor)
 	{
@@ -170,7 +179,112 @@ void FTheatreSelectionBridge::OnSelectionChanged(UObject* /*SelectionObject*/)
 
 	PushedActors = MoveTemp(CurrentActors);
 
+	// SUBTREE OUTLINE (2026-11-17). Selecting a prim outlines every mesh attached below it, including meshes owned by OTHER actors.
+	// A viewport click on a character now selects its slot (hero_1) the way an outliner click does, but the skeletal mesh lives
+	// on its own actor ('root', component 'root_0') attached under the asset root, so nothing above outlined it: its owner is not
+	// selected and AActor::IsSelectionParentOfAttachedActors is false for USD-generated actors. (It only looked outlined before
+	// because the click left root_0 itself in the component selection.) UE's own override (bound above) still serves the
+	// selected actors' own components; this covers just the cross-actor descendants.
+	TSet<TWeakObjectPtr<UPrimitiveComponent>> NewSubtree;
+	{
+		TArray<USceneComponent*> Roots;
+		TSet<const AActor*> OwnersWithSelectedComponents;
+		if (USelection* SelectedComponents = GEditor->GetSelectedComponents())
+		{
+			TArray<UActorComponent*> Components;
+			SelectedComponents->GetSelectedObjects<UActorComponent>(Components);
+			for (UActorComponent* Component : Components)
+			{
+				if (USceneComponent* Scene = Cast<USceneComponent>(Component))
+				{
+					Roots.Add(Scene);
+					OwnersWithSelectedComponents.Add(Scene->GetOwner());
+				}
+			}
+		}
+		for (const TWeakObjectPtr<AActor>& WeakActor : PushedActors)
+		{
+			// An actor counts as a whole only when none of its components is individually selected (SelectGeneratedComponentsAndActors
+			// selects a prim's owner actor ALONGSIDE the prim's component; that must not outline the owner's whole hierarchy).
+			const AActor* Actor = WeakActor.Get();
+			if (Actor && Actor->IsSelected() && !OwnersWithSelectedComponents.Contains(Actor))
+			{
+				Roots.Add(Actor->GetRootComponent());
+			}
+		}
+		for (USceneComponent* Root : Roots)
+		{
+			if (!Root)
+			{
+				continue;
+			}
+			TArray<USceneComponent*> Descendants;
+			Root->GetChildrenComponents(/*bIncludeAllDescendants*/ true, Descendants);
+			for (USceneComponent* Descendant : Descendants)
+			{
+				UPrimitiveComponent* Primitive = Cast<UPrimitiveComponent>(Descendant);
+				if (Primitive && !PushedActors.Contains(Primitive->GetOwner()))	// owners in PushedActors carry UE's override already
+				{
+					NewSubtree.Add(Primitive);
+				}
+			}
+		}
+	}
+	for (const TWeakObjectPtr<UPrimitiveComponent>& WeakPrimitive : NewSubtree)
+	{
+		if (UPrimitiveComponent* Primitive = WeakPrimitive.Get())
+		{
+			Primitive->SelectionOverrideDelegate = UPrimitiveComponent::FSelectionOverride::CreateStatic(&FTheatreSelectionBridge::IsInSelectedSubtree);
+			Primitive->PushSelectionToProxy();
+		}
+	}
+	for (const TWeakObjectPtr<UPrimitiveComponent>& WeakPrimitive : SubtreePrims)
+	{
+		UPrimitiveComponent* Primitive = WeakPrimitive.Get();
+		if (Primitive && !NewSubtree.Contains(WeakPrimitive))
+		{
+			if (!PushedActors.Contains(Primitive->GetOwner()))	// else UE's override was just bound on it above: leave it
+			{
+				Primitive->SelectionOverrideDelegate.Unbind();
+			}
+			Primitive->PushSelectionToProxy();
+		}
+	}
+	SubtreePrims = MoveTemp(NewSubtree);
+
 	UE_LOG(LogTheatreSelection, Verbose,
-		TEXT("[selection] reconcile: %d actor(s) selected, pushed proxies for %d actor(s)."),
-		PushedActors.Num(), NumPushed);
+		TEXT("[selection] reconcile: %d actor(s) selected, pushed proxies for %d actor(s), %d attached descendant mesh(es) outlined."),
+		PushedActors.Num(), NumPushed, SubtreePrims.Num());
+}
+
+bool FTheatreSelectionBridge::IsInSelectedSubtree(const UPrimitiveComponent* Primitive)
+{
+	if (!GEditor || !Primitive)
+	{
+		return false;
+	}
+	USelection* SelectedComponents = GEditor->GetSelectedComponents();
+	TSet<const AActor*> OwnersWithSelectedComponents;
+	if (SelectedComponents)
+	{
+		TArray<UActorComponent*> Components;
+		SelectedComponents->GetSelectedObjects<UActorComponent>(Components);
+		for (const UActorComponent* Component : Components)
+		{
+			OwnersWithSelectedComponents.Add(Component ? Component->GetOwner() : nullptr);
+		}
+	}
+	for (const USceneComponent* Component = Primitive; Component; Component = Component->GetAttachParent())
+	{
+		if (SelectedComponents && SelectedComponents->IsSelected(Component))
+		{
+			return true;
+		}
+		const AActor* Owner = Component->GetOwner();
+		if (Owner && Owner->GetRootComponent() == Component && Owner->IsSelected() && !OwnersWithSelectedComponents.Contains(Owner))
+		{
+			return true;
+		}
+	}
+	return false;
 }

@@ -38,7 +38,7 @@ other `--path-form` mixes under other labels; T9 (Linux) = a Linux worker with `
 
 ## The exclusive-create call, and why
 
-`create_exclusive` is `f = open(path, "xb")`, one `write` of the whole record, `flush`, `os.fsync`, `close`.
+`create_exclusive` is showsync's exact call since 1.1 (`open_create_new`: CreateFileW CREATE_NEW, share mode 0, write-through), one `write` of the whole record, `os.fsync`, `close`. 1.0 used `open(path, "xb")` (readers allowed during the write); RUN1 left 334 orphan records with it. Gate O1 reads INVESTIGATE (verdict INCONCLUSIVE) on any name no worker owns.
 CPython maps `"x"` to `O_CREAT|O_EXCL`, which on Windows is `CreateFileW(..., CREATE_NEW)`: the **server** decides
 whether the name exists, with no client-side `exists()` pre-check (a pre-check is exactly the race being tested).
 A refusal is `FileExistsError`. This is the same call doc 111 specifies for the `smb` backend, so a pass is evidence
@@ -84,7 +84,7 @@ counts that worker as a creator of the name (`created=true`) for the exclusivity
    it is under-reported by one LAN hop (about 1 ms); polling is every 50 ms.
 8. **T8a.** Victim and prober rotate between workers. A fourth kill point, `post_fsync` (after the product's own
    fsync, before close), is added to doc 114's three. The child uses `buffering=0` so "after chunk k" is exact; its
-   create call is the same `open("xb")`. T8b's victim is the connected worker whose machine differs from the
+   create call is the same `open_create_new`. T8b's victim is the connected worker whose machine differs from the
    coordinator's (else the last to join); the worker reconnects to the coordinator after the network returns, and
    the result travels over TCP, not the share.
 9. **Workers delete their own T4 temp files** (doc 114 says nothing else is deleted; 4 MiB losers x 200 rounds would

@@ -8,6 +8,7 @@
 
 class AActor;
 class UObject;
+class UPrimitiveComponent;
 class UTypedElementSelectionSet;
 
 /**
@@ -74,6 +75,15 @@ private:
 
 	/** Actors whose proxies we pushed as "selected" last reconcile, so we can clear them. */
 	TSet<TWeakObjectPtr<AActor>> PushedActors;
+
+	/**
+	 * Primitives attached BELOW a selected prim but owned by another actor (a character's skeletal mesh lives on its own actor,
+	 * attached under the slot), carrying our subtree selection override. Kept so they are cleared on the next reconcile.
+	 */
+	TSet<TWeakObjectPtr<UPrimitiveComponent>> SubtreePrims;
+
+	/** Selection override for SubtreePrims: true while the primitive, or any component it is attached under, is selected. */
+	static bool IsInSelectedSubtree(const UPrimitiveComponent* Primitive);
 
 	bool bInitialized = false;
 };

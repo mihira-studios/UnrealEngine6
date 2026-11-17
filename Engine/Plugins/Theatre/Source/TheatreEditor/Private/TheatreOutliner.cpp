@@ -434,8 +434,16 @@ bool STheatreOutliner::RedirectSkeletalMeshActorSelection()
 	TArray<AActor*> Actors;
 	SelectedActors->GetSelectedObjects<AActor>(Actors);
 
-	TArray<AActor*> ToDeselect;
-	TArray<AActor*> ToSelect;
+	// UP TO THE SLOT, BY PRIM PATH, SELECTED THE OUTLINER'S WAY (2026-11-17). The target is the OUTERMOST prim at or above the
+	// asset root that CARRIES A PAYLOAD - the thing the artist placed (hero_1). One actor hop landed on the asset root - measured
+	// on cor sc_05 sh001: "redirected to USD-generated parent 'manny_2' (prim '/world/sc_05/chr/hero_1/manny')" - so the gizmo moved
+	// a prim inside the payload, its write-back put that prim's transform into the shot's edits, and the scene manifest carried it to
+	// every other shot. Climbing ACTORS instead did not reach hero_1 either (same log after the build): the slot is not an actor of
+	// its own. So walk the PRIM path, and select it with SelectGeneratedComponentsAndActors - the exact call an outliner click makes,
+	// which never had this problem. No payload-carrying prim above (an unusual stage) keeps the one-hop parent prim.
+	const UE::FUsdStage& Stage = UsdStageActor->GetUsdStage();
+	TArray<FString> Paths;	// the whole corrected selection, as prim paths
+	bool bRedirected = false;
 	for (AActor* Actor : Actors)
 	{
 		if (!Actor)
@@ -449,46 +457,48 @@ bool STheatreOutliner::RedirectSkeletalMeshActorSelection()
 		// against a live click.
 		TArray<USkeletalMeshComponent*> SkelComps;
 		Actor->GetComponents<USkeletalMeshComponent>(SkelComps);
-		if (SkelComps.Num() == 0)
+		AActor* ParentActor = SkelComps.Num() > 0 ? Actor->GetAttachParentActor() : nullptr;
+		const FString ParentPath = ParentActor ? UsdStageActor->GetSourcePrimPath(ParentActor) : FString();
+		if (ParentPath.IsEmpty())
 		{
+			// Not part of a USD skinned asset: kept as it is (a non-USD actor in a mixed Ctrl-click selection is dropped - the
+			// outliner's selection call addresses prims only).
+			const FString OwnPath = UsdStageActor->GetSourcePrimPath(Actor);
+			if (!OwnPath.IsEmpty())
+			{
+				Paths.AddUnique(OwnPath);
+			}
 			continue;
 		}
 
-		AActor* ParentActor = Actor->GetAttachParentActor();
-		if (!ParentActor)
+		FString SlotPath;
+		if (Stage)
 		{
-			continue;
+			// The OUTERMOST payload-carrying prim, not the nearest: studio assets nest payloads (the dprims manny's asset root
+			// payloads its look layer through the charType variant), so the nearest stopped on hero_1/manny again (2026-11-17 log:
+			// "redirected to prim '/world/sc_05/chr/hero_1/manny' (the slot)"). The slot's payload is the outermost one.
+			for (UE::FUsdPrim Prim = Stage.GetPrimAtPath(UE::FSdfPath(*ParentPath)); Prim && !Prim.IsPseudoRoot(); Prim = Prim.GetParent())
+			{
+				if (Prim.HasAuthoredPayloads())
+				{
+					SlotPath = Prim.GetPrimPath().GetString();	// keep climbing: a payload further up wins
+				}
+			}
 		}
-
-		// ONLY redirect onto a USD-generated parent.
-		if (UsdStageActor->GetSourcePrimPath(ParentActor).IsEmpty())
-		{
-			continue;
-		}
-
-		ToDeselect.Add(Actor);
-		ToSelect.AddUnique(ParentActor);
+		const FString Target = SlotPath.IsEmpty() ? ParentPath : SlotPath;
+		Paths.AddUnique(Target);
+		bRedirected = true;
+		UE_LOG(LogTemp, Display, TEXT("[selection] skeletal-mesh actor '%s' redirected to prim '%s'%s"),
+			*Actor->GetName(), *Target, SlotPath.IsEmpty() ? TEXT(" (no payload-carrying prim above - one-hop parent)") : TEXT(" (the slot)"));
 	}
 
-	if (ToDeselect.Num() == 0)
+	if (!bRedirected)
 	{
 		return false;
 	}
 
 	TGuardValue<bool> RecursionGuard(bRedirectingSkeletalSelection, true);
-
-	const bool bNotify = true;
-	for (AActor* Actor : ToDeselect)
-	{
-		GEditor->SelectActor(Actor, /*bSelected*/ false, bNotify);
-	}
-	for (AActor* Actor : ToSelect)
-	{
-		GEditor->SelectActor(Actor, /*bSelected*/ true, bNotify);
-		UE_LOG(LogTemp, Display, TEXT("[selection] skeletal-mesh actor redirected to USD-generated parent '%s' (prim '%s')"),
-			*Actor->GetName(), *UsdStageActor->GetSourcePrimPath(Actor));
-	}
-
+	STheatreUsdStageImpl::SelectGeneratedComponentsAndActors(UsdStageActor, Paths);
 	return true;
 }
 

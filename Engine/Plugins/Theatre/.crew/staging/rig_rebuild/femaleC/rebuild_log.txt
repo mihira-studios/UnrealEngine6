@@ -1,0 +1,200 @@
+asset femaleC refs imported [] ui unit cm time film up y
+meshes 18 dropped (no skin) 18 influences 78 prefix '' unhandled deformers {}
+joints 95 rig-zero vs bind (cm @2m probe) 2.9143942115009685e-05 skin input->world scale [1.05] orphans ['Root_M'] max shear 0.0
+mesh c_carancule_geo verts 542 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush False
+mesh c_female03_body_geo verts 20875 orig max infl 7 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_hairs_geo verts 9313 orig max infl 9 verts>8 2641 zero-weight verts 0 deltaMush False
+mesh c_lowergums_geo verts 12351 orig max infl 4 verts>8 0 zero-weight verts 0 deltaMush False
+mesh c_lowerteeth_geo verts 3518 orig max infl 4 verts>8 0 zero-weight verts 0 deltaMush False
+mesh c_meniscus_geo verts 1128 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush False
+mesh c_tongue_geo verts 1079 orig max infl 4 verts>8 0 zero-weight verts 0 deltaMush False
+mesh c_uppergums_geo verts 13821 orig max infl 4 verts>8 0 zero-weight verts 0 deltaMush False
+mesh c_upperteeth_geo verts 6070 orig max infl 4 verts>8 0 zero-weight verts 0 deltaMush False
+mesh duptta_geo verts 2726 orig max infl 21 verts>8 1597 zero-weight verts 0 deltaMush False
+mesh l_flops_geo verts 2836 orig max infl 2 verts>8 0 zero-weight verts 0 deltaMush False
+mesh l_iris_geo verts 1218 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush False
+mesh l_sclera_geo verts 1026 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush False
+mesh lower_geo verts 4150 orig max infl 6 verts>8 0 zero-weight verts 0 deltaMush False
+mesh r_flops_geo verts 2836 orig max infl 2 verts>8 0 zero-weight verts 0 deltaMush False
+mesh r_iris_geo verts 1218 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush False
+mesh r_sclera_geo verts 1026 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush False
+mesh upper_cloth_geo verts 8382 orig max infl 25 verts>8 3713 zero-weight verts 0 deltaMush True
+baked c_female03_body_geo {'vertices_solved': 16068, 'seconds': 3.2, 'max_infl': 8}
+baked c_hairs_geo {'vertices_solved': 9040, 'seconds': 2.3, 'max_infl': 8}
+baked duptta_geo {'vertices_solved': 2726, 'seconds': 2.0, 'max_infl': 8}
+baked upper_cloth_geo {'vertices_solved': 8382, 'seconds': 5.2, 'max_infl': 8}
+bake total s 14.9
+pose arms_raised done
+pose knee_bend done
+pose wrist_twist done
+pose spine_bend done
+pose head_turn done
+pose face done
+pose combo done
+SUMMARY c_carancule_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 0.0}
+SUMMARY c_female03_body_geo {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 3.2521, 'pose_max_at': 'combo', 'pose_max_joint': 'Hip_L', 'pose_mean_cm': 0.03621}
+SUMMARY c_hairs_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0399, 'pose_max_at': 'head_turn', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 0.00039}
+SUMMARY c_lowergums_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0078, 'pose_max_at': 'head_turn', 'pose_max_joint': 'Jaw_M', 'pose_mean_cm': 8e-05}
+SUMMARY c_lowerteeth_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0055, 'pose_max_at': 'combo', 'pose_max_joint': 'Jaw_M', 'pose_mean_cm': 6e-05}
+SUMMARY c_meniscus_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 0.0}
+SUMMARY c_tongue_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0065, 'pose_max_at': 'head_turn', 'pose_max_joint': 'Jaw_M', 'pose_mean_cm': 7e-05}
+SUMMARY c_uppergums_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0048, 'pose_max_at': 'combo', 'pose_max_joint': 'Jaw_M', 'pose_mean_cm': 5e-05}
+SUMMARY c_upperteeth_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0053, 'pose_max_at': 'combo', 'pose_max_joint': 'Jaw_M', 'pose_mean_cm': 8e-05}
+SUMMARY duptta_geo {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 3.2, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Root_M', 'pose_mean_cm': 0.01432}
+SUMMARY l_flops_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Toes_L', 'pose_mean_cm': 0.0}
+SUMMARY l_iris_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Eye_L', 'pose_mean_cm': 0.0}
+SUMMARY l_sclera_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Eye_L', 'pose_mean_cm': 0.0}
+SUMMARY lower_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0256, 'pose_max_at': 'combo', 'pose_max_joint': 'Hip_R', 'pose_mean_cm': 0.00012}
+SUMMARY r_flops_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Toes_R', 'pose_mean_cm': 0.0}
+SUMMARY r_iris_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Eye_R', 'pose_mean_cm': 0.0}
+SUMMARY r_sclera_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Eye_R', 'pose_mean_cm': 0.0}
+SUMMARY upper_cloth_geo {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0822, 'pose_max_at': 'knee_bend', 'pose_max_joint': 'HipPart1_R', 'pose_mean_cm': 0.0012}
+removed leftover nodes ['aiImagerDenoiserOidn', 'aiOptions', 'distanceBetweenDL', 'ikRPsolver', 'ikSCsolver', 'ikSplineSolver']
+saved C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\staging\rig_rebuild\femaleC\femaleC_clean.ma
+usd {
+ "skel_roots_raw": [
+  "/femaleC"
+ ],
+ "skeletons_raw": [
+  "/femaleC/root"
+ ],
+ "skeleton_path": "/femaleC/root",
+ "joint_count": 95,
+ "duplicate_leaf_names": [],
+ "bad_identifier_names": [],
+ "rest_transforms_authored": true,
+ "bind_transforms_fixed_unskinned_joints": [
+  "ToesEnd_L",
+  "ToesEnd_R",
+  "EyeEnd_L",
+  "EyeEnd_R",
+  "HeadEnd_M",
+  "JawEnd_M",
+  "PinkyFinger4_L",
+  "RingFinger4_L",
+  "IndexFinger4_L",
+  "MiddleFinger4_L",
+  "ThumbFinger4_L",
+  "PinkyFinger4_R",
+  "RingFinger4_R",
+  "IndexFinger4_R",
+  "MiddleFinger4_R",
+  "ThumbFinger4_R"
+ ],
+ "bind_vs_rest_max_cm_skinned_joints": 0.0,
+ "meshes": {
+  "c_carancule_geo": {
+   "path": "/femaleC/geo/c_carancule_geo",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/femaleC/root"
+   ],
+   "blendshapes": false
+  },
+  "c_hairs_geo": {
+   "path": "/femaleC/geo/c_hairs_geo",
+   "influences_per_vertex": 8,
+   "skel_rel": [
+    "/femaleC/root"
+   ],
+   "blendshapes": false
+  },
+  "c_lowergums_geo": {
+   "path": "/femaleC/geo/c_lowergums_geo",
+   "influences_per_vertex": 4,
+   "skel_rel": [
+    "/femaleC/root"
+   ],
+   "blendshapes": false
+  },
+  "c_lowerteeth_geo": {
+   "path": "/femaleC/geo/c_lowerteeth_geo",
+   "influences_per_vertex": 4,
+   "skel_rel": [
+    "/femaleC/root"
+   ],
+   "blendshapes": false
+  },
+  "c_meniscus_geo": {
+   "path": "/femaleC/geo/c_meniscus_geo",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/femaleC/root"
+   ],
+   "blendshapes": false
+  },
+  "c_tongue_geo": {
+   "path": "/femaleC/geo/c_tongue_geo",
+   "influences_per_vertex": 4,
+   "skel_rel": [
+    "/femaleC/root"
+   ],
+   "blendshapes": false
+  },
+  "c_uppergums_geo": {
+   "path": "/femaleC/geo/c_uppergums_geo",
+   "influences_per_vertex": 4,
+   "skel_rel": [
+    "/femaleC/root"
+   ],
+   "blendshapes": false
+  },
+  "c_upperteeth_geo": {
+   "path": "/femaleC/geo/c_upperteeth_geo",
+   "influences_per_vertex": 4,
+   "skel_rel": [
+    "/femaleC/root"
+   ],
+   "blendshapes": false
+  },
+  "l_flops_geo": {
+   "path": "/femaleC/geo/l_flops_geo",
+   "influences_per_vertex": 2,
+   "skel_rel": [
+    "/femaleC/root"
+   ],
+   "blendshapes": false
+  },
+  "l_iris_geo": {
+   "path": "/femaleC/geo/l_iris_geo",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/femaleC/root"
+   ],
+   "blendshapes": false
+  },
+  "l_sclera_geo": {
+   "path": "/femaleC/geo/l_sclera_geo",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/femaleC/root"
+   ],
+   "blendshapes": false
+  },
+  "lower_geo": {
+   "path": "/femaleC/geo/lower_geo",
+   "influences_per_vertex": 5,
+   "skel_rel": [
+    "/femaleC/root"
+   ],
+   "blendshapes": false
+  },
+  "r_flops_geo": {
+   "path": "/femaleC/geo/r_flops_geo",
+   "influences_per_vertex": 2,
+   "skel_rel": [
+    "/femaleC/root"
+   ],
+   "blendshapes": false
+  },
+  "r_iris_geo": {
+   "path": "/femaleC/geo/r_iris_geo",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/femaleC/root"
+   ],
+   "blendshapes": false
+  },
+  "r_sclera_geo": {
+   "path": "/femaleC/geo/r_sclera_geo",
+   "influences_per

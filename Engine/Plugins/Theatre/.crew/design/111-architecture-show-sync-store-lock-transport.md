@@ -170,7 +170,8 @@ create and write leaves a **torn record**: the file exists, empty or unparseable
 - Torn **lock** generation: shown as "held (record incomplete)". The creator knows it created it (its local journal,
   section 9.5, records the `acquire_id` before the create) and on its next start either completes the record (opens
   the existing file for write — the one sanctioned in-place write, only ever by the proven creator) or writes a
-  `.released` tombstone. Without a journal, a lock admin breaks it.
+  `.released` tombstone. Without a journal, a lock admin breaks it. **Superseded 2026-11-17 (doc 115 section 13):**
+  any acquirer releases a generation still torn after `STALE_BOUND_S`; it is never completed in place.
 - A record that later becomes valid (a slow writer completing it) is handled by the head rule below, not by trying
   to forbid it.
 

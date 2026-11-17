@@ -65,8 +65,10 @@ private:
 	UPROPERTY(VisibleAnywhere, Category="Takes")
 	float TimeOffset = 0.f;
 
-	/** Built by InitFromDiskReadOnly: shown from a DCC anim file on disk, never edited, activated or saved. Transient:
-	 *  such a take lives only in a scene built from USD scene data (transient package). */
+	/** Built by InitFromDiskReadOnly: shown from a DCC anim file on disk; its file, sections and name are never edited
+	 *  and it is never removed or saved. It CAN be activated / deactivated (fix 2026-11-13): that swaps the payload in
+	 *  the shot's lay layer only, never the take file. Transient: such a take lives only in a scene built from USD scene
+	 *  data (transient package). */
 	UPROPERTY(Transient)
 	bool bDiskReadOnly = false;
 
@@ -122,11 +124,31 @@ public:
 	 * machine's uasset does not hold, READ-ONLY. As AddSection's take (one section over the shot, named after the file,
 	 * TakeUsdPath = the file) with AnimationDuration = File.Frames (frames, read from the file; 0 when unknown) and the
 	 * active state USD composes (lay payloads it). Sets state directly: no USD call, no save, nothing on disk changes.
-	 * From then on every edit, activation and removal is refused (IsReadOnlyTake).
+	 * From then on every edit of the take (file, sections, name) and its removal are refused (IsReadOnlyTake);
+	 * activating / deactivating it is allowed (fix 2026-11-13: it only swaps lay's payload, so a prim whose active take
+	 * is a read-only DCC take can be switched to another take and back).
 	 */
 	void InitFromDiskReadOnly(const FTheatreSceneDataAnimFile& File, UTheatreShots* InParentShot, bool bInIsCamera);
 
 	virtual bool IsReadOnlyTake() const override { return bDiskReadOnly; }
+
+	/**
+	 * The length of an animation file in the shot's frames, both ends included: querylib.get_anim_file_length, the ONE
+	 * rule get_scene_data uses for the DCC anim takes InitFromDiskReadOnly shows (the file's start/endTimeCode, else
+	 * its first / last time sample, scaled by shot fps / file time codes per second). ShotLayerPath: any file of the
+	 * shot (its lay layer) - the shot root's rate; empty = the file's own rate. Unset when the file has no time range,
+	 * cannot be opened, or Python fails (logged). Game thread (Python).
+	 */
+	static TOptional<int32> ReadAnimFileFrames(const FString& UsdFilePath, const FString& ShotLayerPath);
+
+	/**
+	 * A take saved before 2026-11-13 by AddSection (the file dialog) has AnimationDuration 0, so GetTakeLength() is 0.
+	 * When the shot loads (UTheatreTimeline::LoadShot -> UTheatreShots::FillMissingAnimTakeLengths) this fills it from
+	 * the file with ReadAnimFileFrames. In memory: no Modify(), no MarkPackageDirty - the value is derived from the
+	 * file, so loading a shot never asks to save it (it is persisted the next time the shot is saved for any other
+	 * reason). No-op for a read-only disk take (already read), a length already set, or no file. True if filled.
+	 */
+	bool FillMissingLengthFromFile();
 
 	/* Change the section name */
 	void ModifyName(FName NewName);

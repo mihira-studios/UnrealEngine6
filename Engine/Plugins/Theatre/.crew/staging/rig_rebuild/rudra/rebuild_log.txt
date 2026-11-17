@@ -1,0 +1,216 @@
+asset rudra refs imported ['P:/gen63a/work/sandbox/Dune/Rig/rudra_arg_v002.mb'] ui unit cm time film up y
+saved localized copy C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\staging\rig_rebuild\rudra\mihira_std_rig_localized.ma
+meshes 17 dropped (no skin) 8 influences 327 prefix 'rudra_arg_v002_' unhandled deformers {}
+joints 341 rig-zero vs bind (cm @2m probe) 1.2766662363258793e-10 skin input->world scale [93.0] orphans ['Root_M'] max shear 0.0
+mesh caruncul verts 542 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh hair_geo verts 35850 orig max infl 2 verts>8 0 zero-weight verts 0 deltaMush True
+mesh l_iris_geo verts 1218 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh l_sclera_geo verts 1026 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh l_shoes_geo verts 4479 orig max infl 2 verts>8 0 zero-weight verts 0 deltaMush True
+mesh m_lowergums_geo verts 12351 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh m_lowerteeth_geo verts 3518 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh m_tongue_geo verts 1079 orig max infl 3 verts>8 0 zero-weight verts 0 deltaMush True
+mesh m_uperteeth_geo verts 6070 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh m_uppergums_geo verts 13821 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh minuscus verts 1128 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh pants_geo verts 7644 orig max infl 3 verts>8 0 zero-weight verts 0 deltaMush True
+mesh r_iris_geo verts 1218 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh r_sclera_geo verts 1026 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh r_shoes_geo verts 4479 orig max infl 2 verts>8 0 zero-weight verts 0 deltaMush True
+mesh rudra_body_geo verts 20875 orig max infl 47 verts>8 1215 zero-weight verts 0 deltaMush True
+mesh shirt_geo verts 3251 orig max infl 6 verts>8 0 zero-weight verts 0 deltaMush True
+baked caruncul {'vertices_solved': 0, 'seconds': 0.0, 'max_infl': 1}
+baked hair_geo {'vertices_solved': 129, 'seconds': 1.0, 'max_infl': 1}
+baked l_iris_geo {'vertices_solved': 0, 'seconds': 0.0, 'max_infl': 1}
+baked l_sclera_geo {'vertices_solved': 0, 'seconds': 0.0, 'max_infl': 1}
+baked l_shoes_geo {'vertices_solved': 1377, 'seconds': 0.3, 'max_infl': 2}
+baked m_lowergums_geo {'vertices_solved': 0, 'seconds': 0.3, 'max_infl': 1}
+baked m_lowerteeth_geo {'vertices_solved': 0, 'seconds': 0.1, 'max_infl': 1}
+baked m_tongue_geo {'vertices_solved': 1075, 'seconds': 0.2, 'max_infl': 3}
+baked m_uperteeth_geo {'vertices_solved': 0, 'seconds': 0.2, 'max_infl': 1}
+baked m_uppergums_geo {'vertices_solved': 0, 'seconds': 0.4, 'max_infl': 1}
+baked minuscus {'vertices_solved': 0, 'seconds': 0.0, 'max_infl': 1}
+baked pants_geo {'vertices_solved': 5636, 'seconds': 0.9, 'max_infl': 5}
+baked r_iris_geo {'vertices_solved': 0, 'seconds': 0.0, 'max_infl': 1}
+baked r_sclera_geo {'vertices_solved': 0, 'seconds': 0.0, 'max_infl': 1}
+baked r_shoes_geo {'vertices_solved': 1597, 'seconds': 0.3, 'max_infl': 2}
+baked rudra_body_geo {'vertices_solved': 16126, 'seconds': 6.9, 'max_infl': 8}
+baked shirt_geo {'vertices_solved': 3180, 'seconds': 0.8, 'max_infl': 8}
+bake total s 19.7
+pose arms_raised done
+pose knee_bend done
+pose wrist_twist done
+pose spine_bend done
+pose head_turn done
+pose face done
+pose combo done
+SUMMARY caruncul {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 0.0}
+SUMMARY hair_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0001, 'pose_max_at': 'spine_bend', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 0.0}
+SUMMARY l_iris_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'EyeJoint_L', 'pose_mean_cm': 0.0}
+SUMMARY l_sclera_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'EyeJoint_L', 'pose_mean_cm': 0.0}
+SUMMARY l_shoes_geo {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.4857, 'pose_max_at': 'knee_bend', 'pose_max_joint': 'KneePart2_L', 'pose_mean_cm': 0.00529}
+SUMMARY m_lowergums_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0002, 'pose_max_at': 'combo', 'pose_max_joint': 'lowerTeethJoint_M', 'pose_mean_cm': 1e-05}
+SUMMARY m_lowerteeth_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'lowerTeethJoint_M', 'pose_mean_cm': 1e-05}
+SUMMARY m_tongue_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Tongue1Joint_M', 'pose_mean_cm': 1e-05}
+SUMMARY m_uperteeth_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'upperTeethJoint_M', 'pose_mean_cm': 0.0}
+SUMMARY m_uppergums_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0001, 'pose_max_at': 'spine_bend', 'pose_max_joint': 'upperTeethJoint_M', 'pose_mean_cm': 0.0}
+SUMMARY minuscus {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0001, 'pose_max_at': 'spine_bend', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 0.0}
+SUMMARY pants_geo {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 2.102, 'pose_max_at': 'knee_bend', 'pose_max_joint': 'Knee_L', 'pose_mean_cm': 0.0291}
+SUMMARY r_iris_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'EyeJoint_R', 'pose_mean_cm': 0.0}
+SUMMARY r_sclera_geo {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'EyeJoint_R', 'pose_mean_cm': 0.0}
+SUMMARY r_shoes_geo {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.5166, 'pose_max_at': 'knee_bend', 'pose_max_joint': 'Ankle_R', 'pose_mean_cm': 0.00533}
+SUMMARY rudra_body_geo {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 2.7008, 'pose_max_at': 'knee_bend', 'pose_max_joint': 'Knee_L', 'pose_mean_cm': 0.02198}
+SUMMARY shirt_geo {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 1.1467, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Shoulder_L', 'pose_mean_cm': 0.05136}
+removed leftover nodes ['aiImagerDenoiserOidn', 'aiOptions', 'distanceBetweenDL', 'ikRPsolver', 'ikSCsolver', 'ikSplineSolver']
+saved C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\staging\rig_rebuild\rudra\rudra_clean.ma
+usd {
+ "skel_roots_raw": [
+  "/rudra"
+ ],
+ "skeletons_raw": [
+  "/rudra/root"
+ ],
+ "skeleton_path": "/rudra/root",
+ "joint_count": 341,
+ "duplicate_leaf_names": [],
+ "bad_identifier_names": [],
+ "rest_transforms_authored": true,
+ "bind_transforms_fixed_unskinned_joints": [
+  "ToesEnd_L",
+  "ToesEnd_R",
+  "HeadEnd_M",
+  "IndexFinger4_L",
+  "MiddleFinger4_L",
+  "PinkyFinger4_L",
+  "RingFinger4_L",
+  "ThumbFinger4_L",
+  "IndexFinger4_R",
+  "MiddleFinger4_R",
+  "PinkyFinger4_R",
+  "RingFinger4_R",
+  "ThumbFinger4_R"
+ ],
+ "bind_vs_rest_max_cm_skinned_joints": 0.0,
+ "meshes": {
+  "caruncul": {
+   "path": "/rudra/geo/caruncul",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "hair_geo": {
+   "path": "/rudra/geo/hair_geo",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "l_iris_geo": {
+   "path": "/rudra/geo/l_iris_geo",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "l_sclera_geo": {
+   "path": "/rudra/geo/l_sclera_geo",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "m_lowergums_geo": {
+   "path": "/rudra/geo/m_lowergums_geo",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "m_lowerteeth_geo": {
+   "path": "/rudra/geo/m_lowerteeth_geo",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "m_tongue_geo": {
+   "path": "/rudra/geo/m_tongue_geo",
+   "influences_per_vertex": 3,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "m_uperteeth_geo": {
+   "path": "/rudra/geo/m_uperteeth_geo",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "m_uppergums_geo": {
+   "path": "/rudra/geo/m_uppergums_geo",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "minuscus": {
+   "path": "/rudra/geo/minuscus",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "r_iris_geo": {
+   "path": "/rudra/geo/r_iris_geo",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "r_sclera_geo": {
+   "path": "/rudra/geo/r_sclera_geo",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "l_shoes_geo": {
+   "path": "/rudra/geo/l_shoes_geo",
+   "influences_per_vertex": 2,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "pants_geo": {
+   "path": "/rudra/geo/pants_geo",
+   "influences_per_vertex": 5,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "r_shoes_geo": {
+   "path": "/rudra/geo/r_shoes_geo",
+   "influences_per_vertex": 2,
+   "skel_rel": [
+    "/rudra/root"
+   ],
+   "blendshapes": false
+  },
+  "rudra_body_geo": {
+   "path": "/rudra/geo/rudra_body_

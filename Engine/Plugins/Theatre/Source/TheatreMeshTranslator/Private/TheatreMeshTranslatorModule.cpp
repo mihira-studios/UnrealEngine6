@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "HAL/IConsoleManager.h"
 #include "Modules/ModuleManager.h"
 
 #if USE_USD_SDK
@@ -28,6 +29,19 @@ public:
         // Ensure the engine's built-in translators are registered before us, so our LIFO
         // registration takes precedence.
         FModuleManager::Get().LoadModule(TEXT("USDSchemas"));
+
+        // Nanite stage meshes keep every triangle in their fallback, so their collision (built from the fallback) is the surface
+        // the viewport draws. Without it a character on the cor sc_05 desert (131k-triangle Nanite tiles) stood on the engine's
+        // reduced fallback and floated over dips / sank into rises. The CVar is a THEATRE edit in USDGeomMeshTranslator.cpp,
+        // registered by USDSchemas (loaded just above). Set before any stage loads; SetByCode: a console command still overrides it.
+        if (IConsoleVariable* FullFallback = IConsoleManager::Get().FindConsoleVariable(TEXT("USD.Nanite.FullFallbackForCollision")))
+        {
+            FullFallback->Set(1, ECVF_SetByCode);
+        }
+        else
+        {
+            UE_LOG(LogTemp, Warning, TEXT("TheatreMeshTranslator: USD.Nanite.FullFallbackForCollision not found - Nanite stage meshes keep the engine's reduced collision (characters may float over / sink into terrain)."));
+        }
 
         // Register the per-source-layer change-epoch listener BEFORE the translator is selectable, so
         // no drop is ever served a hit while the invalidation signal is unregistered (fail-safe: the

@@ -312,9 +312,11 @@ doors unless marked.
 - **Torn generations are never completed in place.** Doc 111 section 5.2 offers "complete it or release it"; only
   release is safe, because two clients can both believe they might own a torn record. A grant is returned only after
   the client saw its own valid record, so no live grant ever rests on a torn one. A torn generation still torn after
-  `STALE_BOUND_S` is tombstoned `.released` by `recover_acquire` (journal path) or by an `acquire` whose own create
-  ended in OutcomeUnknown. A torn generation found by anyone else reads "held (record incomplete)" until its creator
-  recovers or an admin breaks it.
+  `STALE_BOUND_S` is tombstoned `.released` by `recover_acquire` (journal path) or by ANY `acquire` that finds it
+  (it waits `STALE_BOUND_S` once, then releases it and takes the next generation). Lead "go" 2026-11-17, replacing
+  "found by anyone else reads held (record incomplete) until its creator recovers or an admin breaks it": race-spike
+  RUN1 (T3) saw an exclusive create leave an empty name while reporting AlreadyExists (334 of 1000 rounds, Python's
+  `open("xb")`), so no creator knows it is one and only an admin could have freed the unit.
 - **A torn `.broken` means broken but fences nothing.** It blocks the holder's own pre-commit check, but carries no
   `fence_version`. Fencing everything of that generation would retroactively hide versions everyone already fetched.
 - `release` of a broken generation raises `LockLost(state="broken")` instead of writing `.released`: the holder's
@@ -514,3 +516,43 @@ cites section 15. All are two-way doors except where marked.
   committing (CLAUDE.md).
 - `DuplicateObject` drops the transient read-only flag. Only the uasset duplicate path could copy such a take, and that
   path is refused on a read-only scene.
+
+**As built 2026-11-13 (the lead's four fixes; unbuilt, Python tested)**
+
+Supersedes item 10 (every layer shown) and part of item 15 (activation refused) above.
+
+- **Only the export is a take.** In a DCC version folder only `{seq}_{shot}_{prim}_anim_{version}.usd|usda|usdc` counts
+  ({prim} = the take folder, {version} = the version folder; compared case-insensitively). Survey: bb3 on T: (sq01, 23
+  exports) and its local copy (sq01 + sq02, 134 exports) all follow it, lower-case, prim = folder name, letter shots
+  included (`sq01_0070A_chain1_anim_v001.usda`); no other project has DCC anim folders. Strays (local sq01/0010 only:
+  `..._anim_v001__.usda` x2, `__sq01_0010_kattap1_anim_v001.usda`, `test.usda`) are listed per shot in
+  `dcc_anim_ignored` (`file`, `prim_name`, `version`, `reason`) and printed; not a problem record. C++ consumes
+  `dcc_anim_takes` and never filters files itself, so no C++ twin; the new key is ignored by older C++.
+- **Anim take length, one rule.** `querylib.get_anim_file_length(file_path, shot_layer)` (read, agent-refused, so not
+  in `theatre_tools.json`) returns `anim_file_time_range` with the shot root's fps found from any file of the shot.
+  `UTheatreAnimTake::ReadAnimFileFrames` calls it; `AddSection` now sets `AnimationDuration` (FRAMES, inclusive) from it;
+  `UTheatreShots::FillMissingAnimTakeLengths` (from `UTheatreTimeline::LoadShot`) fills takes saved with 0, in memory,
+  no `Modify` / dirty. Covers character, prop and camera anim takes (`UTheatreAnimTake` in both lists). Units documented,
+  nothing renamed: `AnimationDuration` = frames; sidecar `animationDurationSeconds` = seconds (unused for anim takes).
+- **VCam button makes a VCam take.** `SCameraConsoleTimelineBar::OnAddTakeClicked(true)` creates `UTheatreVCamTake`;
+  Controller keeps `AddTakeClass` (viewfinder injects `UTheatreCameraTake`; Blocking's bar hides the take sheet).
+- **Read-only disk takes switch.** `UTheatreAnimTake::SetTakeActiveState` and `UTheatreShots::ActivateTakeForPrim` no
+  longer refuse them; `RemoveTake` and every edit of file / sections / name still refuse. Agent decision: every
+  USD-built timeline is locked read-only (`LockReadOnly`: lay's permission to save is off), and the saving atomics
+  raised on `Save()` after a partial edit, so `load_skel_anim_to_layer` / `unload_skel_anim_from_layer` now swap the
+  payload in memory only when lay may not be saved (nothing written; matches the lock's "edited in memory" contract).
+  Also: an anim take (de)activated with no lay layer open now only flips its flag (was a Python call with an empty
+  path). Not handled: a DCC take on a CAMERA prim (none exist in the data) activates through `import_camera_take`,
+  which writes a new take file and would hit the same save refusal on a locked sequence.
+
+## 17. Lead rulings 2026-11-16 (recorded by the main agent)
+
+- **Waypoint payloads are not exported** (answer to the open one-way door before C1). Waypoint takes are no longer
+  created (doc 118 ruling 1), so C1 writes no waypoint payload layout. Existing waypoint takes stay readable from their
+  uasset only. This removes the payload-layout decision rather than making it.
+- **Lock breaking: Cognito user pool `Imaginarium-prod` (id ending `9l2hfj`).** Not yet named: the GROUP inside that
+  pool whose members may break locks (E2's lock-admin claim, `cognito:groups`). Proposed: a new group
+  `showsync-lock-admin`, so lock breaking is not tied to a group that grants other rights. Until a group is named,
+  nobody can break locks (as before).
+- Still open: doc 117 slices (the quick fix and shot management on format 3), doc 118 (retire the + / import by copy).
+

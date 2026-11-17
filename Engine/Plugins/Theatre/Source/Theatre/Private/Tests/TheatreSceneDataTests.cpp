@@ -390,20 +390,31 @@ bool FTheatreSceneDataDccAnimTest::RunTest(const FString&)
 		TestTrue(TEXT("section id"), Section.SectionId.IsValid());
 	});
 
-	// Each refusal logs one warning naming the take as read-only.
-	AddExpectedMessagePlain(TEXT("read-only"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 4);
-	Take->SetTakeActiveState(false);
-	TestTrue(TEXT("deactivation refused"), Take->IsTakeActive());
+	// Editing the take itself is refused: each refusal logs one warning naming the take as read-only.
+	AddExpectedMessagePlain(TEXT("read-only"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2);
 	TestEqual(TEXT("adding a section refused"), Take->AddSection(), static_cast<int32>(INDEX_NONE));
 	Shot->RemoveTake(Take);
 	TestTrue(TEXT("removal refused"), Shot->ActorTakes.Contains(Take));
+	TestFalse(TEXT("fill-on-load never touches a disk take (its length came from the file)"), Take->FillMissingLengthFromFile());
 	UTheatreAnimTake* Inactive = NewObject<UTheatreAnimTake>(Shot, NAME_None, RF_Transient);
 	Inactive->InitFromDiskReadOnly(Sh010->DccAnimTakes[1], Shot, false);
 	Shot->ActorTakes.Add(Inactive);
 	TestFalse(TEXT("v002 is not payloaded: inactive"), Inactive->IsTakeActive());
 	TestEqual(TEXT("no time range in the file: length 0"), Inactive->GetTakeLength(), 0);
-	Shot->ActivateTakeForPrim(Inactive, Crate);
-	TestFalse(TEXT("activating a read-only take is refused"), Inactive->IsTakeActive());
+
+	// Fix 2026-11-13 (lead): (de)activating a read-only disk take is allowed - it only swaps lay's payload - so the prim
+	// can be switched off it and back. This shot has no stage (no lay layer), so nothing is authored: one warning each.
+	// (Through UTheatreShots::ActivateTakeForPrim the same calls run, then SaveShot, which this transient shot skips.)
+	AddExpectedMessagePlain(TEXT("the shot has no layout layer open"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 4);
+	Take->SetTakeActiveState(false);
+	TestFalse(TEXT("deactivating a read-only take is allowed"), Take->IsTakeActive());
+	Inactive->SetTakeActiveState(true);
+	TestTrue(TEXT("activating a read-only take is allowed"), Inactive->IsTakeActive());
+	Inactive->SetTakeActiveState(false);
+	Take->SetTakeActiveState(true);
+	TestTrue(TEXT("and back"), Take->IsTakeActive() && !Inactive->IsTakeActive());
+	TestTrue(TEXT("still read-only"), Take->IsReadOnlyTake() && Inactive->IsReadOnlyTake());
+	TestEqual(TEXT("its file is unchanged"), Take->GetTakeUsdPath(), Sh010->DccAnimTakes[0].File);
 	return true;
 }
 

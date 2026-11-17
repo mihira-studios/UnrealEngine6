@@ -17,8 +17,8 @@ Set-Location C:\dev\python\theatre_py
 ```
 
 **Pass looks like this:**
-- First command: `67 passed`.
-- Second command: `3286 passed`, 1 failed: `test_blockout_style.py` (`amsterdam_canal_house.json` has CRLF line endings; a checkout line-ending issue, not code).
+- First command: `70 passed`.
+- Second command: `3307 passed`, 1 failed: `test_blockout_style.py` (`amsterdam_canal_house.json` has CRLF line endings; a checkout line-ending issue, not code).
 
 The 8 earlier failures were stale tests, and they were updated on 2026-11-12 to match the lead's intended behaviour:
 - the first add of a light or camera writes master;
@@ -46,6 +46,9 @@ Set-Location C:\dev\python\showsync
 ---
 
 ## Block 3: self-check of the race-test script
+
+**Done for you 2026-11-17 on smb_race 1.1: SELFTEST PASSED (17/17 checks). Skip it.**
+Blocks 1-2 are unaffected except showsync's lock fix, whose suite Claude also ran: 339 passed, 126 skipped.
 
 Runs on this machine against a local temp folder and takes about 50 seconds. It shows the script works; it is not
 evidence about the NAS.
@@ -86,10 +89,21 @@ Automation RunTests Theatre.SceneFormat
 
 ### 4c. In the editor
 
-1. Open `C:/scratch/a0/sc_02/sc_02_scene.usda` as the scene root.
-2. Close it, then open it again through a shot root.
-3. Reload the level.
-4. Open it in the USD Stage editor.
+Theatre's Open only opens the scene your launch context names, and Theatre.exe has no USD Stage editor, so open
+the scratch copy from the console (this is the stage actor's own SetRootLayer, what the USD Stage editor's Open does):
+
+```
+py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/open_stage_root.py" C:/scratch/a0/sc_02/sc_02_scene.usda
+```
+
+Then:
+1. Open a shot root the same way:
+
+```
+py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/open_stage_root.py" C:/scratch/a0/sc_02/sh001/sc_02_sh001.usda
+```
+
+2. Reload the level.
 
 **Pass looks like this, each time:**
 - A persistent red notice: "This scene was made with a newer Theatre (format 3, this build reads up to 2). It is open
@@ -128,12 +142,21 @@ Open the real `C:/projects/cor/publish/sequences/sc_02/sc_02_scene.usda`.
 
 ## Block 5: race test on T: (doc 114; this decides whether v1 needs the lock service)
 
-You need two machines on `T:`. Do these in order. The optional DFS, network-drop and Linux sittings are in
-`.crew/scripts/sync_spike/RUNSHEET.md`.
+Two machines on `T:`. **Machine A = your laptop. Machine B = a Windows Sandbox on the same laptop** (2026-11-16), started
+from `.crew\scripts\sync_spike\sandbox\machine_b.wsb`. Do these in order. The optional DFS, network-drop and Linux sittings
+are in `.crew/scripts/sync_spike/RUNSHEET.md`.
 
-### 5a. Both machines, once
+Limits of a sandbox as machine B: the NAS sees both machines on the laptop's IP (the sandbox is NAT'ed), and both share
+one network card, so the stale-read bound (V1 / S3) comes out optimistic. Create / rename (S1, S2, B1) are decided on the
+NAS and stay valid. Before a TRUSTED_OK drops the lock service from v1, repeat 5d once with a real second desk machine.
 
-On machine B, copy `smb_race.py` across first, then run only the first and third lines.
+**RUN2 (2026-11-17) replaces RUN1.** RUN1 (16 Nov, smb_race 1.0, drive letter only) tested Python's `open("xb")`,
+not showsync's create call, and left 334 empty records nobody owned in T3 (evidence: `.crew\spikes\114\RUN1\`).
+smb_race 1.1 makes showsync's exact call and gates on orphans (O1). Start again from 5a: the laptop runs a COPY of the
+script, so 5a must be re-done (`--version` must print `smb_race 1.1`). If the sandbox is still open it already sees
+1.1 (its folder is the repo); paste the 5c `env` line (RUN2) into it instead of restarting it.
+
+### 5a. Machine A (laptop), normal PowerShell, once
 
 ```powershell
 New-Item -ItemType Directory -Force -Path "C:\theatre_sync_spike" | Out-Null
@@ -141,64 +164,118 @@ Copy-Item -Force "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\scripts\sync_
 & "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" --version
 ```
 
-### 5b. Machine A, admin PowerShell, once
+### 5b. Machine A (laptop), admin PowerShell, once
+
+`-Profile Any`: the sandbox reaches the laptop through Hyper-V's virtual network, which Windows classes as Public.
 
 ```powershell
-New-NetFirewallRule -DisplayName "theatre sync spike 47811" -Direction Inbound -Protocol TCP -LocalPort 47811 -Action Allow -Profile Domain,Private
+Remove-NetFirewallRule -DisplayName "theatre sync spike 47811" -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName "theatre sync spike 47811" -Direction Inbound -Protocol TCP -LocalPort 47811 -Action Allow -Profile Any
 ```
 
-### 5c. Both machines, admin PowerShell (a few minutes)
+### 5c. Machine A (laptop), admin PowerShell (a few minutes)
+
+An admin window does not see drives mapped in your normal session, so map `T:` in it first (no password on the
+domain; `/persistent:no` = gone when this window closes, your own mapping is untouched).
 
 ```powershell
-& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" env --root "T:\_theatre_sync_spike" --run RUN1
+if (-not (Test-Path T:\)) { net use T: \\nas01\TheatreSandbox /persistent:no }
+net use T:
+& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" env --root "T:\_theatre_sync_spike" --run RUN2
+"env exit code: $LASTEXITCODE"
 ```
 
-### 5d. Sitting 1: drive letter on both machines (20-30 minutes)
+### 5c-B. Machine B: start the sandbox (it does its own 5a and 5c)
+
+**Do not start Windows Sandbox from the Start menu**: that one has no Python and no script. Double-click this file on
+the laptop (or paste the line into PowerShell):
+
+```powershell
+Start-Process "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\scripts\sync_spike\sandbox\machine_b.wsb"
+```
+
+A PowerShell window opens inside the sandbox by itself and:
+1. maps `T:`: type your domain login `MVLHQ\<you>` and your password when asked (the sandbox is not on the domain);
+2. prints the `smb_race` version (machine B's 5a; nothing to copy: the script is already at `C:\theatre_sync_spike`,
+   read-only);
+3. runs `env` (machine B's 5c, a few minutes).
+
+**Pass looks like this:** a version line, `env exit code: 0`, then `machine B is ready` in green. Keep that window: it
+is where every "Machine B" line below is pasted. **Keep the sandbox open until 5g is done**: closing it wipes it,
+including the `T:` mapping. If the window never appeared, run this inside the sandbox:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\theatre_sync_spike\sandbox\setup_machine_b.ps1
+```
+
+If `C:\theatre_sync_spike` does not exist inside the sandbox, it was not started from `machine_b.wsb`: close it and
+start it again with the line above.
+
+### 5d. Sitting 1: drive letter on both machines (about 2 hours)
+
+Measured in RUN1: 1 h 46 min. T3's first ~475 rounds take ~10 s each (Windows' SMB directory cache,
+DirectoryCacheLifetime 10 s: after a machine lists the folder it answers "not found" for a file the other machine just
+created until the cache expires); past ~500 files the listing outgrows the 64 KB cache (DirectoryCacheEntrySizeMax),
+and the rest take ~0.1 s. Not a hang. 5e takes about 1 h 40 min, 5f about 1 h 10 min; they can run back to back.
+Do not change the cache settings on either machine: artists' machines have the defaults, which is what is measured.
 
 Run the three commands in three separate windows, coordinator first.
 
 ```powershell
 # Machine A, window 1 (coordinator)
-& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" coord --root "T:\_theatre_sync_spike" --run RUN1 --label drive --workers 2 --tests t1,t2,t3,t4a,t4b,t5,t6,t8a --rounds 1000 --port 47811
+& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" coord --root "T:\_theatre_sync_spike" --run RUN2 --label drive --workers 2 --tests t1,t2,t3,t4a,t4b,t5,t6,t8a --rounds 1000 --port 47811
 ```
 ```powershell
 # Machine A, window 2 (worker)
-& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" worker --root "T:\_theatre_sync_spike" --run RUN1 --label drive --path-form drive
+& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" worker --root "T:\_theatre_sync_spike" --run RUN2 --label drive --path-form drive
 ```
 ```powershell
 # Machine B (worker)
-& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" worker --root "T:\_theatre_sync_spike" --run RUN1 --label drive --path-form drive
+& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" worker --root "T:\_theatre_sync_spike" --run RUN2 --label drive --path-form drive
 ```
+
+**5d result (RUN2, 2026-11-17 11:43): done.** S1 S2 S3 B1 E1 safe: 0 multi-winner, 0 multi-creator, 0 forks, 0 second
+creates after a kill. Verdict INCONCLUSIVE only for (a) coverage, which 5e and 5f fill, and (b) O1 = 200 empty orphans in T3,
+all in contested rounds after the folder outgrew the client's directory cache (one before round 500). In each one the loser's
+create took ~15 ms instead of ~1 ms and reported AlreadyExists on a name it had in fact created, while the winner probed it.
+Mechanism unproven; share mode 0 did not remove it (RUN1: 334). **O1 ruled ACCEPTED (main agent, 2026-11-17; lead may overrule):**
+the orphan is always empty and never owned, and showsync waits stale_bound_s before burning it (store/commit.py, store/_create.py)
+or tombstoning it (locks/generations.py), so it costs a 30 s stall on a same-instant collision, never a second owner. The final
+summary will still print INCONCLUSIVE because of O1: read it as "decided" if S1 passes once 5e and 5f have run.
 
 ### 5e. Sitting 2: UNC paths on both machines
 
 ```powershell
 # Machine A, window 1
-& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" coord --root "T:\_theatre_sync_spike" --run RUN1 --label unc --workers 2 --tests t1,t3,t5 --rounds 1000 --port 47811
+& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" coord --root "T:\_theatre_sync_spike" --run RUN2 --label unc --workers 2 --tests t1,t3,t5 --rounds 1000 --port 47811
 ```
 ```powershell
 # Machine A, window 2
-& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" worker --root "T:\_theatre_sync_spike" --run RUN1 --label unc --path-form unc
+& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" worker --root "T:\_theatre_sync_spike" --run RUN2 --label unc --path-form unc
 ```
 ```powershell
 # Machine B
-& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" worker --root "T:\_theatre_sync_spike" --run RUN1 --label unc --path-form unc
+& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" worker --root "T:\_theatre_sync_spike" --run RUN2 --label unc --path-form unc
 ```
 
 ### 5f. Sitting 3: machine A by drive letter, machine B by UNC
 
 ```powershell
 # Machine A, window 1
-& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" coord --root "T:\_theatre_sync_spike" --run RUN1 --label mixed --workers 2 --tests t1,t3 --rounds 1000 --port 47811
+& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" coord --root "T:\_theatre_sync_spike" --run RUN2 --label mixed --workers 2 --tests t1,t3 --rounds 1000 --port 47811
 ```
 ```powershell
 # Machine A, window 2
-& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" worker --root "T:\_theatre_sync_spike" --run RUN1 --label mixed --path-form drive
+& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" worker --root "T:\_theatre_sync_spike" --run RUN2 --label mixed --path-form drive
 ```
 ```powershell
 # Machine B
-& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" worker --root "T:\_theatre_sync_spike" --run RUN1 --label mixed --path-form unc
+& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" worker --root "T:\_theatre_sync_spike" --run RUN2 --label mixed --path-form unc
 ```
+
+In each sitting: start window 1 (coordinator) then window 2 on the laptop, then paste the "Machine B" line into
+the sandbox's PowerShell window. A worker stuck on `waiting for the coordinator ...` = the firewall (5b) or a domain
+policy ignoring local firewall rules: tell Claude.
 
 If any worker shows 0 wins in t1 or t3, the race was not actually exercised. Re-run that sitting with `--jitter-ms 10`
 added to its worker lines.
@@ -206,10 +283,10 @@ added to its worker lines.
 ### 5g. Machine A: read the verdict and copy the results into the repo
 
 ```powershell
-& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" report --root "T:\_theatre_sync_spike" --run RUN1
+& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" report --root "T:\_theatre_sync_spike" --run RUN2
 "report exit code: $LASTEXITCODE"
-New-Item -ItemType Directory -Force -Path "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\spikes\114\RUN1" | Out-Null
-Copy-Item -Force "T:\_theatre_sync_spike\RUN1\summary.json","T:\_theatre_sync_spike\RUN1\env-*.json" "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\spikes\114\RUN1\"
+New-Item -ItemType Directory -Force -Path "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\spikes\114\RUN2" | Out-Null
+Copy-Item -Force "T:\_theatre_sync_spike\RUN2\summary.json","T:\_theatre_sync_spike\RUN2\env-*.json" "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\spikes\114\RUN2\"
 ```
 
 **What the exit code means:**
@@ -224,7 +301,7 @@ If the only reason given is E1 (Offline Files / DFS), ask the NAS admin to confi
 and that it has a single DFS target. Then run:
 
 ```powershell
-& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" report --root "T:\_theatre_sync_spike" --run RUN1 --e1 pass --e1-note "CachingMode None, single DFS target, confirmed by <admin name> <date>"
+& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" report --root "T:\_theatre_sync_spike" --run RUN2 --e1 pass --e1-note "CachingMode None, single DFS target, confirmed by <admin name> <date>"
 ```
 
 ---
@@ -279,6 +356,7 @@ question block 5 answers across machines.
 
 ```powershell
 & "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" cleanup --root "T:\_theatre_sync_spike" --run RUN1 --yes
+& "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" cleanup --root "T:\_theatre_sync_spike" --run RUN2 --yes
 Remove-Item -Recurse -Force "T:\_showsync_contract"
 Remove-NetFirewallRule -DisplayName "theatre sync spike 47811"
 ```
@@ -304,7 +382,8 @@ Set-Location C:\dev\python\theatre_py
 & C:\Python\Python313\python.exe -m pytest -q -p no:cacheprovider tests/test_scene_format_guard.py tests/test_scene_data.py
 ```
 
-**Pass looks like this:** `67 passed` (block 1's 52, the 3 preview tests and the 12 tests for the 2026-11-13 rulings).
+**Pass looks like this:** `70 passed` (the same command as block 1; includes the 2026-11-13 rulings and the
+export-name filter for Maya takes).
 
 ### 8b. Shell: a scratch copy of sc_02 stamped format 3, with a sidecar (the real scene is not touched)
 
@@ -312,6 +391,9 @@ Set-Location C:\dev\python\theatre_py
 Remove-Item -Recurse -Force C:\scratch\c2 -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force C:\scratch\c2 | Out-Null
 Copy-Item -Recurse C:\projects\cor\publish\sequences\sc_02 C:\scratch\c2\sc_02
+# the scene's asset paths are relative (../../../props/...): from C:\scratch\c2\sc_02\master they land in C:\scratch,
+# so link C:\scratch\characters, \props, \environments to the real publish folders (links only; read, never written)
+foreach ($d in 'characters','props','environments') { if (-not (Test-Path C:\scratch\$d)) { New-Item -ItemType Junction -Path C:\scratch\$d -Target C:\projects\cor\publish\$d | Out-Null } }
 Remove-Item -Force C:\scratch\c2\sc_02\sc_02_theatre.usda -ErrorAction SilentlyContinue
 $m = "C:\scratch\c2\sc_02\master\sc_02_master.usda"
 (Get-Content $m -Raw) -replace '"theatre:sceneFormat" = 2', '"theatre:sceneFormat" = 3' | Set-Content $m -NoNewline
@@ -336,11 +418,15 @@ exist only in this scratch copy.
 ```
 Automation RunTests Theatre.SceneData
 Automation RunTests Theatre.SceneFormat
+Automation RunTests Theatre.AnimTake.LengthFromFile
 ```
 
 **Pass looks like this:** eight `Theatre.SceneData` tests pass (`Paths`, `Parse`, `ShotList`, `Mapping`,
 `DisplayActive`, `Diff`, `Divergence`, `DccAnimTakes`), and both `Theatre.SceneFormat` tests still pass.
-`DccAnimTakes` logs four expected `read-only` warnings (they are declared in the test, so they do not fail it).
+`DccAnimTakes` logs expected warnings (`read-only` x2, `the shot has no layout layer open` x4); they are declared in
+the test, so they do not fail it. Since 2026-11-13 it also checks that a Maya take can be switched off and on again
+while adding a section to it or removing it is still refused. `Theatre.AnimTake.LengthFromFile` passes (it writes two
+small .usda files to the automation temp folder and reads their length in frames).
 
 ### 8d. Editor: control - a real scene behaves exactly as before
 
@@ -352,7 +438,11 @@ sidecar = one file check, no Python call).
 
 ### 8e. Editor: the scratch copy without the preview - still the uassets
 
-Open `C:/scratch/c2/sc_02/sc_02_scene.usda` as the scene root, then enter Shot Design.
+Open the scratch copy as the scene root, then enter Shot Design:
+
+```
+py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/open_stage_root.py" C:/scratch/c2/sc_02/sc_02_scene.usda
+```
 
 **Pass looks like this:**
 - A0's red READ-ONLY notice ("made with a newer Theatre (format 3 ...)"), as in block 4.
@@ -418,4 +508,48 @@ their timestamps (the read path never saves them).
 
 ```powershell
 Remove-Item -Recurse -Force C:\scratch\c2
+foreach ($d in 'characters','props','environments') { cmd /c rmdir C:\scratch\$d }
 ```
+
+Remove the links with `rmdir` exactly as above. Never `Remove-Item -Recurse` a link: Windows PowerShell 5.1 follows it
+and deletes the real publish folder's contents.
+
+---
+
+## Block 9: the 2026-11-13 fixes, after you build
+
+Uses the same build as blocks 4 and 8. **Run 9d while block 8's scratch copy is open with the preview on (8f), before
+8g and 8h.**
+
+### 9a. Add Shot in a scene with one shot (the `BeginSceneDraft` fix)
+
+In a cor scene that has exactly one shot (never bb3 sq01): open the scene, Add Shot, fill the dialog, Create.
+
+**Pass looks like this:** the dialog closes, a second shot appears on the scene timeline, and the timeline stays on
+the scene. Before the fix the dialog closed and the existing shot opened, with no error.
+
+### 9b. Camera Console: the VCam button
+
+Open a shot, open the Camera Console on a camera, take sheet, click **VCam**.
+
+**Pass looks like this:** the new take row has the VCam icon and opens a VCam session when recorded. Before the fix it
+made a Controller take.
+
+### 9c. Anim take lengths
+
+1. Open a shot that has an anim take added with the timeline's file dialog before 2026-11-13.
+2. Add a new anim take with the file dialog in any cor shot.
+
+**Pass looks like this:** step 1 logs `UTheatreShots::FillMissingAnimTakeLengths: ... read from their files`, the take
+shows its real length, and the shot is NOT marked unsaved. Step 2 shows the file's length in frames at once.
+
+### 9d. Switching away from a Maya take (scratch copy from block 8, preview on)
+
+In sh001 of `C:\scratch\c2\sc_02`, character `scaler_1` has the read-only Maya take `anim v001` (made by 8b):
+
+1. Make `anim v001` active (eye icon), then make the character's previous take active again.
+2. Try to delete `anim v001`.
+
+**Pass looks like this:** both switches work; each logs `... switched in memory only, nothing written` (a timeline
+built from USD is read-only in this build, so a switch is not saved and is gone on reload - expected for now).
+Delete is refused with a `read-only` warning. 8g afterwards must still show nothing written.

@@ -1,0 +1,116 @@
+{
+ "dfs_suspected": false,
+ "dfsutil_pktinfo": "unknown - dfsutil not installed; ask the NAS admin",
+ "format": 1,
+ "lanman_workstation": {
+  "DirectoryCacheEntriesMax": "absent (Windows default: 10 s dir / 10 s file-info / 5 s not-found)",
+  "DirectoryCacheLifetime": "absent (Windows default: 10 s dir / 10 s file-info / 5 s not-found)",
+  "FileInfoCacheEntriesMax": "absent (Windows default: 10 s dir / 10 s file-info / 5 s not-found)",
+  "FileInfoCacheLifetime": "absent (Windows default: 10 s dir / 10 s file-info / 5 s not-found)",
+  "FileNotFoundCacheEntriesMax": "absent (Windows default: 10 s dir / 10 s file-info / 5 s not-found)",
+  "FileNotFoundCacheLifetime": "absent (Windows default: 10 s dir / 10 s file-info / 5 s not-found)"
+ },
+ "machine": "mvllpt04",
+ "needs_nas_admin": "Windows server: Get-SmbServerConfiguration | Format-List *; Get-SmbShare -Name <share> | Format-List * (CachingMode, ContinuouslyAvailable); Get-DfsnFolderTarget. Samba: smbd -V; testparm -s; df -T on the share path; vendor/model/firmware; snapshot schedule. Paste into <run>\\nas-settings.txt",
+ "net_use": "New connections will be remembered.\n\n\nStatus       Local     Remote                    Network\n\n-------------------------------------------------------------------------------\nOK           T:        \\\\nas01\\TheatreSandbox    Microsoft Windows Network\nThe command completed successfully.",
+ "offline_files_enabled": false,
+ "offline_files_raw": {
+  "Active": false,
+  "Enabled": false,
+  "Locked": null
+ },
+ "platform": "Windows-11-10.0.26300-SP0",
+ "platform_family": "windows",
+ "python": "3.13.11 (tags/v3.13.11:6278944, Dec  5 2025, 16:26:58) [MSC v.1944 64 bit (AMD64)]",
+ "root": "T:\\_theatre_sync_spike",
+ "run": "RUN1",
+ "smb_connections": [
+  {
+   "ContinuouslyAvailable": false,
+   "Credential": "MVLHQ.MIHIRALABS.COM\\mukundd",
+   "Dialect": "3.1.1",
+   "Encrypted": false,
+   "NumOpens": 1,
+   "Redirected": false,
+   "ServerName": "nas01",
+   "ShareName": "devs",
+   "Signed": false,
+   "UserName": "MVLHQ\\mukundd"
+  },
+  {
+   "ContinuouslyAvailable": false,
+   "Credential": "MVLHQ.MIHIRALABS.COM\\mukundd",
+   "Dialect": "3.1.1",
+   "Encrypted": false,
+   "NumOpens": 0,
+   "Redirected": false,
+   "ServerName": "nas01",
+   "ShareName": "IPC$",
+   "Signed": false,
+   "UserName": "MVLHQ\\mukundd"
+  },
+  {
+   "ContinuouslyAvailable": false,
+   "Credential": "MVLHQ.MIHIRALABS.COM\\mukundd",
+   "Dialect": "3.1.1",
+   "Encrypted": false,
+   "NumOpens": 1,
+   "Redirected": false,
+   "ServerName": "nas01",
+   "ShareName": "jobs",
+   "Signed": false,
+   "UserName": "MVLHQ\\mukundd"
+  },
+  {
+   "ContinuouslyAvailable": false,
+   "Credential": "MVLHQ.MIHIRALABS.COM\\mukundd",
+   "Dialect": "3.1.1",
+   "Encrypted": false,
+   "NumOpens": 1,
+   "Redirected": false,
+   "ServerName": "nas01",
+   "ShareName": "TheatreSandbox",
+   "Signed": false,
+   "UserName": "MVLHQ\\mukundd"
+  },
+  {
+   "ContinuouslyAvailable": false,
+   "Credential": "MVLHQ.MIHIRALABS.COM\\mukundd",
+   "Dialect": "3.1.1",
+   "Encrypted": false,
+   "NumOpens": 1,
+   "Redirected": false,
+   "ServerName": "nas02",
+   "ShareName": "jobs",
+   "Signed": false,
+   "UserName": "MVLHQ\\mukundd"
+  },
+  {
+   "ContinuouslyAvailable": false,
+   "Credential": "MVLHQ.MIHIRALABS.COM\\mukundd",
+   "Dialect": "3.1.1",
+   "Encrypted": false,
+   "NumOpens": 1,
+   "Redirected": false,
+   "ServerName": "nas02",
+   "ShareName": "profiles",
+   "Signed": false,
+   "UserName": "MVLHQ\\mukundd"
+  }
+ ],
+ "smb_mapping": {
+  "LocalPath": "T:",
+  "RemotePath": "\\\\nas01\\TheatreSandbox",
+  "Status": 0
+ },
+ "tool": "smb_race 1.0",
+ "unc_of_root": "\\\\nas01\\TheatreSandbox\\_theatre_sync_spike",
+ "utc": "2026-11-16T08:59:22Z",
+ "windows_version": [
+  10,
+  0,
+  26300,
+  2,
+  ""
+ ]
+}

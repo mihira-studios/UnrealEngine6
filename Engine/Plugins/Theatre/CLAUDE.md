@@ -169,7 +169,9 @@ was active, then silently replaying the old animation once the take was removed.
 - **One transform convention: translate / orient / scale** (lead 2026-11-04, "do all three"). A drag of a STATIC prim also goes
   through the hook: the stock write-back runs (matrix + visibility), then `RewriteStockMatrixAsTrs` replaces the matrix on the edit
   target with `[translate, orient, scale]` from the component's own FTransform, kept only if it rebuilds the stock matrix (else the
-  matrix stays, logged); gprims (Cube, ...) stay stock. A prim the scene manifest lists (animated in some shot) keeps the matrix
+  matrix stays, logged); gprims (Cube, ...) stay stock. Unchanged transform = nothing authored (2026-11-17; only a changed
+  visibility is written): the stock path used to re-author the full transform + visibility on an undo / cancel / no-op property
+  event, which put the manny asset root's own transform into cor sc_05 sh001's edits. A prim the scene manifest lists (animated in some shot) keeps the matrix
   ONLY when master's own order lists one (2026-11-05; else every Record had to upgrade it and the take read STALE after recording). `primlib.add_asset` declares a default identity `xformOp:orient` in MASTER
   (`_declare_master_orient`): the scene view (master + clips) takes its op ORDER from master only, so an op master does not list is
   dropped there (a prop take's rotation was). Existing data: `stagelib.upgrade_scene_format` (scene format 1 -> 2, next section),
@@ -753,6 +755,23 @@ Third-party Python packages (requests, numpy, dateutil, etc.) are bundled in `Co
     `locked_*_version`, which live in the `user_prompts` / `locked_concepts` /
     `locked_perspectives` TABLES, not on `assets`. A POST through it inserts the row and *then*
     500s on the read-back. Use the `assets_core` alias instead, which reads only real columns.
+- **Nanite stage meshes collide at full resolution** (2026-11-16): UE builds a Nanite mesh's complex collision from its FALLBACK
+  mesh, which the engine reduces heavily, so characters stood on a coarse surface the viewport does not draw (cor sc_05 desert:
+  131k-triangle tiles, Nanite above the stage actor's `NaniteTriangleThreshold=7500`; floating over dips, sinking into rises).
+  THEATRE edit in `USDImporter/.../USDGeomMeshTranslator.cpp`: CVar `USD.Nanite.FullFallbackForCollision` (engine default 0; hashed
+  only when on) keeps 100% of triangles in the fallback of a Nanite mesh WITH collision; `TheatreMeshTranslatorModule` sets it to 1
+  at startup and the memo digest carries `FULLFB=`. The navmesh already read the full-res source mesh (`TheatreNavGeometry.cpp`).
+  Cost: those meshes' fallback is as big as the source (memory), built once per session.
+- **A viewport click on a character selects its SLOT** (2026-11-17, verified on cor sc_05 sh001): UE builds three actors per
+  character (slot `hero_1` with no actor of its own, asset root `hero_1/manny`, skeletal-mesh actor `root`).
+  `STheatreOutliner::RedirectSkeletalMeshActorSelection` walks the PRIM path up to the OUTERMOST payload-carrying prim (assets
+  nest payloads: manny's root payloads its look layer, so "nearest" stops on the asset root) and selects it with
+  `SelectGeneratedComponentsAndActors`, the outliner's own call. Before, one hop selected the asset root inside the payload; a
+  drag / undo then wrote its transform into the shot's edits, and the scene manifest carried it to every other shot
+  (`_manifest_utils.apply_master_defaults` now loads the payloads above declared prims, so such an edit stays in its own shot).
+  Outline: the skeletal mesh is on another actor, so the program's `FTheatreSelectionBridge` outlines every mesh attached BELOW a
+  selected prim (cross-actor descendants, `IsInSelectedSubtree` override); before, only the click's leftover component selection
+  outlined it.
 - **`TheatreUsdOutlinerViewModels`** is the only module with `bUseRTTI = true` in its Build.cs — required because its `Private/` sync layer calls the raw `pxr::` OpenUSD C++ API (which relies on `dynamic_cast`/`typeid`), NOT by any UI framework. Keep pxr includes confined to that module's `Private/`; its `Public/` headers compile against `Core` alone, so no other module inherits the RTTI requirement.
 - **Outliner panels never touch USD directly** — with one known exception: `STheatreOutliner`'s legacy toolbar bridge (`GetSelectedPrims`/`SetSelectedPrims`, UE wrapper reads only, no pxr, no notices) still serves the module-level duplicate/delete path; converging it onto the store's `Request*` ops is ticketed. All stage sync flows USD notices → `TheatreUsdOutlinerViewModels`' single collector/drain → reconciled batches on one store-level delegate. Panels read `FNodeSnapshot` by node ID via a `FTheatreVmBinding`; session-state edits (visibility, payload) go through `Store->SetVisibility/SetPayloadLoaded` (direct C++ in the sync layer), structural edits (add/delete/duplicate/rename) through `Store->Request*` → `theatre_dispatch` Python atomics, notice-confirmed (never optimistic). Do not add stage reads, USD listeners, or locks to panel widgets.
 - **`Sdf`'s layer registry holds only WEAK references** — Theatre's deliberately no-save authoring atomics (`define_prim`, `set_custom_string_attr`, `add_sublayer`, ...) each open a layer, author in memory, and drop the reference, so chaining them lost **every** edit silently, with no exception anywhere (`theatre_py`'s "M3" bug). `stagelib.create_or_open_layer` now **pins** layers for the life of the process (`theatre_py/python/utils/layer_registry.py`): once pinned, every later `Sdf.Layer.FindOrOpen(path)` in that process returns **the same live object**, so chained no-save atomics accumulate on one layer and a single `Save()` persists all of them. **The cost, stated plainly:** a pinned layer will **not** pick up a change made to the file by another process — `layer_registry.reload_pinned` is the supported escape hatch. This is a deliberate trade of visible, recoverable staleness against silent total edit loss.

@@ -54,7 +54,8 @@ public:
 		/** Doc 92 P2: what Play does when the timeline is NOT playing. Unbound (default) = UTheatreTimeline::Play(), today.
 		 *  Pause while playing is never routed here. Blocking binds it to "simulate the dirty take, then play". */
 		SLATE_EVENT(FOnClicked, OnPlayClicked)
-		/** Take class created by the take sheet's Add Take. Null (default) = UTheatreCameraTake. */
+		/** Take class created by the take sheet's Add Take "Controller" button. Null (default) = UTheatreCameraTake. The
+		 *  "VCam" button always creates a UTheatreVCamTake. */
 		SLATE_ARGUMENT(TSubclassOf<UTheatreTakeBase>, AddTakeClass)
 		/** Passed as bIsCamera to UTheatreShots::AddTakeForPrim. Default true (camera take). */
 		SLATE_ARGUMENT(bool, bIsCamera)

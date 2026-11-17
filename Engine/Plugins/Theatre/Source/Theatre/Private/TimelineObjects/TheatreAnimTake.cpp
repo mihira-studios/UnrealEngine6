@@ -12,6 +12,9 @@
 #include "FTheatreAppStyle.h"
 #include "TheatreStatics.h"
 #include "Systems/TheatreUsdHelperFunctions.h"
+#include "Blocking/TheatreGenAnimDispatch.h"
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
 
 #include "DesktopPlatformModule.h"
 #include "IDesktopPlatform.h"
@@ -142,6 +145,9 @@ int32 UTheatreAnimTake::AddSection()
 		Section.SectionLength = ParentShot->ShotDuration;
 		Section.EndFrame = ParentShot->GetEndFrame();
 		Section.AnimationFilePath = UsdFilePath;
+		// FRAMES, read from the file by the rule the disk path uses (ReadAnimFileFrames; was never set, so the take's
+		// length read 0). 0 when the file has no time range.
+		Section.AnimationDuration = static_cast<float>(FMath::Max(ReadAnimFileFrames(UsdFilePath, ParentShot->GetShotLayoutLayerPath()).Get(0), 0));
 		Section.Name = FName(FPaths::GetCleanFilename(UsdFilePath)); //TEXT("Animation");
 		Sections.Add(TInstancedStruct<FTheatreAnimationSection>::Make(Section));
 		SetCurrentSectionId(0);
@@ -200,6 +206,63 @@ int32 UTheatreAnimTake::GetTakeLength()
 		return (int32)Sections[0].GetPtr()->AnimationDuration;
 	
 	return 0;
+}
+
+TOptional<int32> UTheatreAnimTake::ReadAnimFileFrames(const FString& UsdFilePath, const FString& ShotLayerPath)
+{
+	if (UsdFilePath.IsEmpty())
+	{
+		return {};
+	}
+	const TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+	Kwargs->SetStringField(TEXT("file_path"), FPaths::ConvertRelativePathToFull(UsdFilePath));
+	Kwargs->SetStringField(TEXT("shot_layer"), ShotLayerPath);
+	TSharedPtr<FJsonValue> Result;
+	FString Error;
+	const TSharedPtr<FJsonObject>* Obj = nullptr;
+	if (!TheatreGenAnim::CallPython(TEXT("querylib.get_anim_file_length"), Kwargs, Result, Error)
+		|| !Result.IsValid() || !Result->TryGetObject(Obj) || !Obj || !Obj->IsValid())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("UTheatreAnimTake::ReadAnimFileFrames: could not read the length of %s (%s)."),
+			*UsdFilePath, Error.IsEmpty() ? TEXT("no result") : *Error);
+		return {};
+	}
+	int32 Frames = 0;
+	// "frames" is null for a file with no time range (static) or one that cannot be opened.
+	if (!(*Obj)->TryGetNumberField(TEXT("frames"), Frames))
+	{
+		return {};
+	}
+	return Frames;
+}
+
+bool UTheatreAnimTake::FillMissingLengthFromFile()
+{
+	if (bDiskReadOnly || Sections.Num() != 1)
+	{
+		return false;
+	}
+	FTheatreAnimationSection* Section = Sections[0].GetMutablePtr();
+	if (!Section || Section->AnimationDuration > 0.f)
+	{
+		return false;
+	}
+	const FString File = !Section->AnimationFilePath.IsEmpty() ? Section->AnimationFilePath : GetTakeUsdPath();
+	if (File.IsEmpty())
+	{
+		return false;
+	}
+	UTheatreShots* Shot = GetParentShot();
+	const TOptional<int32> Frames = ReadAnimFileFrames(File, Shot ? Shot->GetShotLayoutLayerPath() : FString());
+	if (!Frames.IsSet() || Frames.GetValue() <= 0)
+	{
+		return false;
+	}
+	// Directly: no Modify() / MarkPackageDirty (see the header) - a value derived from the file is not an edit.
+	Section->AnimationDuration = static_cast<float>(Frames.GetValue());
+	UE_LOG(LogTemp, Log, TEXT("UTheatreAnimTake: '%s' on %s had no length; %d frames read from %s (not saved until the shot is)."),
+		*GetTakeName().ToString(), *GetParentPrimPath(), Frames.GetValue(), *File);
+	return true;
 }
 
 bool UTheatreAnimTake::IsTakeEmpty()
@@ -320,10 +383,10 @@ FSlateColor UTheatreAnimTake::GetIconColor() const
 
 void UTheatreAnimTake::SetTakeActiveState(bool bNewActive)
 {
-	if (RefuseIfDiskReadOnly(bNewActive ? TEXT("SetTakeActiveState(activate)") : TEXT("SetTakeActiveState(deactivate)")))
-	{
-		return;
-	}
+	// A read-only disk take (InitFromDiskReadOnly) is NOT refused here (fix 2026-11-13): (de)activation swaps the payload
+	// in the shot's lay layer only - never the take file - so a prim whose active take is a read-only DCC take can be
+	// switched to another take and back. On a sequence locked read-only (every USD-built timeline, where disk takes
+	// live) lay may not be saved: load/unload_skel_anim_* then swap it in memory and write nothing.
 	const FString LayoutLayerPath = GetParentShot()->GetShotLayoutLayerPath();
 	if (bNewActive)
 	{
@@ -336,6 +399,14 @@ void UTheatreAnimTake::SetTakeActiveState(bool bNewActive)
 		}
 
 		Super::SetTakeActiveState(bNewActive);
+		if (LayoutLayerPath.IsEmpty())
+		{
+			// No stage / no lay for this shot (a shot that is not loaded): nothing to author into. Was a Python call with
+			// an empty layer path.
+			UE_LOG(LogTemp, Warning, TEXT("UTheatreAnimTake::SetTakeActiveState: '%s' on %s: the shot has no layout layer open; flagged active, nothing authored."),
+				*GetTakeName().ToString(), *ParentPrimPath);
+			return;
+		}
 
 		// Load = swap-in: load_skel_anim_to_layer clears any prior payload on
 		// the leaf and adds this one (target_prim_path=/Animation). For camera
@@ -350,6 +421,12 @@ void UTheatreAnimTake::SetTakeActiveState(bool bNewActive)
 	{
 		// Deactivation always calls Super regardless of guard state.
 		Super::SetTakeActiveState(bNewActive);
+		if (LayoutLayerPath.IsEmpty())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("UTheatreAnimTake::SetTakeActiveState: '%s' on %s: the shot has no layout layer open; flagged inactive, nothing authored."),
+				*GetTakeName().ToString(), *ParentPrimPath);
+			return;
+		}
 		UTheatreStatics::UnloadAnimationFromLayer(LayoutLayerPath, ParentPrimPath, LastImportedTakeFilePath);
 	}
 }

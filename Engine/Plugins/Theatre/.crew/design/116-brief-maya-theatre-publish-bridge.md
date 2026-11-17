@@ -1,6 +1,7 @@
 # Brief: Maya → Theatre Publish Bridge
 
-Status: BRIEF (ideation converged 2026-11-12). ON HOLD by the lead — not handed to the orchestrator yet.
+Status: **SUPERSEDED 2026-11-13 by doc 119** (`119-brief-maya-previz-export.md`) — the lead scratched this design
+and restarted from "artists stay out of the pipeline for previz". Kept for history; do not build from it.
 
 ## Problem
 Artists build assets, environments, set assemblies and shot layouts in Maya, but want to ideate cameras and

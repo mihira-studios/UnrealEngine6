@@ -215,10 +215,15 @@ namespace TheatreGeomMeshTranslatorImpl
 		}
 		const int32 CollisionApprox = static_cast<int32>(UsdUtils::GetCollisionApproximationType(UsdPrim));
 
+		// The engine hashes its full-fallback choice too (USDGeomMeshTranslator.cpp, THEATRE): a memo hit must not hand back a
+		// mesh built with the other fallback after the CVar changes.
+		static IConsoleVariable* FullFallbackCvar = IConsoleManager::Get().FindConsoleVariable(TEXT("USD.Nanite.FullFallbackForCollision"));
+		const int32 FullFallback = FullFallbackCvar ? FullFallbackCvar->GetInt() : 0;
+
 		// FString::Printf keeps float formatting deterministic and avoids TStringBuilder<<float ambiguity.
 		return FString::Printf(
 			TEXT("PREFIX=%s;TIME=%f;PURPOSE=%d;RCTX=%s;MPURP=%s;MERGE=%d;SUBDIV=%d;NANITETHRESH=%d;NANITEOVR=%s;")
-			TEXT("NORMREPAIR=%f;SKIPTAN=%d;COLLCVAR=%d;FALLBACKCOLL=%d;PRIMCOLL=%d;COLLAPPROX=%d;"),
+			TEXT("NORMREPAIR=%f;SKIPTAN=%d;COLLCVAR=%d;FALLBACKCOLL=%d;PRIMCOLL=%d;COLLAPPROX=%d;FULLFB=%d;"),
 			*HashPrefix,
 			Context.Time,
 			static_cast<int32>(Context.PurposesToLoad),
@@ -233,7 +238,8 @@ namespace TheatreGeomMeshTranslatorImpl
 			bCvarCollision ? 1 : 0,
 			static_cast<int32>(Context.FallbackCollisionType),
 			bPrimEnablesCollision ? 1 : 0,
-			CollisionApprox);
+			CollisionApprox,
+			FullFallback);
 	}
 
 	// --- Prim-path rebasing for the cross-prim material-slot replay --------------------------------

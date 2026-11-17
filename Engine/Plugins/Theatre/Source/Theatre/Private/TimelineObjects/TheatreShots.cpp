@@ -185,6 +185,26 @@ void UTheatreShots::OnShotUnload()
 	TheatreRoute::OnShotUnloaded(this);
 }
 
+void UTheatreShots::FillMissingAnimTakeLengths()
+{
+	int32 Filled = 0;
+	for (const TArray<TObjectPtr<UTheatreTakeBase>>* List : {&ActorTakes, &CameraTakes})
+	{
+		for (UTheatreTakeBase* Take : *List)
+		{
+			if (UTheatreAnimTake* Anim = Cast<UTheatreAnimTake>(Take))
+			{
+				Filled += Anim->FillMissingLengthFromFile() ? 1 : 0;
+			}
+		}
+	}
+	if (Filled > 0)
+	{
+		UE_LOG(LogTemp, Log, TEXT("UTheatreShots::FillMissingAnimTakeLengths: %s: %d anim take length(s) read from their files (in memory; the shot is not marked dirty)."),
+			*ShotName.ToString(), Filled);
+	}
+}
+
 void UTheatreShots::FixUpDegenerateCameraFocusDistances()
 {
 	// See this method's declaration comment (TheatreShots.h) for the full reasoning and for why this
@@ -410,15 +430,10 @@ void UTheatreShots::ActivateTakeForPrim(UTheatreTakeBase* Take, const FString& P
 {
 	if (!PrimPath.IsEmpty() && !Take->IsTakeActive())
 	{
-		// Doc 115 section 15.4: a read-only take (shown from disk) is never activated, and the prim's take is never
-		// switched away from one - either would author lay's payload for files Theatre only reads.
-		const UTheatreTakeBase* Current = GetActiveTakeForPrim(PrimPath);
-		if (Take->IsReadOnlyTake() || (Current && Current->IsReadOnlyTake()))
-		{
-			UE_LOG(LogTemp, Warning, TEXT("UTheatreShots::ActivateTakeForPrim: %s's takes cannot be switched: '%s' is read-only (shown from disk)."),
-				*PrimPath, Take->IsReadOnlyTake() ? *Take->GetTakeName().ToString() : *Current->GetTakeName().ToString());
-			return;
-		}
+		// A read-only take (shown from disk, doc 115 section 15.4) is activated and switched away from like any other
+		// (fix 2026-11-13, lead): that only swaps lay's payload, never the take file. Was refused both ways, so a prim
+		// whose active take was a read-only DCC take could not be switched at all. Removing one is still refused
+		// (RemoveTake), as is every edit of its file or sections (UTheatreAnimTake::RefuseIfDiskReadOnly).
 		if (UTheatreTakeBase* CurrentActiveTake = GetActiveTakeForPrim(PrimPath))
 		{
 			CurrentActiveTake->SetTakeActiveState(false);

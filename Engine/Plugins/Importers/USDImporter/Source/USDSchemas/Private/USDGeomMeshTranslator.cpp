@@ -102,6 +102,21 @@ static FAutoConsoleVariableRef CVarNaniteSettingsTangentPrecision(
 	TEXT("Tangent Precision in bits. -1 is auto.")
 );
 
+// THEATRE: a Nanite static mesh's complex collision is built from its FALLBACK mesh (UStaticMesh::GetPhysicsTriMeshData reads
+// LODResources, which for Nanite is the fallback), and the engine's default fallback is heavily reduced (measured on bb3: a terrain
+// came back as 736 collision triangles). Everything that traces the stage - the character ground probe, traversal and seat probes -
+// then stands on a coarse surface the viewport does not draw: characters float over dips and sink into rises (cor sc_05 desert,
+// 131k triangles per tile, Nanite above Theatre's 7500-triangle threshold). 1 = a Nanite mesh WITH collision keeps every triangle in
+// its fallback, so its collision matches what renders. Theatre sets it at startup (TheatreMeshTranslatorModule); engine default 0.
+static int32 GNaniteFullFallbackForCollision = 0;
+static FAutoConsoleVariableRef CVarNaniteFullFallbackForCollision(
+	TEXT("USD.Nanite.FullFallbackForCollision"),
+	GNaniteFullFallbackForCollision,
+	TEXT("THEATRE. 1: a Nanite static mesh generated for a prim with collision keeps every triangle in its fallback mesh, so its ")
+	TEXT("collision (built from the fallback) matches the rendered surface. 0: the engine's reduced fallback. Hashed: changing it ")
+	TEXT("regenerates the affected meshes on the next stage reload.")
+);
+
 namespace UsdGeomMeshTranslatorImpl
 {
 	bool ShouldEnableNanite(
@@ -576,6 +591,19 @@ namespace UsdGeomMeshTranslatorImpl
 		OutApproximationType = CollisionAPI ? UsdUtils::GetCollisionApproximationType(InUsdPrim) : InFallbackCollisionType;
 	}
 
+	// THEATRE: see GNaniteFullFallbackForCollision. One rule for the hash and the build settings.
+	bool UseFullNaniteFallback(const pxr::UsdPrim& InUsdPrim, EUsdCollisionType InFallbackCollisionType, bool bShouldEnableNanite)
+	{
+		if (GNaniteFullFallbackForCollision == 0 || !bShouldEnableNanite)
+		{
+			return false;
+		}
+		bool bIsCollisionEnabled = false;
+		EUsdCollisionType Approximation = EUsdCollisionType::None;
+		GetCollisionSettings(InUsdPrim, InFallbackCollisionType, bIsCollisionEnabled, Approximation);
+		return bIsCollisionEnabled;
+	}
+
 	UStaticMesh* CreateStaticMesh(
 		const UE::FUsdPrim& Prim,
 		TArray<FMeshDescription>& LODIndexToMeshDescription,
@@ -639,6 +667,14 @@ namespace UsdGeomMeshTranslatorImpl
 
 				SHA1.Update(reinterpret_cast<const uint8*>(&bIsCollisionEnabled), sizeof(bIsCollisionEnabled));
 				SHA1.Update(reinterpret_cast<const uint8*>(&Approximation), sizeof(Approximation));
+			}
+
+			// THEATRE: a full-fallback mesh must not be reused for a reduced one (or back). Hashed only when on, so every hash
+			// is byte-identical to the engine's while the CVar is 0.
+			if (UseFullNaniteFallback(Prim, Context.FallbackCollisionType, bShouldEnableNanite))
+			{
+				static const uint8 FullFallbackTag[] = {'T', 'F', 'F', '1'};
+				SHA1.Update(FullFallbackTag, sizeof(FullFallbackTag));
 			}
 
 			SHA1.Final();
@@ -1740,6 +1776,13 @@ void FBuildStaticMeshTaskChain::SetupTasks()
 				   StaticMesh->GetNaniteSettings().bEnabled = bShouldEnableNanite;
 				   StaticMesh->GetNaniteSettings().NormalPrecision = GNaniteSettingsNormalPrecision;
 				   StaticMesh->GetNaniteSettings().TangentPrecision = GNaniteSettingsTangentPrecision;
+				   // THEATRE: full fallback = full-resolution collision (see GNaniteFullFallbackForCollision). Set before the build
+				   // the rest of this chain runs, so the mesh is built once.
+				   if (UsdGeomMeshTranslatorImpl::UseFullNaniteFallback(GetPrim(), Context->FallbackCollisionType, bShouldEnableNanite))
+				   {
+					   StaticMesh->GetNaniteSettings().FallbackTarget = ENaniteFallbackTarget::PercentTriangles;
+					   StaticMesh->GetNaniteSettings().FallbackPercentTriangles = 1.0f;
+				   }
 #endif	  // WITH_EDITOR
 
 				   UsdGeomMeshTranslatorImpl::ProcessStaticMeshMaterials(
