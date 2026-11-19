@@ -44,6 +44,65 @@ import pkgutil
 from typing import Any, Callable
 import os, sys
 
+
+PYTHON_CRASH_FILE_PREFIX = "TheatrePythonCrash-"   # + <pid>.log; C++ twin: FTheatreModule::StartupModule
+_PYTHON_CRASH_KEEP_DAYS = 14
+
+
+def _open_crash_trace_fd(path: str) -> int:
+    """A write fd for `path` that UE's crash handler may MOVE while it is open. The handler moves every file
+    registered with FGenericCrashContext::AddFile into the crash folder, and Windows refuses to rename a file
+    whose open handle lacks FILE_SHARE_DELETE (Python's open() never asks for it): the move would retry for
+    5 s inside the crash handler and then leave the file behind."""
+    if os.name != "nt":
+        return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                       wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    generic_write, share_all, create_always, attr_normal = 0x40000000, 0x7, 2, 0x80
+    handle = create(path, generic_write, share_all, None, create_always, attr_normal, None)
+    if handle in (None, wintypes.HANDLE(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return msvcrt.open_osfhandle(handle, os.O_WRONLY)
+
+
+def _enable_python_crash_trace() -> None:
+    """On a native crash inside Python (access violation), write every thread's Python stack to
+    <project>/Saved/Logs/TheatrePythonCrash-<pid>.log before UE's crash reporter runs. The minidump cannot
+    name a Python line (the convoy Play / Record crashes of 2026-11-17 were only diagnosed - a failing CPU -
+    from this trace). One file per session; the Theatre module registers the same path with the crash
+    context, so the crash reporter attaches it to the report. On Windows faulthandler also writes on a
+    first-chance access violation that is later handled (harmless noise); it never changes what happens to
+    the exception."""
+    import faulthandler
+    if faulthandler.is_enabled():
+        return
+    try:
+        import glob
+        import time
+        import unreal
+        log_dir = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_log_dir())
+        stale = time.time() - _PYTHON_CRASH_KEEP_DAYS * 86400
+        for old in glob.glob(os.path.join(log_dir, PYTHON_CRASH_FILE_PREFIX + "*.log")):
+            try:
+                if os.path.getmtime(old) < stale:
+                    os.remove(old)
+            except OSError:
+                pass
+        fd = _open_crash_trace_fd(os.path.join(log_dir, f"{PYTHON_CRASH_FILE_PREFIX}{os.getpid()}.log"))
+        os.write(fd, f"=== session {time.strftime('%Y-%m-%d %H:%M:%S')} pid {os.getpid()} ===\n".encode())
+        faulthandler.enable(file=fd, all_threads=True)
+        globals()["_crash_trace_fd"] = fd   # never closed: faulthandler writes to it at the crash
+    except Exception:
+        pass  # outside the editor (tests, tools) there is nothing to hook
+
+
+_enable_python_crash_trace()
+
 # pxr is lazily imported in _decode so that this module can be
 # imported where pxr is not currently on sys.path without throwing an ImportError.
 _pxr_imported = False

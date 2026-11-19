@@ -115,6 +115,30 @@ public:
 	 */
 	TArray<FTheatreFoundTakeFile> FoundOnDiskTakes;
 
+	/**
+	 * Slice C2 save half (doc 112 section 3.4): the scene-data sidecar revision ("theatre:sceneDataRevision") this shot
+	 * uasset was last refreshed from by a format-3 save. Empty = never refreshed from USD, i.e. written by an older
+	 * Theatre (an older build drops this unknown property when it re-saves the package): the next format-3 load compares
+	 * it with USD and offers the explicit import. Set only by TheatreSceneData's uasset refresh.
+	 */
+	UPROPERTY(VisibleAnywhere, Category = "Shot|SceneData")
+	FString SourceSceneDataRevision;
+
+	/**
+	 * Slice C2 save half: the take ids (sidecar text form) this shot's scene data held when the editor last read or wrote
+	 * it. The save sends them so theatre_py can tell a take deleted here (in the base, not sent) from one registered by
+	 * someone else since (not in the base: kept). In memory only, never saved.
+	 */
+	TArray<FString> SceneDataBaseTakeIds;
+
+	/**
+	 * Slice C2 save half (doc 112 section 2.4, "Found on disk"): register FoundOnDiskTakes[Index] as a take of this shot
+	 * (its type, prim and file; named after its version folder; one section spanning the shot), activate it, and save
+	 * (the scene-data save). Only on a shot built from scene data that can be saved. Returns the new take, or null
+	 * (logged) when it cannot be added.
+	 */
+	UTheatreTakeBase* AddFoundOnDiskTake(int32 Index);
+
 	FPrimDelegate OnPrimAdded;
 	FPrimDelegate OnPrimRemoved;
 	FSimpleMulticastDelegate OnTakesMapUpdated;
@@ -174,7 +198,13 @@ public:
 	/* Create, register and activate a new (empty) take for PrimPath. Returns the new take. */
 	UTheatreTakeBase* AddTakeForPrim(const FString& PrimPath, TSubclassOf<UTheatreTakeBase> TakeType, bool bIsCamera);
 	void RemoveTake(UTheatreTakeBase* Take);
-	
+
+	/**
+	 * Save this shot. THE one save (slice C2, doc 112 section 3.3): a shot built from the sequence's scene-data sidecar
+	 * is written to USD first (TheatreSceneData::SaveShot: stagelib.save_shot_data), then its uasset is refreshed with
+	 * the sidecar revision; every other shot saves its uasset package as before (refused on a read-only sequence, and
+	 * on a format-3 sequence whose timeline was still loaded from the uasset).
+	 */
 	void SaveShot();
 	
 	void ActivateTakeForPrim(UTheatreTakeBase* Take, const FString& Prim);

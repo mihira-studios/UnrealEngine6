@@ -423,6 +423,13 @@ namespace
 		// Doc 93 K7: prop / camera fields (rt.mark_view; absent on older views = unauthored).
 		Out.Ease = RteStr(M, TEXT("ease"));
 		Out.Orient = RteStr(M, TEXT("orient"));
+		{
+			FVector FaceOffset; // [yaw, pitch, roll] degrees; absent / null on older views = no offset
+			if (RteReadVec(M->TryGetField(TEXT("face_offset")), FaceOffset))
+			{
+				Out.FaceOffsetDeg = FaceOffset;
+			}
+		}
 		Out.HeightMode = RteStr(M, TEXT("height_mode"));
 		const TSharedPtr<FJsonObject>* AimField = nullptr;
 		if (M->TryGetObjectField(TEXT("aim"), AimField) && AimField && AimField->IsValid())
@@ -593,6 +600,26 @@ namespace
 		New.CameraFollow.Vehicle = (Start && Start->AimMode == TEXT("target") && Start->AimTarget.StartsWith(TEXT("/"))) ? Start->AimTarget : FString();
 	}
 
+	/** 2026-11-19: an edit's view has no `arms` and no problems: keep the previous Arms and the problems of items that still exist,
+	 *  unchanged in kind, until the refresh read replaces them. */
+	void RteCarryArms(const FTheatreRouteTakeView& Old, FTheatreRouteTakeView& New)
+	{
+		if (New.bArmsReported || !Old.bValid || Old.TakePath != New.TakePath)
+		{
+			return;
+		}
+		New.Arms = Old.Arms;
+		New.bArmsReported = Old.bArmsReported;
+		for (FTheatreRouteUpperItemView& Item : New.Upper)
+		{
+			if (const FTheatreRouteUpperItemView* Prev = Old.Upper.FindByPredicate([&Item](const FTheatreRouteUpperItemView& I) { return I.Name == Item.Name; }))
+			{
+				Item.Problems = Prev->Problems;
+				Item.bProblemsAmberOnly = Prev->bProblemsAmberOnly;
+			}
+		}
+	}
+
 	/** get_route_take / every route atomic's return value (rt.take_view). */
 	bool RteParseTakeView(const TSharedPtr<FJsonObject>& Root, FTheatreRouteTakeView& Out)
 	{
@@ -689,6 +716,81 @@ namespace
 					}
 				}
 				Out.Follows.Add(MoveTemp(Follow));
+			}
+		}
+		// Doc 108: a character take's upper-body items (rt.take_view `upper`, every route atomic returns it).
+		const TArray<TSharedPtr<FJsonValue>>* UpperItems = nullptr;
+		if (Root->TryGetArrayField(TEXT("upper"), UpperItems) && UpperItems)
+		{
+			for (const TSharedPtr<FJsonValue>& UV : *UpperItems)
+			{
+				const TSharedPtr<FJsonObject> U = RteAsObject(UV);
+				if (!U.IsValid())
+				{
+					continue;
+				}
+				FTheatreRouteUpperItemView Item;
+				Item.Name = RteStr(U, TEXT("name"));
+				Item.Kind = RteStr(U, TEXT("kind"));
+				Item.AnchorMark = RteStr(U, TEXT("anchor_mark"));
+				Item.Anchor = RteStr(U, TEXT("anchor"));
+				Item.OffsetSeconds = RteNum(U, TEXT("offset_seconds")).Get(0.0);
+				Item.DurationSeconds = RteNum(U, TEXT("duration_seconds")); // null = unset
+				Item.Stance = RteStr(U, TEXT("stance"));
+				Item.AimTarget = RteStr(U, TEXT("aim_target"));
+				Item.Clip = RteStr(U, TEXT("clip"));
+				U->TryGetBoolField(TEXT("loop"), Item.bLoop);
+				Item.Gesture = RteStr(U, TEXT("gesture"));
+				Item.Hand = RteStr(U, TEXT("hand"));
+				Out.Upper.Add(MoveTemp(Item));
+			}
+		}
+		// 2026-11-19: get_route_take's `arms` + the UPPER_* rows of its take-level `problems` (keyed by `item`). Edits' views carry
+		// neither: ApplyTakeView carries them over (RteCarryArms) until the refresh read.
+		const TSharedPtr<FJsonObject>* ArmsField = nullptr;
+		if (Root->TryGetObjectField(TEXT("arms"), ArmsField) && ArmsField && ArmsField->IsValid())
+		{
+			const TSharedPtr<FJsonObject>& A = *ArmsField;
+			Out.bArmsReported = true;
+			Out.Arms.Weapon = RteStr(A, TEXT("weapon"));
+			Out.Arms.Prop = RteStr(A, TEXT("prop"));
+			Out.Arms.Hand = RteStr(A, TEXT("hand"));
+			const auto ReadStrings = [&A](const TCHAR* Field, TArray<FString>& OutList)
+			{
+				const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+				if (A->TryGetArrayField(Field, List) && List)
+				{
+					for (const TSharedPtr<FJsonValue>& SV : *List)
+					{
+						FString S;
+						if (SV.IsValid() && SV->TryGetString(S) && !S.IsEmpty())
+						{
+							OutList.Add(S);
+						}
+					}
+				}
+			};
+			ReadStrings(TEXT("in_hand"), Out.Arms.InHand);
+			ReadStrings(TEXT("stances"), Out.Arms.Stances);
+			ReadStrings(TEXT("actions"), Out.Arms.Actions);
+			const TArray<TSharedPtr<FJsonValue>>* TakeProblems = nullptr;
+			if (Root->TryGetArrayField(TEXT("problems"), TakeProblems) && TakeProblems)
+			{
+				for (const TSharedPtr<FJsonValue>& PV : *TakeProblems)
+				{
+					const TSharedPtr<FJsonObject> P = RteAsObject(PV);
+					const FString ItemName = P.IsValid() ? RteStr(P, TEXT("item")) : FString();
+					if (ItemName.IsEmpty())
+					{
+						continue;
+					}
+					if (FTheatreRouteUpperItemView* Item = Out.Upper.FindByPredicate([&ItemName](const FTheatreRouteUpperItemView& I) { return I.Name == ItemName; }))
+					{
+						const FString Detail = RteStr(P, TEXT("detail"));
+						Item->Problems.Add(Detail.IsEmpty() ? RteStr(P, TEXT("code")) : Detail);
+						Item->bProblemsAmberOnly &= RteStr(P, TEXT("severity")) == TEXT("amber");
+					}
+				}
 			}
 		}
 		// Doc 102: a camera take's follow - get_route_take and the follow atomics carry `follow` (null = none); other atomics do not
@@ -1701,6 +1803,16 @@ void UTheatreRouteEditService::SubmitPropBank(const FString& TakePath, double St
 	SubmitEdit(TEXT("animlib.set_route_bank"), Kw, Label);
 }
 
+void UTheatreRouteEditService::SubmitPropFaceOffset(const FString& TakePath, const FString& MarkName, const FVector& YawPitchRollDeg, const FText& Label)
+{
+	const TSharedRef<FJsonObject> Kw = RteTakeKwargs(TakePath);
+	Kw->SetStringField(TEXT("mark_name"), MarkName);
+	// all zero = clear (set_route_mark never stores [0, 0, 0])
+	Kw->SetArrayField(TEXT("face_offset"), TArray<TSharedPtr<FJsonValue>>{
+		MakeShared<FJsonValueNumber>(YawPitchRollDeg.X), MakeShared<FJsonValueNumber>(YawPitchRollDeg.Y), MakeShared<FJsonValueNumber>(YawPitchRollDeg.Z) });
+	SubmitEdit(TEXT("animlib.set_route_mark"), Kw, Label);
+}
+
 TOptional<FVector> UTheatreRouteEditService::DropToStageGround(UWorld* World, const FVector& WorldPointUE, TOptional<double> ProbeUpCm)
 {
 	if (!World)
@@ -2240,6 +2352,7 @@ bool UTheatreRouteEditService::ApplyTakeView(const TSharedPtr<FJsonObject>& Root
 		RteCarrySyncAuthored(View, NewView);
 		RteCarryCameraFollow(View, NewView);
 		RteCarryPreview(View, NewView);
+		RteCarryArms(View, NewView);
 	}
 
 	// Keep the selected mark by name; if it is gone (deleted) take its neighbour.

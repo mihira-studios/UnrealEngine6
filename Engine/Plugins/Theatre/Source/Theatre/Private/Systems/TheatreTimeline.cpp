@@ -47,7 +47,44 @@
 #include "UnrealUSDWrapper.h"
 #include "Usd/TheatreSceneFormat.h"
 #include "Usd/TheatreSceneDataLoad.h"
+#include "Usd/TheatreSceneDataSave.h"
 
+
+namespace TheatreTimelineShotFolders
+{
+	/**
+	 * A path stored by a shot copied from {SeqDir}/{SourceName}/ to {SeqDir}/{NewName}/ (duplicate, rename): a path into
+	 * the source folder points at the same place in the new one, with a shot-named file ({Seq}_{Source}.usda,
+	 * {Seq}_{Source}_*) renamed as stagelib.duplicate_shot_files renames it; any other path is returned unchanged.
+	 * SeqDir normalized (forward slashes). Shared by CreateDuplicateShotAsset (format 2) and the format-3 apply.
+	 */
+	FString RetargetIntoShotFolder(const FString& Path, const FString& SeqDir, const FString& SeqName, const FString& SourceName,
+		const FString& NewName)
+	{
+		const FString SourceDir = SeqDir / SourceName;
+		const FString NewDir = SeqDir / NewName;
+		const FString SourceBase = SeqName + TEXT("_") + SourceName;
+		const FString NewBase = SeqName + TEXT("_") + NewName;
+		FString Normalized = Path;
+		FPaths::NormalizeFilename(Normalized);
+		if (!Normalized.StartsWith(SourceDir + TEXT("/"), ESearchCase::IgnoreCase))
+		{
+			return Path;
+		}
+		const FString Relative = Normalized.RightChop(SourceDir.Len() + 1);
+		FString File = FPaths::GetCleanFilename(Relative);
+		if (File.Equals(SourceBase + TEXT(".usda"), ESearchCase::IgnoreCase))
+		{
+			File = NewBase + TEXT(".usda");
+		}
+		else if (File.StartsWith(SourceBase + TEXT("_"), ESearchCase::IgnoreCase))
+		{
+			File = NewBase + File.RightChop(SourceBase.Len());
+		}
+		const FString Folder = FPaths::GetPath(Relative);
+		return Folder.IsEmpty() ? NewDir / File : NewDir / Folder / File;
+	}
+}
 
 void UTheatreTimeline::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -513,14 +550,8 @@ void UTheatreTimeline::AddPrimToCurrentShot(const FString& PrimPath)
 	CurrentShot->AddPrimToShot(PrimPath);
 	//GetCurrentShot()->AddTheatreActor(Actor);
 	
-	// Mark the package as dirty and save it.
-	CurrentShot->MarkPackageDirty();	
-	TArray<UPackage*> PaksToSave;
-	PaksToSave.Add(CurrentShot->GetPackage());
-	if (!TheatreSceneFormat::RefuseSaveIfReadOnly(TEXT("UTheatreTimeline::AddPrimToCurrentShot (shot asset)")))
-	{
-		UEditorLoadingAndSavingUtils::SavePackages(PaksToSave, false);
-	}
+	// The one save (slice C2): the shot's uasset as before, or its USD scene data for a shot built from it.
+	CurrentShot->SaveShot();
 }
 
 void UTheatreTimeline::OnSectionSelected(const FStructView& Section)
@@ -799,6 +830,14 @@ bool UTheatreTimeline::CreateScene(const FString& SceneAssetPath)
 
 void UTheatreTimeline::WriteSceneAsset()
 {
+	// Slice C2: a scene built from USD scene data stores nothing of its own (its shot list is derived); its shot edits
+	// apply through ApplySceneDraftToSceneData, never here. The uasset copy is refreshed by the shot saves and that apply.
+	if (TheatreSceneData::FindSceneDataSession(CurrentScene)
+		|| TheatreSceneData::RefuseStaleUassetSave(TEXT("UTheatreTimeline::WriteSceneAsset (scene asset)")))
+	{
+		return;
+	}
+	CurrentScene->SetSourceSceneDataRevision(FString());	 // not a refresh from USD (doc 112 3.4)
 	CurrentScene->MarkPackageDirty();
 
 	TArray<UPackage*> PaksToSave;
@@ -808,11 +847,17 @@ void UTheatreTimeline::WriteSceneAsset()
 
 void UTheatreTimeline::SaveScenePackage()
 {
+	if (TheatreSceneData::FindSceneDataSession(CurrentScene))
+	{
+		return;	 // slice C2: nothing scene-level is stored for a scene built from USD scene data (see WriteSceneAsset)
+	}
+	CurrentScene->SetSourceSceneDataRevision(FString());	 // not a refresh from USD (doc 112 3.4)
 	CurrentScene->MarkPackageDirty();
 	
 	TArray<UPackage*> PaksToSave;
 	PaksToSave.Add(CurrentScene->GetPackage());
-	if (TheatreSceneFormat::RefuseSaveIfReadOnly(TEXT("UTheatreTimeline::SaveScenePackage (scene asset)")))
+	if (TheatreSceneFormat::RefuseSaveIfReadOnly(TEXT("UTheatreTimeline::SaveScenePackage (scene asset)"))
+		|| TheatreSceneData::RefuseStaleUassetSave(TEXT("UTheatreTimeline::SaveScenePackage (scene asset)")))
 	{
 		return;
 	}
@@ -877,6 +922,27 @@ FText UTheatreTimeline::GetShotNameTakenReason(const FString& Name) const
 			? FText::Format(NSLOCTEXT("TheatreTimeline", "ShotNameRenamedInDraft", "{0} is renamed in your unapplied scene edits. Its old name is free once you apply them."), NameText)
 			: FText::Format(NSLOCTEXT("TheatreTimeline", "ShotNameDeletedInDraft", "{0} is deleted in your unapplied scene edits. Its files stay on disk, so its name can't be used again."), NameText);
 	}
+	// Scene format 3 (doc 117 risk 10): the sidecar keys a shot by its sanitised name, so "sh010-1" and "sh010_1" cannot
+	// both have a record - refused here, before Apply copies any file.
+	const bool bSceneData = TheatreSceneData::FindSceneDataSession(CurrentScene) != nullptr;
+	if (bSceneData)
+	{
+		const FString Leaf = TheatreSceneData::SanitisedShotLeaf(Name);
+		auto Clashes = [&Name, &Leaf](const UTheatreShots* Shot)
+		{
+			return Shot && Shot->ShotName.ToString() != Name && TheatreSceneData::SanitisedShotLeaf(Shot->ShotName.ToString()) == Leaf;
+		};
+		const TObjectPtr<UTheatreShots>* Clash = CurrentScene->GetShots().FindByPredicate(Clashes);
+		if (!Clash)
+		{
+			Clash = DraftSavedShots.FindByPredicate(Clashes);
+		}
+		if (Clash)
+		{
+			return FText::Format(NSLOCTEXT("TheatreTimeline", "ShotNameSanitisedClash", "{0} is stored under the same key as the shot {1} ('-' and '_' count as the same). Pick another name."),
+				NameText, FText::FromName((*Clash)->ShotName));
+		}
+	}
 	const FString Folder = SceneRootPath.IsEmpty() ? FString() : FPaths::GetPath(SceneRootPath) / Name;
 	if (!Folder.IsEmpty() && IFileManager::Get().DirectoryExists(*Folder))
 	{
@@ -886,7 +952,9 @@ FText UTheatreTimeline::GetShotNameTakenReason(const FString& Name) const
 			? FText::Format(NSLOCTEXT("TheatreTimeline", "ShotNameDeletedShot", "{0} was the name of a shot that has been deleted. Its files are still on disk, so the name can't be used again."), NameText)
 			: FText::Format(NSLOCTEXT("TheatreTimeline", "ShotNameFolder", "The sequence folder already has a folder named {0}."), NameText);
 	}
-	if (FPackageName::DoesPackageExist(AssetPath) || FindPackage(nullptr, *AssetPath))
+	// Scene format 3: this machine's /Game shot assets are only a copy for older builds and are not synced, so they
+	// never decide whether a name is free (doc 117 risk 12: the same scene would accept a name on one machine only).
+	if (!bSceneData && (FPackageName::DoesPackageExist(AssetPath) || FindPackage(nullptr, *AssetPath)))
 	{
 		return FText::Format(NSLOCTEXT("TheatreTimeline", "ShotNameAsset", "A shot asset named {0} already exists."), NameText);
 	}
@@ -1030,6 +1098,10 @@ UTheatreShots* UTheatreTimeline::DraftAddShot(const FName& ShotName, float Durat
 	if (!CurrentScene)
 	{
 		return Fail(NSLOCTEXT("TheatreTimeline", "DraftEditNoScene", "no scene is loaded."));
+	}
+	if (FText Why; TheatreSceneData::RefuseShotStructureEdit(CurrentScene, &Why))
+	{
+		return Fail(Why);
 	}
 	if (CurrentShot)
 	{
@@ -1348,6 +1420,10 @@ bool UTheatreTimeline::DraftMoveShot(UTheatreShots* Shot, int32 NewIndex, FText*
 	{
 		return Fail(NSLOCTEXT("TheatreTimeline", "DraftEditNoScene", "no scene is loaded."));
 	}
+	if (FText Why; TheatreSceneData::RefuseShotStructureEdit(CurrentScene, &Why))
+	{
+		return Fail(Why);
+	}
 	if (CurrentShot)
 	{
 		return Fail(NSLOCTEXT("TheatreTimeline", "DraftEditInShot", "shots can only be edited in the scene view. Leave the shot first."));
@@ -1390,6 +1466,10 @@ bool UTheatreTimeline::DraftDeleteShot(UTheatreShots* Shot, FText* OutError)
 	{
 		return Fail(NSLOCTEXT("TheatreTimeline", "DraftEditNoScene", "no scene is loaded."));
 	}
+	if (FText Why; TheatreSceneData::RefuseShotStructureEdit(CurrentScene, &Why))
+	{
+		return Fail(Why);
+	}
 	if (CurrentShot)
 	{
 		return Fail(NSLOCTEXT("TheatreTimeline", "DraftEditInShot", "shots can only be edited in the scene view. Leave the shot first."));
@@ -1430,6 +1510,10 @@ bool UTheatreTimeline::DraftResizeShot(UTheatreShots* Shot, int32 NewFrameCount,
 	if (!CurrentScene || !Shot)
 	{
 		return Fail(NSLOCTEXT("TheatreTimeline", "DraftEditNoScene", "no scene is loaded."));
+	}
+	if (FText Why; TheatreSceneData::RefuseShotStructureEdit(CurrentScene, &Why))
+	{
+		return Fail(Why);
 	}
 	if (CurrentShot)
 	{
@@ -1571,30 +1655,10 @@ UTheatreShots* UTheatreTimeline::CreateDuplicateShotAsset(UTheatreShots* Source,
 	NewShot->ShotName = FName(NewName);
 	NewShot->SetFrameCount(FrameCount);
 
-	const FString SourceDir = SeqDir / SourceName;
 	const FString NewDir = SeqDir / NewName;
-	const FString SourceBase = SeqName + TEXT("_") + SourceName;
-	const FString NewBase = SeqName + TEXT("_") + NewName;
 	NewShot->RetargetFilePaths([&](const FString& Path) -> FString
 	{
-		FString Normalized = Path;
-		FPaths::NormalizeFilename(Normalized);
-		if (!Normalized.StartsWith(SourceDir + TEXT("/"), ESearchCase::IgnoreCase))
-		{
-			return Path;
-		}
-		const FString Relative = Normalized.RightChop(SourceDir.Len() + 1);
-		FString File = FPaths::GetCleanFilename(Relative);
-		if (File.Equals(SourceBase + TEXT(".usda"), ESearchCase::IgnoreCase))
-		{
-			File = NewBase + TEXT(".usda");
-		}
-		else if (File.StartsWith(SourceBase + TEXT("_"), ESearchCase::IgnoreCase))
-		{
-			File = NewBase + File.RightChop(SourceBase.Len());
-		}
-		const FString Folder = FPaths::GetPath(Relative);
-		return Folder.IsEmpty() ? NewDir / File : NewDir / Folder / File;
+		return TheatreTimelineShotFolders::RetargetIntoShotFolder(Path, SeqDir, SeqName, SourceName, NewName);
 	});
 	if (SplitOffset > 0)
 	{
@@ -1670,6 +1734,10 @@ UTheatreShots* UTheatreTimeline::DraftRenameShot(UTheatreShots* Shot, const FStr
 	if (!CurrentScene || !Shot)
 	{
 		return Fail(NSLOCTEXT("TheatreTimeline", "DraftEditNoScene", "no scene is loaded."));
+	}
+	if (FText Why; TheatreSceneData::RefuseShotStructureEdit(CurrentScene, &Why))
+	{
+		return Fail(Why);
 	}
 	if (CurrentShot)
 	{
@@ -1750,6 +1818,10 @@ UTheatreShots* UTheatreTimeline::DraftDuplicateShot(UTheatreShots* Shot, FText* 
 	{
 		return Fail(NSLOCTEXT("TheatreTimeline", "DraftEditNoScene", "no scene is loaded."));
 	}
+	if (FText Why; TheatreSceneData::RefuseShotStructureEdit(CurrentScene, &Why))
+	{
+		return Fail(Why);
+	}
 	if (CurrentShot)
 	{
 		return Fail(NSLOCTEXT("TheatreTimeline", "DraftEditInShot", "shots can only be edited in the scene view. Leave the shot first."));
@@ -1818,6 +1890,11 @@ bool UTheatreTimeline::CanSplitShot(const UTheatreShots* Shot, FFrameNumber CutF
 	if (!CurrentScene || !Shot)
 	{
 		return Refuse(NSLOCTEXT("TheatreTimeline", "DraftEditNoScene", "no scene is loaded."));
+	}
+	// Scene format 3: split is out of v1 (doc 117; beta decision 2026-11-19); every other scene as before.
+	if (FText Why; TheatreSceneData::RefuseShotSplit(CurrentScene, &Why))
+	{
+		return Refuse(Why);
 	}
 	if (CurrentShot)
 	{
@@ -1908,6 +1985,12 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 	if (!bSceneDraftActive)
 	{
 		return true;
+	}
+	// Beta blocker 2: a scene whose timeline is stored in USD (scene format 3) writes its draft through the sidecar.
+	// Every other scene (format 2) takes the path below, unchanged.
+	if (TheatreSceneData::FindSceneDataSession(CurrentScene))
+	{
+		return ApplySceneDraftToSceneData(OutError);
 	}
 	const FString SceneRootPath = CurrentUsdStage ? CurrentUsdStage->RootLayer.FilePath : FString();
 	if (!CurrentScene || SceneRootPath.IsEmpty())
@@ -2247,6 +2330,290 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 	return true;
 }
 
+bool UTheatreTimeline::ApplySceneDraftToSceneData(FText* OutError)
+{
+	using namespace TheatreSceneData;
+	auto Fail = [OutError](const FString& Why)
+	{
+		UE_LOG(LogTemp, Error, TEXT("ApplySceneDraft (scene data): %s"), *Why);
+		if (OutError)
+		{
+			*OutError = FText::FromString(Why);
+		}
+		return false;
+	};
+
+	FSceneDataSession* Session = FindSceneDataSession(CurrentScene);
+	FString SceneRootPath = CurrentUsdStage ? CurrentUsdStage->RootLayer.FilePath : FString();
+	FPaths::NormalizeFilename(SceneRootPath);
+	if (!Session || SceneRootPath.IsEmpty())
+	{
+		return Fail(TEXT("no scene or USD stage is loaded. The edits are still pending."));
+	}
+	if (FText Why; RefuseShotStructureEdit(CurrentScene, &Why))
+	{
+		return Fail(Why.ToString() + TEXT(" The edits are still pending."));
+	}
+
+	// The draft as PlanShotStructureApply reads it.
+	TArray<TObjectPtr<UTheatreShots>> DraftShots = CurrentScene->GetShots();
+	TArray<FString> SavedOrder;
+	for (const UTheatreShots* Shot : DraftSavedShots)
+	{
+		if (Shot)
+		{
+			SavedOrder.Add(Shot->ShotName.ToString());
+		}
+	}
+	TArray<FDraftShot> Draft;
+	for (const UTheatreShots* Shot : DraftShots)
+	{
+		if (!Shot)
+		{
+			continue;
+		}
+		FDraftShot& Entry = Draft.AddDefaulted_GetRef();
+		Entry.Name = Shot->ShotName.ToString();
+		Entry.FrameCount = Shot->GetFrameCount();
+		Entry.ShotStartFrame = Shot->ShotStartFrame.Value;
+		Entry.ActiveCamera = Shot->ActiveCamera;
+		const TObjectPtr<UTheatreShots>* Source = DraftSourceOf.Find(Shot);
+		if (Source && *Source)
+		{
+			Entry.Kind = DraftSplitOffsets.Contains(Shot) ? EDraftShotKind::Split
+				: DraftRenames.Contains(Shot) ? EDraftShotKind::Rename : EDraftShotKind::Copy;
+			Entry.Source = (*Source)->ShotName.ToString();
+			Entry.SavedFrameCount = DraftSavedFrameCounts.FindRef(Source->Get());
+		}
+		else if (DraftNewShots.Contains(Shot))
+		{
+			Entry.Kind = EDraftShotKind::New;
+		}
+		else
+		{
+			const int32* SavedCount = DraftSavedFrameCounts.Find(Shot);
+			Entry.SavedFrameCount = SavedCount ? *SavedCount : Entry.FrameCount;
+		}
+	}
+	const FShotStructurePlan Plan = PlanShotStructureApply(SavedOrder, Draft);
+	if (!Plan.Refused.IsEmpty())
+	{
+		return Fail(Plan.Refused + TEXT(". The edits are still pending."));
+	}
+	for (const FShotStep& Step : Plan.BeforeCommit)
+	{
+		UE_LOG(LogTemp, Log, TEXT("ApplySceneDraft (scene data) plan: %s"), *Step.ToString());
+	}
+	UE_LOG(LogTemp, Log, TEXT("ApplySceneDraft (scene data) plan: playlist [%s] (manifest %s)"), *FString::Join(Plan.Playlist, TEXT(", ")),
+		Plan.bRegenerateManifest ? TEXT("rebuilt") : TEXT("kept"));
+	for (const FShotStep& Step : Plan.AfterCommit)
+	{
+		UE_LOG(LogTemp, Log, TEXT("ApplySceneDraft (scene data) plan, after the playlist: %s"), *Step.ToString());
+	}
+
+	// 1. Additive steps. All or nothing: a failure undoes, in reverse, every step already done, and the draft stays.
+	TArray<const FShotStep*> Done;
+	FString LastRevision;
+	TMap<FString, TPair<TMap<FGuid, FGuid>, TMap<FGuid, FGuid>>> CopiedIds;	 // copy -> (take ids, section ids)
+	auto Rollback = [&]()
+	{
+		TArray<FString> UndoFailures;
+		for (int32 Index = Done.Num() - 1; Index >= 0; --Index)
+		{
+			FString UndoError;
+			if (!UndoShotStep(*Session, SceneRootPath, *Done[Index], UndoError))
+			{
+				UndoFailures.Add(FString::Printf(TEXT("undoing \"%s\": %s"), *Done[Index]->ToString(), *UndoError));
+			}
+		}
+		Done.Reset();
+		return UndoFailures.Num() > 0
+			? FString::Printf(TEXT(" Some of it could not be undone (%s); see the Output Log."), *FString::Join(UndoFailures, TEXT("; ")))
+			: FString();
+	};
+	for (const FShotStep& Step : Plan.BeforeCommit)
+	{
+		FString Revision, StepError;
+		TMap<FGuid, FGuid> TakeIds, SectionIds;
+		if (!RunShotStep(*Session, SceneRootPath, Step, Revision, TakeIds, SectionIds, StepError))
+		{
+			const FString Undo = Rollback();
+			return Fail(FString::Printf(TEXT("%s failed (%s). Nothing was applied; the edits are still pending.%s"), *Step.ToString(), *StepError, *Undo));
+		}
+		Done.Add(&Step);
+		if (!Revision.IsEmpty())
+		{
+			LastRevision = Revision;
+		}
+		if (Step.Kind == EShotStepKind::CopyRecord)
+		{
+			CopiedIds.Add(Step.Shot, TPair<TMap<FGuid, FGuid>, TMap<FGuid, FGuid>>(MoveTemp(TakeIds), MoveTemp(SectionIds)));
+		}
+	}
+
+	// 2. The commit point: the playlist.
+	FString PlaylistError;
+	if (!UTheatreStatics::RebuildSceneClips(SceneRootPath, Plan.Playlist, Plan.bRegenerateManifest, &PlaylistError))
+	{
+		FString Undo = Rollback();
+		// rebuild_scene_clips may have stopped part way: put the saved playlist back over the restored files.
+		FString RestoreError;
+		if (!UTheatreStatics::RebuildSceneClips(SceneRootPath, SavedOrder, Plan.bRegenerateManifest, &RestoreError))
+		{
+			Undo += FString::Printf(TEXT(" The saved playlist could not be rewritten either (%s): run Theatre.RebuildSceneClips."), *RestoreError);
+		}
+		return Fail(FString::Printf(TEXT("the clip playlist could not be rebuilt (%s). Nothing was applied; the edits are still pending.%s"), *PlaylistError, *Undo));
+	}
+
+	// 3. Committed. The draft's in-memory shots are the scene's now: a created shot keeps its draft object (transient, as
+	// every shot built from scene data), its paths re-pointed and its take ids carried before it is re-read.
+	TArray<FString> Failures;
+	const FString SeqDir = FPaths::GetPath(SceneRootPath);
+	TArray<UTheatreShots*> Created;
+	TArray<const UTheatreShots*> Changed;
+	for (UTheatreShots* Shot : DraftShots)
+	{
+		if (!Shot)
+		{
+			continue;
+		}
+		const TObjectPtr<UTheatreShots>* Source = DraftSourceOf.Find(Shot);
+		if ((Source && *Source) || DraftNewShots.Contains(Shot))
+		{
+			Shot->ClearFlags(RF_Transient);
+			Shot->SetFlags(RF_Transactional);
+			if (Source && *Source)
+			{
+				const FString SourceName = (*Source)->ShotName.ToString();
+				const FString NewName = Shot->ShotName.ToString();
+				const FString SeqName = Session->SequenceName;
+				Shot->RetargetFilePaths([&](const FString& Path) -> FString
+				{
+					return TheatreTimelineShotFolders::RetargetIntoShotFolder(Path, SeqDir, SeqName, SourceName, NewName);
+				});
+				if (DraftRenames.Contains(Shot))
+				{
+					CarrySceneDataIds(**Source, *Shot, /*TakeIdMap: keep (rename)*/ nullptr, nullptr);
+				}
+				else
+				{
+					const TPair<TMap<FGuid, FGuid>, TMap<FGuid, FGuid>>* Ids = CopiedIds.Find(NewName);
+					const TMap<FGuid, FGuid> NoIds;
+					CarrySceneDataIds(**Source, *Shot, Ids ? &Ids->Key : &NoIds, Ids ? &Ids->Value : nullptr);
+				}
+			}
+			Created.Add(Shot);
+			Changed.Add(Shot);
+		}
+		else if (const int32* SavedCount = DraftSavedFrameCounts.Find(Shot); SavedCount && *SavedCount != Shot->GetFrameCount())
+		{
+			Changed.Add(Shot);
+		}
+	}
+	TArray<UTheatreShots*> Removed;
+	for (UTheatreShots* Shot : DraftSavedShots)
+	{
+		if (Shot && !DraftShots.Contains(Shot))
+		{
+			Removed.Add(Shot);
+		}
+	}
+	for (UTheatreShots* Shot : Removed)
+	{
+		if (SelectedShot == Shot)
+		{
+			SelectedShot = nullptr;
+		}
+		Shots.Remove(Shot);
+	}
+	CurrentScene->ReplaceShots(DraftShots);
+	RecomputeShotStartFrame();
+	CurrentScene->SetEndFrame(GetSceneEndFrame());
+
+	// 4. Deletions: records of removed shots, renamed shots' old folders. Failures are reported; the edit stands.
+	for (const FShotStep& Step : Plan.AfterCommit)
+	{
+		if (Step.Kind == EShotStepKind::DeleteShotUasset)
+		{
+			continue;	 // after the uasset refresh (step 6): the refreshed scene uasset no longer lists them
+		}
+		FString Revision, StepError;
+		TMap<FGuid, FGuid> Unused, UnusedSections;
+		if (!RunShotStep(*Session, SceneRootPath, Step, Revision, Unused, UnusedSections, StepError))
+		{
+			Failures.Add(FString::Printf(TEXT("%s: %s"), *Step.ToString(), *StepError));
+		}
+		else if (!Revision.IsEmpty())
+		{
+			LastRevision = Revision;
+		}
+	}
+
+	// 5. Every created shot re-read from the sidecar: its ids, paths, active takes, found-on-disk files and save base
+	// are what USD holds now. Before that, the session's revision follows this apply's own writes.
+	if (!LastRevision.IsEmpty())
+	{
+		NoteSidecarWritten(LastRevision);
+	}
+	if (Created.Num() > 0)
+	{
+		FString ReloadError;
+		if (!ReloadShotsFromSceneData(*Session, Created, ReloadError))
+		{
+			// The ids carried above keep the next save coherent; the next scene load rebuilds everything from USD.
+			ForgetLoadedScene();
+			Failures.Add(FString::Printf(TEXT("the new shots were written, but the timeline could not re-read them (%s); enter any shot and leave it (or restart Theatre) to load them from USD"), *ReloadError));
+		}
+	}
+
+	// 6. This machine's copy for older builds: changed shots and the scene, then the uassets of shots that left.
+	FString RefreshError;
+	if (!RefreshUassetsAfterChange(*Session, Changed, Session->SidecarRevision, RefreshError))
+	{
+		Failures.Add(FString::Printf(TEXT("saved to USD, but the uasset copy for older Theatre builds was not refreshed (%s)"), *RefreshError));
+	}
+	for (const FShotStep& Step : Plan.AfterCommit)
+	{
+		FString StepError;
+		if (Step.Kind == EShotStepKind::DeleteShotUasset && !DeleteShotUasset(*Session, Step.Shot, StepError))
+		{
+			Failures.Add(StepError);
+		}
+	}
+
+	EndSceneDraft();
+	RecomputeShotStartFrame();
+	EndFrame = GetSceneEndFrame();
+	if (CurrentFrame > EndFrame)
+	{
+		CurrentFrame = EndFrame;
+	}
+	InvalidateEvaluations();
+	ApplyFrame(CurrentFrame.Value);
+
+	// The playlist rebuild resyncs the stage, which replaces cam_<scope>'s actor: follow the new one (as at format 2).
+	if (SceneModeTimeHandle.IsValid() && UTheatreStatics::IsShotDesignMode() && !PossessedSceneCameraActor.IsValid())
+	{
+		PossessedSceneCameraActor = FindSceneCameraActor();
+		SwitchViewportToActor(PossessedSceneCameraActor.Get());
+	}
+	OnSceneDraftChanged.Broadcast();
+
+	UE_LOG(LogTemp, Log, TEXT("ApplySceneDraft (scene data): %d step(s) before the playlist, playlist [%s], %d after; %d shot(s) created, %d removed."),
+		Plan.BeforeCommit.Num(), *FString::Join(Plan.Playlist, TEXT(", ")), Plan.AfterCommit.Num(), Created.Num(), Removed.Num());
+	if (Failures.Num() > 0)
+	{
+		const FString Joined = FString::Join(Failures, TEXT("; "));
+		UE_LOG(LogTemp, Error, TEXT("ApplySceneDraft (scene data): applied, with problems: %s"), *Joined);
+		if (OutError)
+		{
+			*OutError = FText::FromString(Joined);
+		}
+		return false;
+	}
+	return true;
+}
+
 void UTheatreTimeline::DiscardSceneDraft()
 {
 	if (!bSceneDraftActive || !CurrentScene)
@@ -2410,12 +2777,13 @@ void UTheatreTimeline::SyncMissingPrimsToShot()
 
 	if (MissingPrims.Num() > 0)
 	{
+		const TArray<FString> Before = CurrentShot->ShotPrims;
 		CurrentShot->PopulateInitialPrims(MissingPrims);
-		CurrentShot->MarkPackageDirty();
-		TArray<UPackage*> PkgsToSave = { CurrentShot->GetPackage() };
-		if (!TheatreSceneFormat::RefuseSaveIfReadOnly(TEXT("UTheatreTimeline shot asset populate")))
+		// Slice C2: a shot built from USD scene data is written only when the list changed (this runs on every shot
+		// load; a sidecar write per load would be a new revision per load). The uasset path saves as before.
+		if (!TheatreSceneData::IsSceneDataShot(CurrentShot) || CurrentShot->ShotPrims != Before)
 		{
-			UEditorLoadingAndSavingUtils::SavePackages(PkgsToSave, false);
+			CurrentShot->SaveShot();
 		}
 	}
 }

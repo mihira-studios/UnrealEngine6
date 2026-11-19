@@ -193,7 +193,7 @@ namespace TheatreSceneData
 		Warn,
 	};
 
-	/** The stamp (UassetRevision) is written by the save half; until then every uasset is stamp-less, so every
-	 *  existing uasset classifies as Warn. */
+	/** UassetRevision: the package's SourceSceneDataRevision, written by the save half's uasset refresh (unset = empty =
+	 *  an older Theatre wrote it). Applied per package by TheatreSceneDataSave.h DifferencesToReport. */
 	EDivergence ClassifyDivergence(bool bUassetExists, const TOptional<FString>& UassetRevision, const FString& SidecarRevision);
 }

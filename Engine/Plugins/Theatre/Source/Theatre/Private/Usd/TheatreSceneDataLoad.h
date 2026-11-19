@@ -7,6 +7,7 @@
 
 class AUsdStageActor;
 class UTheatreScene;
+class UTheatreShots;
 
 /**
  * Slice C2, READ half (doc 112 sections 3.1-3.4 and S4; research: doc 116 c2-read-path): build the timeline's scene,
@@ -25,9 +26,12 @@ class UTheatreScene;
  *   (`{shot}/takes/<asset>/anim/<ver>`) that the uasset does not hold are shown READ-ONLY (doc 115 section 15.4).
  *   A shot folder with no window in the scene clips layer is not a shot (doc 115 section 15.1).
  *   Take files on disk the registry does not list go to UTheatreShots::FoundOnDiskTakes.
- * - Guard: this build cannot write scene data, so a scene built from USD is always READ-ONLY (A0 already makes every
- *   format-3 scene read-only while CurrentVersion is 2; if it is not, TheatreSceneFormat::LockReadOnly does it). An
- *   edit can therefore never land in the uasset only and be reverted on the next load.
+ * - Saving (slice C2 save half, TheatreSceneDataSave.h): a scene built from USD saves to USD when format 3 is this
+ *   session's format (TheatreSceneFormat::ActiveVersion) and theatre_py writes it; otherwise it is READ-ONLY
+ *   (TheatreSceneFormat::LockReadOnly), as in the read half. Either way an edit never lands in the uasset only.
+ *   Divergence is per package stamp (SourceSceneDataRevision); "Import from older Theatre" is live.
+ * - Format 3 with the sidecar MISSING (doc 112 3.1 row 2): built from derivation and discovery, never from the
+ *   uasset; saves are refused until "Rebuild scene data" (the same import) writes a sidecar.
  *
  * Game thread. Pure rules: TheatreSceneData.h.
  */
@@ -45,4 +49,49 @@ namespace TheatreSceneData
 	 */
 	UTheatreScene* LoadSceneFromUsd(AUsdStageActor& StageActor, const FString& SeqName, UTheatreScene* CurrentScene,
 		bool bMayRebuild, TFunctionRef<FString()> DefaultActiveCamera);
+
+	/**
+	 * Slice C2 save half: what the save needs to know about the scene last built from scene data. One at a time (the
+	 * timeline shows one scene).
+	 */
+	struct FSceneDataSession
+	{
+		TWeakObjectPtr<UTheatreScene> Scene;
+		/** Master's real path: the stage_path every scene-data call passes. */
+		FString MasterPath;
+		/** Absolute, forward slashes. */
+		FString SequenceDir;
+		/** The sequence directory's name; also MVL_SCOPE (LoadSceneFromUsd refuses any other). */
+		FString SequenceName;
+		/** The sidecar revision last read or written (doc 112 section 2.2). Empty when there is no sidecar. */
+		FString SidecarRevision;
+		/** Scene-data saves may run: format 3 is this session's format, theatre_py writes it and the sidecar exists.
+		 *  False = every scene-data save is refused with SaveRefusedWhy (nothing written; edits stay in memory). */
+		bool bSaveAllowed = false;
+		FText SaveRefusedWhy;
+		/** The sidecar is missing at format 3 (doc 112 section 3.1 row 2): built from derivation and discovery alone;
+		 *  "Rebuild scene data" is offered. */
+		bool bSidecarMissing = false;
+		/** This machine's uasset holds older-Theatre data USD lacks (doc 112 section 3.4): the uasset refresh is held -
+		 *  never overwrite it - until the user imports it ("Import from older Theatre"). */
+		bool bUassetRefreshHeld = false;
+	};
+
+	/** The session of Scene when Scene is the scene last built from scene data; else null. */
+	FSceneDataSession* FindSceneDataSession(const UTheatreScene* Scene);
+
+	/** The session whose scene lists Shot; else null (a uasset shot, a draft stand-in). */
+	FSceneDataSession* FindSceneDataSessionForShot(const UTheatreShots* Shot);
+
+	/** After this session's own sidecar write: remember the revision and the file's new timestamp, so the next scene
+	 *  load keeps the objects instead of rebuilding them from what was just written. */
+	void NoteSidecarWritten(const FString& Revision);
+
+	/** The sidecar changed under the timeline (an import, a rebuild): the next scene load with no shot open rebuilds
+	 *  from it. */
+	void ForgetLoadedScene();
+
+	/** Remember that this session imported this machine's older data for SequenceDir (PathKey): from the next build of
+	 *  the scene on, its uasset is no longer held (doc 112 section 3.4: the user chose; USD stays the truth). */
+	void NoteOlderDataImported(const FString& SequenceDir);
 }

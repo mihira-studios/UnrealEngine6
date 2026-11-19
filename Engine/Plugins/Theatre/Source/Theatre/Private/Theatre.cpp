@@ -17,6 +17,9 @@
 #include "IPythonScriptPlugin.h"
 #include "Interfaces/IPluginManager.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformCrashContext.h"
+#include "HAL/PlatformProcess.h"
+#include "Misc/Paths.h"
 #include "UnrealUSDWrapper.h"
 #include "USDClassesModule.h"
 #include "USDConversionUtils.h"
@@ -50,6 +53,13 @@ void FTheatreModule::StartupModule()
 	// Played-back characters' bounds follow their animated pose (they have no physics asset - see the
 	// USD.GeneratePhysicsAssets note below - so the engine's own box is the bind pose; TheatrePlaybackBounds.h).
 	TheatrePlaybackBounds::Register();
+
+	// The Python crash trace (theatre_dispatch.py: faulthandler writes every thread's Python stack to this
+	// file on a native crash, before UE's handler) travels with the crash report: the crash handler moves
+	// registered files into the report folder. Same name rule as PYTHON_CRASH_FILE_PREFIX there. A session
+	// whose Python never imported theatre_dispatch has no such file, and the handler skips it.
+	FGenericCrashContext::AddFile(FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectLogDir(),
+		FString::Printf(TEXT("TheatrePythonCrash-%u.log"), FPlatformProcess::GetCurrentProcessId()))));
 
 	// The stock camera-preview PIP (ULevelEditorViewportSettings::bPreviewSelectedCameras) is NOT forced off
 	// here any more. Lead ruling 2026-09-28 supersedes the earlier "disable it outright": PIPs stay available

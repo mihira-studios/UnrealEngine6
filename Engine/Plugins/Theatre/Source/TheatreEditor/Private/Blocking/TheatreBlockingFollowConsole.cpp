@@ -274,6 +274,36 @@ namespace
 					FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(Prop)), FText::FromString(Args[1])));
 			}
 		}));
+
+	// ---- 2026-11-17: twin of a prop card's "offset" field ----
+	const TCHAR* GFaceOffsetUsage = TEXT("usage: Theatre.Blocking.FaceOffset <prop> <mark> <yaw> <pitch> <roll> | <prop> <mark> off (choreoGRAPH open)");
+
+	FAutoConsoleCommand GTheatreBlockingFaceOffsetCmd(
+		TEXT("Theatre.Blocking.FaceOffset"),
+		TEXT("choreoGRAPH (must be open): what a prop card's offset field does: Theatre.Blocking.FaceOffset <prop> <mark> <yaw> <pitch> <roll> - degrees layered on ")
+		TEXT("how the prop faces on the leg into <mark> (its heading under faceTravel, its own rotation under fixed): yaw + turns it right (a drift / crab angle), ")
+		TEXT("pitch + nose up, roll + right side down, about the prop's own axes. 'off' (or 0 0 0) clears it. One undo step."),
+		FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+		{
+			UTheatreRouteEditService* Edit = UTheatreRouteEditService::Get();
+			FVector YawPitchRoll = FVector::ZeroVector;
+			const bool bOff = Args.Num() == 3 && Args[2].TrimStartAndEnd().Equals(TEXT("off"), ESearchCase::IgnoreCase);
+			const bool bValues = Args.Num() == 5 && FollowConsoleNumber(Args[2], YawPitchRoll.X) && FollowConsoleNumber(Args[3], YawPitchRoll.Y)
+				&& FollowConsoleNumber(Args[4], YawPitchRoll.Z);
+			if (!FTheatreBlockingMode::IsActive() || !Edit || !(bOff || bValues))
+			{
+				UE_LOG(LogTemp, Warning, TEXT("[blocking] face offset: %s"), GFaceOffsetUsage);
+				return;
+			}
+			FString Prop;
+			const FString Take = FollowConsoleTake(Args[0], GFaceOffsetUsage, Prop);
+			if (!Take.IsEmpty())
+			{
+				UE_LOG(LogTemp, Display, TEXT("[blocking] face offset: %s %s yaw %g pitch %g roll %g"), *Prop, *Args[1], YawPitchRoll.X, YawPitchRoll.Y, YawPitchRoll.Z);
+				Edit->SubmitPropFaceOffset(Take, Args[1], YawPitchRoll, FText::Format(LOCTEXT("ConsoleFaceOffset", "{0} offset into {1} (console)"),
+					FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(Prop)), FText::FromString(Args[1])));
+			}
+		}));
 }
 
 #undef LOCTEXT_NAMESPACE

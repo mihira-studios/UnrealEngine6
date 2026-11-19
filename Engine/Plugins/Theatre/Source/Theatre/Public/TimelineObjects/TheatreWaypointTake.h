@@ -69,6 +69,10 @@ public:
 	const FString& GetSceneDataWaypointPayload() const { return SceneDataWaypointPayload; }
 	int32 GetSceneDataWaypointPayloadVersion() const { return SceneDataWaypointPayloadVersion; }
 
+	/** Every take file this take has authored and not evicted (AuthoredTakePaths), as stored. Read by the scene-format
+	 *  2 -> 3 uasset exporter (slice C1). */
+	const TArray<FString>& GetAuthoredTakePaths() const { return AuthoredTakePaths; }
+
 protected:
 	/** Sections (frames only, no waypoints), AuthoredTakePaths and the unread payload (GetSceneDataWaypointPayload). */
 	virtual void RestoreSceneDataSections(const FTheatreSceneDataTake& Record, float FrameRate) override;

@@ -493,7 +493,8 @@ namespace TheatreGenAnim
 			TEXT("upper"), // upper: doc 108 the upper-body driver, every take with upper-body items or a perform beat (2026-11-06)
 			TEXT("fall"), // fall: fall v1 (stays down), every take that baked a fall beat (2026-11-11)
 			TEXT("vaultdrop"), // vaultdrop: every take that baked a vault / hurdle over a lower far side (2026-11-11)
-			TEXT("sit") }; // sit: every take that baked a sit (the seat montage, seated to the end; 2026-11-11)
+			TEXT("sit"), // sit: every take that baked a sit (the seat montage, seated to the end; 2026-11-11)
+			TEXT("faceoff") }; // faceoff: a marks-driven prop take with a face offset (yaw / pitch / roll on its heading; 2026-11-17)
 		auto IsCodeKey = [](const FString& Key)
 		{
 			for (const TCHAR* Code : CodeKeys)

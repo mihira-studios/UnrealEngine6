@@ -13,13 +13,33 @@ class AUsdStageActor;
  * whose sequence is older than CurrentVersion offers the upgrade (lead 2026-11-04: "ask, but we don't need a dry run.
  * just update and move on"): one notice with an Upgrade button that runs stagelib.upgrade_scene_format at once (it backs
  * up every file it rewrites), then a summary; if it left animated prims alone, a persistent warning naming them.
- * Console twin: Theatre.Scene.Upgrade [stage path].
+ * Console twin: Theatre.Scene.Upgrade [stage path] [usd-only].
+ *
+ * Format 3 (slice C1, doc 112 S3): scene and shot data in USD (the `{seq}_theatre.usda` sidecar). The 2 -> 3 step needs
+ * this machine's Theatre timeline data, which only C++ can read: RunUpgrade exports the scene uasset
+ * (TheatreUassetExport.h) and passes the file to the upgrade; shots with no such data are built from USD alone only
+ * after a SECOND confirmation (Python's USD_ONLY_CONFIRMATION_REQUIRED). theatre_py writes 3 only once its
+ * SCENE_FORMAT_VERSION is 3 (the plugin's .crew/scripts/c1_enable_format3.py, run after this build); until then it
+ * answers "already current" and RunUpgrade says theatre_py is behind this build.
  */
 namespace TheatreSceneFormat
 {
-	/** Must match theatre_py utils/scene_format.SCENE_FORMAT_VERSION / LEGACY_SCENE_FORMAT. */
-	constexpr int32 CurrentVersion = 2;
+	/** Must match theatre_py utils/scene_format.SCENE_FORMAT_VERSION / LEGACY_SCENE_FORMAT. 3 = scene data in USD (slice
+	 *  C1, 2026-11-18); 2 = one transform convention; 1 = legacy. */
+	constexpr int32 CurrentVersion = 3;
 	constexpr int32 LegacyVersion = 1;
+
+	/** The format this session offers, upgrades to, saves and treats as current (lead 2026-11-19, beta): the lower of
+	 *  CurrentVersion and the format theatre_py writes (querylib.get_scene_format_version, asked once per session through
+	 *  the normal dispatch; not asked / no answer = 2, logged). So the Python install switches format 3 on
+	 *  (.crew/scripts/c1_enable_format3.py) and off (--revert) with no rebuild. Theatre.SceneFormat.Format3 is a kill
+	 *  switch: 1 (default) = allowed, 0 = force 2 (a format-3 scene then opens READ-ONLY as newer). Game thread for the
+	 *  first ask; any thread after. */
+	int32 ActiveVersion();
+
+	/** ActiveVersion's rule. Pure. bAllowed = the kill switch; PythonFormat = theatre_py's answer (INDEX_NONE = none):
+	 *  2 when not allowed or no answer, else PythonFormat clamped to [2, CurrentVersion]. */
+	int32 ResolveActiveVersion(bool bAllowed, int32 PythonFormat);
 
 	/** Which of a stage's layers (real paths, strongest first) is its sequence's master: the first that is
 	 *  D/master/{D's folder name}_master.usda - the rule theatre_py utils/scene_format.find_sequence_dir uses, so the
@@ -82,7 +102,24 @@ namespace TheatreSceneFormat
 	void Startup();
 	void Shutdown();
 
-	/** Run stagelib.upgrade_scene_format on StagePath and post the result notices (and log every entry). Game thread.
+	/** What RunUpgrade does when the 2 -> 3 step would build shots from USD alone (no Theatre timeline data on this
+	 *  machine for them). Never decided silently: the user answers, or typed the console's explicit flag. */
+	enum class EUsdOnlyConfirmation : uint8
+	{
+		/** A Yes / No dialog naming the shots (default No; an unattended run gets No). The notice's Upgrade button. */
+		Ask,
+		/** Already confirmed (Theatre.Scene.Upgrade ... usd-only): the shots are logged, then upgraded. */
+		Confirmed,
+		/** Not confirmed (Theatre.Scene.Upgrade without usd-only): the shots are logged with how to confirm; nothing runs. */
+		Refuse,
+	};
+
+	/** Run stagelib.upgrade_scene_format on StagePath and post the result notices (and log every entry). Exports this
+	 *  machine's scene uasset first (the 2 -> 3 step's input; nothing is written when the export fails). Game thread.
 	 *  True when the sequence is current afterwards. */
-	bool RunUpgrade(const FString& StagePath);
+	bool RunUpgrade(const FString& StagePath, EUsdOnlyConfirmation UsdOnly = EUsdOnlyConfirmation::Ask);
+
+	/** The message after theatre_py's USD_ONLY_CONFIRMATION_REQUIRED token in a failed call's error text (it names the
+	 *  shots with no Theatre timeline data), or empty when the error is anything else. Pure. */
+	FString ExtractUsdOnlyMessage(const FString& PythonError);
 }

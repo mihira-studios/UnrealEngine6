@@ -31,6 +31,11 @@
 #include "UsdWrappers/UsdAttribute.h"
 #include "UsdWrappers/UsdStage.h"
 #include "Usd/TheatreSceneFormat.h"
+#include "Usd/TheatreSceneDataSave.h"
+#include "Usd/TheatreSceneDataLoad.h"
+#include "TimelineObjects/TheatreCameraTake.h"
+#include "TimelineObjects/TheatreVCamTake.h"
+#include "TimelineObjects/TheatreWaypointTake.h"
 
 
 
@@ -416,14 +421,93 @@ void UTheatreShots::RemoveTake(UTheatreTakeBase* Take)
 
 void UTheatreShots::SaveShot()
 {
+	// Slice C2 save half: a shot built from the scene-data sidecar saves to USD first, then refreshes its uasset.
+	if (TheatreSceneData::IsSceneDataShot(this))
+	{
+		TheatreSceneData::SaveShot(*this);
+		return;
+	}
+	// A uasset save outside the scene-data path is not a refresh from USD: drop the stamp (doc 112 3.4), as an older build
+	// re-saving the package would. Empty for every format-2 shot, so nothing changes there.
+	SourceSceneDataRevision.Reset();
 	MarkPackageDirty();
 	TArray<UPackage*> PaksToSave;
 	PaksToSave.Add(GetPackage());
-	if (TheatreSceneFormat::RefuseSaveIfReadOnly(TEXT("UTheatreShots::SaveShot (shot asset)")))
+	if (TheatreSceneFormat::RefuseSaveIfReadOnly(TEXT("UTheatreShots::SaveShot (shot asset)"))
+		|| TheatreSceneData::RefuseStaleUassetSave(TEXT("UTheatreShots::SaveShot (shot asset)")))
 	{
 		return;
 	}
 	UEditorLoadingAndSavingUtils::SavePackages(PaksToSave, false);
+}
+
+UTheatreTakeBase* UTheatreShots::AddFoundOnDiskTake(int32 Index)
+{
+	if (!FoundOnDiskTakes.IsValidIndex(Index) || !TheatreSceneData::IsSceneDataShot(this))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("UTheatreShots::AddFoundOnDiskTake: shot %s has no found-on-disk take %d (or is not built from scene data)."),
+			*ShotName.ToString(), Index);
+		return nullptr;
+	}
+	const TheatreSceneData::FSceneDataSession* Session = TheatreSceneData::FindSceneDataSessionForShot(this);
+	if (!Session || !Session->bSaveAllowed || TheatreSceneFormat::IsStageReadOnly(UsdStageActor.Get()))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("UTheatreShots::AddFoundOnDiskTake: shot %s cannot be saved now (%s); nothing added."),
+			*ShotName.ToString(), Session ? *Session->SaveRefusedWhy.ToString() : TEXT("read-only"));
+		return nullptr;
+	}
+	const FTheatreFoundTakeFile Found = FoundOnDiskTakes[Index];
+	UClass* TakeClass = nullptr;
+	switch (Found.Type)
+	{
+	case ETheatreSceneDataTakeType::Camera:   TakeClass = UTheatreCameraTake::StaticClass(); break;
+	case ETheatreSceneDataTakeType::VCam:     TakeClass = UTheatreVCamTake::StaticClass(); break;
+	case ETheatreSceneDataTakeType::Waypoint: TakeClass = UTheatreWaypointTake::StaticClass(); break;
+	case ETheatreSceneDataTakeType::Anim:     break;	 // never registered (doc 115 section 12); never listed either
+	}
+	if (!TakeClass || Found.Prim.IsEmpty())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("UTheatreShots::AddFoundOnDiskTake: %s cannot be added (type or prim unknown)."), *Found.RelativeFile);
+		return nullptr;
+	}
+
+	// The record the read path builds for an unregistered sublayered file (doc 115 section 14 item 9): named after its
+	// version folder, one section spanning the shot. theatre_py assigns the id at the save below.
+	FTheatreSceneDataTake Record;
+	Record.Type = Found.Type;
+	Record.Name = Found.Version.IsEmpty() ? FPaths::GetBaseFilename(Found.File) : Found.Version;
+	Record.Prim = Found.Prim;
+	Record.File = Found.File;
+	Record.bFileExists = true;
+	Record.bActive = false;
+	Record.bRegistered = false;
+	FTheatreSceneDataSection& Section = Record.Sections.AddDefaulted_GetRef();
+	Section.Id = FGuid::NewGuid();
+	Section.Name = Record.Name;
+	Section.StartFrame = ShotStartFrame.Value;
+	Section.EndFrame = ShotStartFrame.Value + FMath::Max(GetFrameCount(), 1) - 1;
+
+	const UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+	const float FrameRate = Timeline && Timeline->GetTargetFrameRate() > 0.f ? Timeline->GetTargetFrameRate() : 24.f;
+	const bool bCameraList = Found.Type == ETheatreSceneDataTakeType::Camera || Found.Type == ETheatreSceneDataTakeType::VCam
+		|| UTheatreStatics::IsCameraPrim(Found.Prim, UsdStageActor.Get());
+
+	Modify();
+	UTheatreTakeBase* Take = NewObject<UTheatreTakeBase>(this, TakeClass, MakeUniqueObjectName(this, TakeClass), RF_Transactional);
+	Take->ApplySceneDataRecord(Record, this, bCameraList, FrameRate);
+	(bCameraList ? CameraTakes : ActorTakes).Add(Take);
+	ShotPrims.AddUnique(Found.Prim);
+	FoundOnDiskTakes.RemoveAt(Index);
+	BuildTakesMap();
+	// Activating sublayers the file in lay and saves (ActivateTakeForPrim -> SaveShot); the save registers the take.
+	ActivateTakeForPrim(Take, Found.Prim);
+	if (!Take->IsTakeActive())
+	{
+		SaveShot();
+	}
+	OnTakesMapUpdated.Broadcast();
+	UE_LOG(LogTemp, Log, TEXT("UTheatreShots::AddFoundOnDiskTake: %s added to shot %s as '%s'."), *Found.RelativeFile, *ShotName.ToString(), *Record.Name);
+	return Take;
 }
 
 void UTheatreShots::ActivateTakeForPrim(UTheatreTakeBase* Take, const FString& PrimPath)

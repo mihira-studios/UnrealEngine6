@@ -405,11 +405,12 @@ FReply STimelineOutliner::OnAddTake(FString Prim)
 
 	// Slice C2 read half (doc 112 section 2.4): take files of this prim that are on disk but neither registered nor
 	// sublayered. Only a shot built from the scene-data sidecar has any. Listed, never added automatically.
-	if (const UTheatreShots* MenuShot = Shot.Get())
+	if (UTheatreShots* MenuShot = Shot.Get())
 	{
 		bool bFoundSection = false;
-		for (const FTheatreFoundTakeFile& Found : MenuShot->FoundOnDiskTakes)
+		for (int32 FoundIndex = 0; FoundIndex < MenuShot->FoundOnDiskTakes.Num(); ++FoundIndex)
 		{
+			const FTheatreFoundTakeFile& Found = MenuShot->FoundOnDiskTakes[FoundIndex];
 			if (Found.Prim != Prim)
 			{
 				continue;
@@ -427,15 +428,28 @@ FReply STimelineOutliner::OnAddTake(FString Prim)
 			case ETheatreSceneDataTakeType::Anim:     TypeLabel = TEXT("anim"); break;
 			case ETheatreSceneDataTakeType::Waypoint: TypeLabel = TEXT("waypoint"); break;
 			}
-			// TODO(C2 save half): "Add to shot" registers the file in the scene data (stagelib.write_shot_data) and
-			// activates it. Until then the entry is listed and disabled.
+			// Slice C2 save half: "Add to shot" registers the file in the scene data and activates it
+			// (UTheatreShots::AddFoundOnDiskTake). Matched by file, not index, so a list changed since the menu opened
+			// never adds the wrong file.
+			const TWeakObjectPtr<UTheatreShots> WeakShot = MenuShot;
+			const FString FoundFile = Found.File;
 			MenuBuilder.AddMenuEntry(
 				FText::Format(LOCTEXT("FoundOnDiskEntry", "{0} ({1}) - Add to shot"),
 					FText::FromString(Found.Version.IsEmpty() ? FPaths::GetBaseFilename(Found.File) : Found.Version), FText::FromString(TypeLabel)),
-				FText::Format(LOCTEXT("FoundOnDiskEntryToolTip", "{0}\nThis take file is on disk but is not one of this shot's takes. Adding it comes with the scene-data save update."),
+				FText::Format(LOCTEXT("FoundOnDiskEntryToolTip", "{0}\nThis take file is on disk but is not one of this shot's takes. Add it to the shot (registered and made active; the file is not changed)."),
 					FText::FromString(Found.RelativeFile)),
 				FSlateIcon(),
-				FUIAction(FExecuteAction(), FCanExecuteAction::CreateLambda([]() { return false; })));
+				FUIAction(FExecuteAction::CreateLambda([WeakShot, FoundFile]()
+				{
+					if (UTheatreShots* Target = WeakShot.Get())
+					{
+						const int32 Index = Target->FoundOnDiskTakes.IndexOfByPredicate([&FoundFile](const FTheatreFoundTakeFile& F) { return F.File == FoundFile; });
+						if (Index != INDEX_NONE)
+						{
+							Target->AddFoundOnDiskTake(Index);
+						}
+					}
+				})));
 		}
 		if (bFoundSection)
 		{

@@ -287,6 +287,12 @@ added to its worker lines.
 "report exit code: $LASTEXITCODE"
 New-Item -ItemType Directory -Force -Path "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\spikes\114\RUN2" | Out-Null
 Copy-Item -Force "T:\_theatre_sync_spike\RUN2\summary.json","T:\_theatre_sync_spike\RUN2\env-*.json" "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\spikes\114\RUN2\"
+Get-ChildItem "T:\_theatre_sync_spike\RUN2" -Directory | ForEach-Object {
+    $d = "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\spikes\114\RUN2\$($_.Name)"
+    New-Item -ItemType Directory -Force -Path $d | Out-Null
+    Copy-Item -Force (Join-Path $_.FullName "rounds.jsonl") $d -ErrorAction SilentlyContinue }
+Copy-Item -Force "T:\_theatre_sync_spike\RUN2\label-*.json" "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\spikes\114\RUN2\"
+"files kept: " + (Get-ChildItem -Recurse "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\spikes\114\RUN2" -File).Count
 ```
 
 **What the exit code means:**
@@ -357,7 +363,7 @@ question block 5 answers across machines.
 ```powershell
 & "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" cleanup --root "T:\_theatre_sync_spike" --run RUN1 --yes
 & "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" cleanup --root "T:\_theatre_sync_spike" --run RUN2 --yes
-Remove-Item -Recurse -Force "T:\_showsync_contract"
+if (Test-Path "T:\_showsync_contract") { Remove-Item -Recurse -Force "T:\_showsync_contract" }
 Remove-NetFirewallRule -DisplayName "theatre sync spike 47811"
 ```
 

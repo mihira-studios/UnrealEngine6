@@ -36,8 +36,16 @@ protected:
 	
 	UPROPERTY(EditAnywhere, Category="Scene")
 	FFrameNumber EndFrame = 120;
-	
+
+	/** Slice C2 save half (doc 112 section 3.4): the scene-data sidecar revision this scene uasset was last refreshed
+	 *  from by a format-3 save; empty = written by an older Theatre (compared with USD on the next format-3 load). */
+	UPROPERTY(VisibleAnywhere, Category="Scene")
+	FString SourceSceneDataRevision;
+
 public:
+	const FString& GetSourceSceneDataRevision() const { return SourceSceneDataRevision; }
+	void SetSourceSceneDataRevision(const FString& Revision) { SourceSceneDataRevision = Revision; }
+
 	void AddShot(const FName& ShotName, float Duration);
 	
 	void AddShot(TObjectPtr<UTheatreShots> NewShot);

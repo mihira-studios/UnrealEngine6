@@ -136,7 +136,9 @@ outrank the default in the same spec, so every later viewport drag of that camer
 (`UTheatreShots::CameraTakes`), not discovered from USD. A take written from Python alone plays but is
 invisible in the timeline — no switch, no delete. `AdoptCameraTake` goes through `AddTakeForPrim`
 (deactivating the prim's previous take) and `UTheatreCameraTake::AdoptSection` → `CommitSection`, the
-same commit path a live recording ends with. Current shot only. `import_camera_take` does NOT yet adopt
+same commit path a live recording ends with. Current shot only.
+**Format-3 scenes (scene data in USD, 2026-11-19, unbuilt):** registration writes the take into `{seq}_theatre.usda` and calls
+`UTheatreSceneDataLibrary::ReloadShotSceneData` to show it; it never writes the shot's ActiveCamera. `import_camera_take` does NOT yet adopt
 its takes (same invisibility, pre-existing).
 
 `save_animation` authors translate via `ue_loc_to_usd_d` (double end to end) — the old `Vec3f`
@@ -191,7 +193,17 @@ proper backwards compatibility for all usds generated, esp for stuff like choreo
   code keys - doc 105 section 5) and ships an upgrade step plus an old-format fixture test in the SAME change. Upgrades are
   explicit, backed up, idempotent, never silent; agents never run them. Recordings are never rewritten: re-record to upgrade.
 - **Stamp:** master `customLayerData "theatre:sceneFormat"` (int; absent = 1). Current = 2 (one transform convention). New
-  sequences are stamped by `create_scene_stage`. C++ twin constant: `Theatre/Private/Usd/TheatreSceneFormat.h` `CurrentVersion`.
+  sequences are stamped by `create_scene_stage`. C++ twin constant: `Theatre/Private/Usd/TheatreSceneFormat.h` `CurrentVersion`
+  (= 3 since slice C1, 2026-11-18, but OFF: the session uses `ActiveVersion()`, 3 only with `Theatre.SceneFormat.Format3 1`,
+  until C2's save half lands; theatre_py stays 2 except while `.crew/scripts/c1_enable_format3.py` is applied for a test).
+  UPDATED 2026-11-19 (beta, doc 115 section 21): `ActiveVersion()` = min(CurrentVersion, what theatre_py writes); the
+  CVar is only a kill switch (default 1). theatre_py at 3 = the whole feature on, `--revert` = off, no rebuild. At format 3
+  every timeline save goes USD first (`TheatreSceneDataSave`), then refreshes the uasset (`SourceSceneDataRevision`);
+  shot add / delete / rename / duplicate / move / resize go through `ApplySceneDraftToSceneData`; split is refused.
+  **DEFAULT since 2026-11-19 (lead: "as a default for the beta release"): theatre_py `SCENE_FORMAT_VERSION = 3`,
+  `THEATRE_BUILD_MIN = 2`** (applied with `c1_enable_format3.py`; `--revert` is now the way BACK, not the test switch).
+  New sequences start at 3 with an empty sidecar; an older scene offers "Upgrade it?" on open, per scene, on the
+  artist's own machine (the upgrade reads THAT machine's uassets) - never pre-upgraded centrally, never silent.
 - **Upgrade:** opening an older sequence by ANY path (scene root, shot root, level load, USD Stage editor:
   `TheatreSceneFormat::Startup` hooks every editor stage actor's `OnStageChanged`) shows "made with an older Theatre. Upgrade
   it?", once per sequence per session (a "Not now" is not re-asked on shot enter); master is resolved from the opened layer
@@ -275,6 +287,23 @@ proper backwards compatibility for all usds generated, esp for stuff like choreo
   (`theatre:route:bank` strength, `bankMaxDeg` default 45): lean = strength x atan(a_side / g), clamped then smoothed, rolled about
   the forward axis through the footprint contact point, after heading + Follow Ground tilt; marks-driven and convoy followers.
   `;bank=` (CODE key `bank`) only when on; off = byte-identical. Tray toggle + `Theatre.Blocking.Bank <prop> <strength|off>`.
+- **Face offset** (2026-11-17, lead "do it"; built, lead tested OK the same day; amends ADR 69, whose quatd `faceOffset` was never
+  built): `theatre:route:faceOffsetDeg` double3 `[yaw, pitch, roll]` on a PROP mark, the leg into it (`faceTravel` or `fixed`), via
+  `set_route_mark face_offset` (`[0, 0, 0]` = clear, never stored). Yaw joins the heading (+ = right; turns in holds, Follow Ground
+  lays the footprint that way); pitch (+ nose up) then roll (+ right side down) about the prop's own axes (`_route_kinematic.
+  body_tilt_quat`), blended across a hold; a zero hold snaps with a warning. Ground tilt + bank on top. Ignored (warned) on held /
+  follower props. `;faceoff=` (CODE key `faceoff`) only on takes with one; additive, older builds ignore it. Tray: card's `offset`
+  field next to "Faces:"; console `Theatre.Blocking.FaceOffset <prop> <mark> <yaw> <pitch> <roll>|off`.
+- **Arms row** (2026-11-19, lead asked; unbuilt at the time of writing): a CHARACTER tab's manual stances / actions (doc 108 upper-body
+  items), before only the agent could add them. Generic over weapons: get_route_take's `arms` (`_route_upper.arms_view`: the weapon
+  held in a hand + its action names from `beat_clips.json` `upper.<weapon>`; read-only, nothing authored) drives `+ Stance` (hip /
+  ads: `_route_upper.OFFERED_STANCES`) and `+ Action`, timed from the selected mark; each item row edits stance / clip, from (shot start / at / leaves a mark),
+  offset, length, loop, aim, Remove - each one `add/set/remove_route_upper_item` = one Ctrl+Z. The weapon itself is still the prop
+  tab's Weapon pill. Gestures are listed (timing editable) but not addable here. The choreoGRAPH agent's skill gives every weapon
+  it puts in a hand a stance from the shot start (lead: "update the agent also to set this up").
+  **`carry` is held back** (lead 2026-11-19, until visual sign-off): it has no stance clip, so motion matching's unarmed arms get
+  both hands IK'd onto the weapon (warped). Not offered by the tray or the skill (the agent's default stance is `hip`); still
+  read and baked, so takes that already have one keep playing. Re-enable = add it back to `OFFERED_STANCES` + the skill.
 
 ### Route takes and the Route bake
 
@@ -499,7 +528,8 @@ Design: docs 89 (+ its "Lead rulings" block) and 89a; code `TheatreRouteCrossing
   `py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py"`. The per-step root CSV must be byte-identical
   to **md5 `5bc2920f`** (lead ACCEPTED 2026-11-04 after the doc 104 stop-decel change; replaces `a0384c7a`, which replaced `5ec6733d`). Any work that must not change GenAnim proves it here.
 - **Test shot** for everything else: cor **`sc_02` sh002** (fresh when chosen), set in ONE place,
-  `.crew/scripts/test_target.py` (`STAGE`, `SHOT`); live scripts read it. Never bb3 sq01.
+  `.crew/scripts/test_target.py` (`STAGE`, `SHOT`); live scripts read it. bb3 is no longer special (lead
+  2026-11-19: "don't consider making any exceptions for it"; the old "never bb3 sq01" is lifted).
 
 ### Agent surface for choreoGRAPH
 
@@ -633,6 +663,19 @@ copied kit primitive that intentionally **freezes**, drifting from a newer kit (
 **overwrite-in-place**, and that overwrite propagates to every placed instance — correct for a
 placeholder assembly, since the whole reason to overwrite one is that a human asked to change the
 assembly, not one placement of it.
+
+**Superseded by doc 113 / slice B4 (built 2026-11-18, dormant until the scene format is 3).** In
+practice the overwrite was never built (`publish_assembly` refuses an existing `v000`). With
+`SCENE_FORMAT_VERSION >= 3` (`_wrapper_layers.previz_versioned_layout_enabled`, the one switch):
+each publish writes a new immutable `{asset}/v{NNN}/` (staged in `.tmp.v{NNN}.*`, verified, one
+rename; interface stamps `customLayerData theatre:previz:layoutVersion = 2`); a managed assembly
+(`{asset}/.theatre_sync/`) needs its lock (`utils/sync_lock.py`, twin of showsync's `decide`; no
+user identity until slice D1, so managed = refused); the store commit is the launcher's
+(`store_commit` in the return, showsync `worktree.publish_assembly_version`). dprims become
+content-addressed: `dprims/{name}/{hash16}/` named by `utils/content_digest.py` (twin of showsync
+`content_digest`, same golden vector). Legacy flat trees (`{asset}/{asset}.usda`, `dprims/{name}/`)
+are read forever and never written again. `add_asset` refuses to place an assembly that has
+versioned publishes until pinning (slice C3) exists.
 
 `add_asset`'s blockout guard was **widened, not weakened**: a `theatre:blockoutTag` is valid for
 `asset_category` in `{"dprims", "previz"}`. It still raises for any other category, because tagging a

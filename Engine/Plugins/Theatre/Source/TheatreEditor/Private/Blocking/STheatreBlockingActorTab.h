@@ -149,6 +149,8 @@ private:
 	/** set_route_mark of one string field; empty Value clears it. */
 	void SetMarkString(const FString& MarkName, const TCHAR* Field, const FString& Value, const FText& Label);
 	void SetHold(const FString& MarkName, const FString& Text);
+	/** Props: "yaw, pitch, roll" (degrees) -> the leg's face offset; blank clears it. */
+	void SetFaceOffset(const FString& MarkName, const FString& Text);
 	/** "x, y, z" (UE cm) -> a 'point' aim. */
 	void SetAimPoint(const FString& MarkName, const FString& Text);
 	/** A 'direction' aim = the camera's forward as it is in the viewport now (pilot or move it first). */
@@ -165,6 +167,19 @@ private:
 	/** A character take whose character holds props (the shot projection's held_by, chosen prop takes only): "Holds: rifle_1 (right
 	 *  hand)". Always a widget: collapsed (and re-read per paint) while it holds nothing. */
 	TSharedPtr<SWidget> MakeHoldsLine();
+	/** 2026-11-19 Arms row (a character take): what the character holds as a weapon (any weapon: the stances and actions come from
+	 *  get_route_take `arms`, i.e. beat_clips.json upper.<weapon>), "+ Stance" / "+ Action", and one row per upper-body item. Each
+	 *  edit is ONE add / set / remove_route_upper_item = one Ctrl+Z. Before it, stances and actions could only be added by the agent. */
+	TSharedRef<SWidget> MakeArmsRow(const FTheatreRouteTakeView& V);
+	TSharedRef<SWidget> MakeUpperItemRow(const FTheatreRouteTakeView& V, const FTheatreRouteUpperItemView& Item);
+	/** Kind "stance" (Value = carry | hip | ads) or "action" (Value = an action name), timed from the selected mark's arrival (the
+	 *  shot start when START or nothing is selected). */
+	void AddUpperItem(const FString& Kind, const FString& Value);
+	/** set_route_upper_item ItemName with Kw's fields (an empty `clear` list is not sent). */
+	void SetUpperItem(const FString& ItemName, const TSharedRef<FJsonObject>& Kw, const FText& Label);
+	/** A seconds field: blank clears Field (back to its default), a number sets it, anything else is refused with a notice. */
+	void CommitUpperSeconds(const FString& ItemName, const TCHAR* Field, const FString& Text, bool bMustBePositive);
+	void RemoveUpperItem(const FString& ItemName);
 	/** ONE edit (one Ctrl+Z): set_route_mark height_mode 'ground' on every mark (bOn), or clear it on every ground mark. */
 	void SetFollowGround(bool bOn);
 	/** set_route_hold: Holder (a cast character's prim) at Joint (empty = keep the hold's joint, hand_r for a new hold). */

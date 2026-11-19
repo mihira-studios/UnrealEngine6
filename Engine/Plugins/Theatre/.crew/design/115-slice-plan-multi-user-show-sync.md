@@ -73,7 +73,7 @@ FORMAT-3 BUNDLE (doc 105): A3 + B3 + C1 + C2 + the previz format step (doc 113 S
 
 | # | Slice | What it delivers | Discipline | Size | Depends on | AC | Source |
 |---|---|---|---|---|---|---|---|
-| D1 | Theatre read-only and session | Read `checkout.json` (OS user + machine); `SetPermissionToSave(false)`; block writes in Python dispatch; UI badge; session-marker command-line arg; save-all-dirty prompt (says unsaved in-memory layers are not uploaded); broken-lock banner; `deps.json`; `Theatre.Sync.Prepare`. MERGES doc 111 slice 6 and doc 112 S5 (they overlap; one owner). | unreal + python | M | C2, C4 | AC1, AC2, AC3, AC4 | docs 111 slice 6, 112 S5 |
+| D1 | Theatre read-only and session | Read `checkout.json` (Cognito `sub` + `machine_id`, doc 111 "Store format version"; how Theatre learns the current `sub` is D1's to design); `SetPermissionToSave(false)`; block writes in Python dispatch; UI badge; session-marker command-line arg; save-all-dirty prompt (says unsaved in-memory layers are not uploaded); broken-lock banner; `deps.json`; `Theatre.Sync.Prepare`. MERGES doc 111 slice 6 and doc 112 S5 (they overlap; one owner). | unreal + python | M | C2, C4 | AC1, AC2, AC3, AC4 | docs 111 slice 6, 112 S5 |
 | D2 | Previz update-on-open | Check on open, missing-pinned-version alarm, prompt, read-only gating, one undo step. | unreal | M | C3 | AC9 | doc 113 S4 |
 | D3 | Previz format step | Format step, adoption of existing trees, conflict re-home, 3 fixtures. Part of the format-3 bundle. | python + unreal | M | B4, C3 | AC9 | doc 113 S6 |
 
@@ -556,3 +556,286 @@ Supersedes item 10 (every layer shown) and part of item 15 (activation refused) 
   nobody can break locks (as before).
 - Still open: doc 117 slices (the quick fix and shot management on format 3), doc 118 (retire the + / import by copy).
 
+## 18. A1 result: SMB race test RUN2 (2026-11-17, recorded by the main agent)
+
+Laptop MVLLPT04 + a Windows Sandbox on the same laptop as machine B, `\\nas01\TheatreSandbox`, smb_race 1.1 (showsync's
+exact CreateFileW call). Evidence: `.crew/spikes/114/RUN2/` (RUN1, superseded: `.crew/spikes/114/RUN1/`).
+
+- **Exclusivity holds on every path form** (drive, UNC, mixed): 0 double winners in T1 (3000 rounds) and T2 (1000 lock
+  acquisitions), 0 double creators and 0 forks in T3 (3000 rounds), no second create after 300 killed creators, every
+  concurrent-rename blob intact. Gate criteria S1 S2 S3 B1 E1 PASS.
+- **O1 (orphans): 767 empty records in T3** (drive 200, UNC 269, mixed 298). Each is a 0-byte name that only the round's
+  loser tried; its create took ~15 ms instead of ~1 ms and reported AlreadyExists. Almost all come after the folder
+  outgrew the SMB client's directory cache (~500 entries). Mechanism unproven. **Accepted (main agent; lead may
+  overrule):** never a second owner; showsync waits `stale_bound_s` before burning a version or tombstoning a lock
+  generation, so the cost is a 30 s stall on a same-instant collision. The tool prints INCONCLUSIVE for O1 alone; that
+  is read as decided.
+- **Cache facts for the design:** listing visibility ~9.9 s (DirectoryCacheLifetime), by-name read 11-14 ms, not-found
+  cache ~4.9 s. `STALE_BOUND_S` stays 30 (tool suggests 20; machine B shared the laptop's NIC).
+- **A1 passed, so ruling 2 (section 9) applies: v1 = trusted-network mode only; E2 (write service) and the
+  service-mode clause of AC4 are v1.1.** (The E2 row in the slice table predates ruling 2.) Caveat: machine B was a
+  sandbox on the same laptop. One 5d sitting with a real second machine (runsheet block 5) confirms it before v1
+  ships; if that sitting fails, ruling 2's fallback applies (service mode back in v1 as the only mode). Building
+  on trusted mode meanwhile costs nothing to undo: records are identical in both modes (doc 111 section 16).
+- Rename-no-replace (T4a) double-succeeded 125/1000 (Samba check-then-rename): showsync only renames content-addressed
+  blobs, where either rename is correct. Never use rename as a lock.
+- Open: the NAS admin's `nas-settings.txt` (server-side CachingMode / DFS) for E1.
+
+## 19. Phase B/C go (2026-11-17)
+
+The lead said go after A1. Started in parallel: **B3** (upgrade 2 -> 3, theatre_py) and **C4** (worktree, showsync).
+Their carry-forward notes are folded in here when they report.
+
+**dprim unit key, for B4 (main agent decision, 2026-11-17; two-way until the first dprim record is written).**
+A dprim unit has **three** name segments: `{proj}/dprim/{asset_type}/{name}/{hash16}`, e.g.
+`cor/dprim/props/cube/3f2a9c01d4e5b678`. This matches doc 113 section 5's directory `dprims/{name}/{hash16}/` under
+`publish/{asset_type}/`, and keeps the fixed-count rule (section 13: one unit's directory can never be a sub-path of
+another's). `UNIT_KINDS["dprim"]` goes from 2 to 3 in B4, not now (no dprim record exists, and C4 is editing showsync
+in parallel). Its one version is `000001`, committed put-if-absent without a lock (doc 113 section 5 point 2; the
+lock-free path is B4's to add, section 13 "Commit"). Rejected: keying by `{name}` with the hash only inside the
+manifest, because two kits with the same `kitVersion` but different bytes would then share one unit, which is the
+failure doc 113 section 5 rejects.
+
+**C4 worktree: BUILT 2026-11-17** (`C:\dev\python\showsync\src\showsync\worktree\`; showsync suite 385 passed,
+126 skipped, re-run by the main agent; ruff clean; mypy strict clean per the implementer). Memory platform only: none
+of it has run against the real share yet (block 6 covers the store, not the worktree).
+
+- API: `checkout` (held / read-only, both write `checkout.json`; resumes after a crash), `checkin` (doc 111 section 11
+  steps 1-7 from a journal, resumable at every step), `recover_broken` (section 14 step 5), `sync_broken_state`;
+  building blocks `materialise`, `scan`, `snapshot`, `LocalLock`. Errors `WorktreeBusy`, `SessionOpen`,
+  `LocalChanges`, `JournalConflict`, `FileUnstable`.
+- New local formats (format 1 each; two-way but sticky: a later launcher must read them): `base.json` (+ sha256 per
+  file), `grant.json`, `journal.json`, `.orphaned/<os_user>_<UTC>[_readonly|_preimport][-N]/orphan.json`. Doc 111
+  section 9.5 updated. Audit `orphan.moved` carries counts only.
+- Implementer decisions (agent, two-way): acquire journaled in `grant.json`, not `journal.json`; after a release
+  `checkout.json` stays as `readonly` (never deleted; doc 111 sections 11 and 14 corrected); "read-only tree" means
+  `checkout.json`, never file attributes (a read-only attribute breaks `os.replace`); materialise never overwrites
+  local work (orphan by default, or refuse); import = create_unit + held checkout + checkin(kind=import); directory
+  links in a unit are refused; the snapshot writes into `LocalBlobCache` directly (B1 has no add API).
+- **For E1 (review when it lands):** `session_open` is a required callback; passing `lambda _: False` removes the
+  guard against changing a tree Theatre has open. It must be backed by `session.json` + pid checks.
+- **Visible change for dev scenes:** a failed held checkout leaves `.theatre_sync/` behind, so that tree then opens
+  read-only (correct for AC1).
+- **Known gap:** the scan's size + mtime fast path misses a same-size edit that also restores the mtime; `verify=True`
+  catches it and nothing calls it automatically yet. Decide in E1 (e.g. verify before every check-in).
+- Small B1 follow-ups: `store/fetch.py` does not cache the manifest locally (worked around via the journal);
+  `LocalBlobCache` has no add API.
+
+**B3 upgrade 2 -> 3: BUILT 2026-11-17, OFF until C1** (`theatre_py/python/stagelib/_scene_data_upgrade.py`,
+`stagelib/diff_uasset_export.py` (dry run, agent-refused), `upgrade_scene_format.py` now runs steps in order;
+`utils/scene_data.py` `write_shot_records`). Tests: 34 new; full theatre_py suite 3356 passed, 1 failed (pre-existing,
+`test_blockout_style` CRLF, unrelated); upgrade + scene-data suites 117 passed, re-run by the main agent.
+
+- **Gate:** a step runs only when `previous < target <= SCENE_FORMAT_VERSION`; the version is still 2, so today's
+  behaviour is byte-identical (pinned by `test_unbumped_theatre_py_never_runs_the_step`). C1 bumps Python
+  `SCENE_FORMAT_VERSION` and C++ `CurrentVersion` together; format 1 then runs 1 -> 2 -> 3 into one backup.
+- **Export contract for C1: `theatre_uasset_export/1`**, pinned by golden files
+  `tests/fixtures/uasset_export_sq78_v1.json` (+ `_empty_v1`); full shape in the module docstring. Strict keys
+  (a waypoint payload key is refused, section 17), paths relative to the sequence folder, anim takes exported for the
+  report but never registered (section 12). Two-way until December.
+- **Second confirmation** (`USD_ONLY_CONFIRMATION_REQUIRED`, re-call with `usd_only_confirmed=True`) whenever ANY scene
+  shot is missing from the export, and for an export with zero shots (an old build's auto-created empty uasset).
+- **One-way once a sidecar is live (agent decisions):** take-id namespace uuid5(URL, "theatre:scene-data:take-id") =
+  `8e5b48dd-4ca1-50ec-94a7-f5c1dfd65d2e`; the file part of the id key is the "./posix" relative path, case-folded.
+- **Deviation from doc 112 5.3 (agent, two-way):** a usd-only shot stores no ActiveCamera / ShotPrims; C2 derives both
+  on load, so a Python copy of the C++ CreateShot rule cannot drift from it.
+- **Open:**
+  - A3 bug: `utils/scene_data.py:130` normcases paths, so stored relative paths are lowercased on Windows
+    (`./SH010/Take_A.usda` -> `./sh010/take_a.usda`). Harmless on NTFS, wrong on a case-sensitive share and in what is
+    shown. Take ids are unaffected (they case-fold). Cheapest to fix before any format-3 sidecar is live.
+  - Doc 118 R3 (copy outside anim takes in at the format-3 upgrade) conflicts with section 12; not built. Lead call.
+  - Doc 112 5.4 `waypoint_payloads` is obsolete (now `waypoint_paths_not_exported`); 5.1's backup dir is picked by
+    Python, which copies the export in as `uasset_export.json`.
+
+## 20. 2026-11-18: go for everything; no network drives
+
+The lead said "go for everything" (A3 path fix, C1, B4) and: "we don't have the network drives anymore so no tests can
+be run".
+
+- **No share = no share tests.** Blocked: runsheet block 6 (contract tests on the share), the real-second-machine 5d
+  sitting (section 18's pre-ship confirmation), and anything in E1 against a real share. Everything built from here is
+  verified on showsync's memory platform and local temp dirs only. **v1 trusted-network mode now rests on one sitting
+  with machine B on the same laptop.** That stays a v1 ship blocker (main agent): if the drives are gone for good rather
+  than for now (lead 2026-11-18: temporary, back 2026-11-19), the transport choice in doc 111 (SMB share as the store) is reopened, and nothing SMB-specific should
+  be built until it is. C1 and B4 are not SMB-specific.
+- **A3 path-case bug: FIXED 2026-11-18** (main agent, `theatre_py/python/utils/scene_data.py`): stored paths keep the
+  file's own case; only comparisons case-fold (`normalised_path`), via new `_real()`. Also the `dcc_anim_ignored` list.
+  Take ids unchanged (they case-fold the path themselves). No sidecar was live, so no data to fix. Test updated (it
+  asserted the bug) + `test_relative_asset_keeps_the_files_case`; scene-data + both upgrade suites 99 passed.
+- **Doc 118 R3 (copy outside anim takes in at the format-3 upgrade): NOT built (main agent).** The lead's section 12
+  ruling keeps anim takes out of the upgrade and is newer than R3; "go for everything" did not reopen it. If outside
+  takes must come in, the place is an explicit, user-run import (C2's "Found on disk"), never the upgrade.
+- Started: C1 (uasset exporter + format 3; the live theatre_py stays at `SCENE_FORMAT_VERSION = 2` until the lead has
+  built, then `.crew/scripts/c1_enable_format3.py` flips it) and B4 (previz versioning + publish).
+
+**B4 previz versioning: BUILT 2026-11-18, OFF** (showsync `worktree/publish.py` `publish_dprim` /
+`publish_assembly_version`, `commit(require_version=)`, `VersionUnavailable`, `UNIT_KINDS["dprim"] = 3`,
+`content_digest`; theatre_py `assetlib/publish_assembly.py`, `assetlib/ensure_dprim.py`, `stagelib/_wrapper_layers.py`,
+`utils/content_digest.py` + `utils/sync_lock.py` (copies of showsync code: the editor's Python 3.11 cannot import
+showsync, 3.13), `primlib/add_asset.py` guard). Re-run by the main agent: showsync 401 passed 126 skipped; theatre_py
+B4 + publish + dprim suites 101 passed. `theatre_tools.json` regenerated (2 descriptions only). Old layouts (flat v000,
+`dprims/{name}/`) still read; fixture tests for both.
+
+- **Two switches (main agent):** the implementer gated B4 on `SCENE_FORMAT_VERSION >= 3` only, so C1's format flip would
+  also have turned it on while placing a versioned assembly still refuses (C3). Added `_wrapper_layers.
+  PREVIZ_VERSIONED_LAYOUT_ON = False`: B4 writes only when both are on; C3 flips it. Test
+  `test_format3_alone_does_not_turn_the_layout_on`.
+- **Implementer decisions (two-way unless noted):** content digest = sha256 of canonical `{format:1, files:[path,
+  sha256, size]}` over final bytes, not the manifest hash (circular: the unit name holds the hash); no
+  `theatre:dprim:contentHash` stamp in USD (stamping changes the hashed bytes; doc 113 section 5 contradicts itself);
+  a torn dprim version 1 is stepped over (up to 16), after RUN2's orphans; `theatre:previz:layoutVersion = 2` stamped
+  from B4 (one-way per version: published versions are immutable); a failed versioned publish deletes its staging dir;
+  the draft crate keeps `_v000`. Lock read from `{asset}/.theatre_sync/checkout.json`; with no identity until D1 a
+  managed assembly always refuses, an unmanaged one publishes.
+- **ACCEPTED by the lead 2026-11-19 ("ok on the dprim change"); changes ratified ADR 44:** new dprim placements always write the hashed path, so the "frozen copy"
+  becomes per placement, not per project: after a kit update, new placements get the new kit, old ones keep theirs.
+- **Out of date:** doc 113 section 5 (stamp vs final-bytes hash, R6 manifest hash), section 6 (legacy adoption as
+  version 0 vs store versions from 1; legacy `dprims/{name}/` now contains hashed sub-units, so D3 adoption must exclude
+  16-hex subdirectories), doc 111 unit table + 10.4 (dprim key, `head/000001` strictly).
+- **Open:** nothing calls the store yet (assembly commit is returned only, doc 113 Q3; dprim publish at check-in is
+  E1); with the switch on, `ensure_dprim` copies and hashes the kit item on every placement (slower big batches);
+  ingest-app acceptance of `v{NNN}` (Q1); in-editor rename of a `v{NNN}` dir while USD holds layers is untested.
+
+**C1 uasset exporter + format 3: WRITTEN 2026-11-18, UNBUILT, OFF by default.** C++ `Private/Usd/TheatreUassetExport.h/.cpp`
+(writes `theatre_uasset_export/1` byte-identical in layout to Python's `json.dumps(indent=2)`; in-memory scene uasset
+first, else loaded read-only; to `Saved/Theatre/SceneUpgrade/`, deleted on success / decline), `TheatreSceneFormat`
+(`CurrentVersion = 3`, `RunUpgrade(path, Ask|Confirmed|Refuse)`, second-confirmation Yes/No dialog defaulting to No;
+console `Theatre.Scene.Upgrade [path] [usd-only]`, without the flag it writes nothing), tests
+`Theatre.SceneData.UassetExport(+Rules)`, `Theatre.SceneFormat.SequenceDir`, `.Format3`; `Theatre.uplugin` Version 2,
+theatre_py `THEATRE_BUILD_MAX = 2`. Scripts `.crew/scripts/c1_enable_format3.py [--revert]` (also raises
+`THEATRE_BUILD_MIN` to 2) and `c1_undo_format3_upgrade.py`. Run sheet `.crew/RUNSHEET-2026-11-18-c1-format3.md`.
+Re-run by the main agent: scene-format, scene-data, upgrade and previz suites 194 passed at format 2 AND forced 3.
+
+- **Format 3 behind a console variable (main agent):** as written, building C1 made every format-2 scene offer an
+  upgrade that theatre_py (still 2) answers with "behind", and an upgraded scene opens read-only until C2's save half
+  exists. Added `TheatreSceneFormat::ActiveVersion()` = 3 only when `Theatre.SceneFormat.Format3 1`, else 2; every
+  offer / classify / upgrade use reads it (the constexpr stays 3 = what the build CAN write); the export runs only at
+  3. With it off a format-3 scene opens READ-ONLY as newer. Default flips with C2.
+- **Implementer fix, real bug:** `primlib/_take_trs_upgrade.py` converted on re-record only when the sequence format
+  EQUALLED `SCENE_FORMAT_VERSION`: at 3 every format-2 sequence would silently stop converting. Now `>= 2`
+  (`scene_format.TRS_SCENE_FORMAT`), with a test that failed on the old code.
+- **Implementer fix:** the 2->3 duration check flagged every C++ float duration (100 frames @ 24 = 4.1666665 s).
+- **Export repairs (implementer; accepted by the main agent, two-way until the first real sidecar):** a section with no
+  id or a repeated id gets a deterministic id from seq|shot|take|index; a take whose prim is not an absolute prim path
+  is left out and logged (not a refused upgrade); a second take object with the same name exports under its object
+  path. An anim take's `LastImportedTakeFilePath` is used only when absolute (skeletal targets store "True"/"False").
+- **B4 vs format 3:** 21 previz tests failed at a forced format 3 because B4 switched on with it. Fixed by B4's second
+  switch (above) plus pinning two legacy tests to 2.
+- **Still open:** section 14 item 13 (a new sequence at format 3 gets no sidecar; `create_scene_stage`) — C2's or a
+  small follow-up, must land before format 3 goes on by default; the uasset is keyed by sequence name only (same
+  name in two projects shares one, as C2); a modal from a notification button is untested in Theatre.exe; nothing
+  compiled yet (most likely nits per the implementer: `<charconv>`, the `FJsonSerializer::Serialize` overload).
+- **Doc 112 out of date:** 5.1 (file handoff, Shots list, in-memory first), 5.4 `waypoint_payloads`, 5.5 golden has no
+  waypoint payload, 6.2 / S3 newer -> read-only was built in A0, section 1 LastImportedTakeFilePath, F7 float durations.
+- The implementer ran one read-only `git config core.autocrlf` (against the no-git rule); nothing else.
+
+## 21. Beta build: scene format 3 + scene data in USD (lead 2026-11-19)
+
+Lead: "roll in the scene format upgrade and uasset deprecation. i want to hand a build out which has those features".
+Main agent decisions (two-way unless noted):
+
+- **The beta = A3 + B3 + C1 + C2 save half (save to USD first, uasset refreshed; divergence warning + explicit import;
+  section 14 item 13).** "Found on disk" takes only if done in time. **Previz (B4/C3/D3) is OUT**: it has its own switch
+  (`PREVIZ_VERSIONED_LAYOUT_ON`) and its own `theatre:previz:layoutVersion` stamp, so it does not need to share the
+  scene format bump. This amends the "format-3 bundle" note under the Phase C table.
+- **One switch, in theatre_py:** C++ `ActiveVersion()` = min(`CurrentVersion`, what theatre_py writes, asked once per
+  session); CVar `Theatre.SceneFormat.Format3` becomes a kill switch (default 1, 0 = force 2). The beta is turned on by
+  shipping theatre_py with `c1_enable_format3.py` applied (format 3, build MIN 2) and off by `--revert`, no rebuild.
+- **One-way for anyone who upgrades:** an upgraded scene is format 3 (an older build opens it read-only); the sidecar
+  shape, take-id recipe and export contract become permanent with the first artist's upgrade. Rollback per scene =
+  `c1_undo_format3_upgrade.py` (restores master from the upgrade's backup) + the uasset, which every save refreshes;
+  being verified by the C2 implementer.
+- **Gate before handing it out:** lead build -> C1 run sheet + the C2 run sheet on cor sc_02 -> one format-1 upgrade
+  -> flip theatre_py -> ship plugin and theatre_py TOGETHER (build 2 refuses an older theatre_py).
+
+**C3 previz pins: BUILT 2026-11-19, OFF (not in the beta)** (theatre_py `querylib/list_previz_pins.py`,
+`querylib/list_assembly_versions.py`, `stagelib/update_previz_pin.py` (write-stage + THEATRE_AGENT_REFUSED, doc 113
+section 7), `querylib/_previz_pin_scan.py`; `add_asset(previz_version=None)`; `report_asset_back_references`
+`by_version`; skill `assembly-publish` branches on `versioned_layout_enabled`). `theatre_tools.json` 270 -> 272
+(`list_previz_pins`, `list_assembly_versions`; `add_asset` gains `previz_version`). Re-run by the main agent: previz +
+placement suites 111 passed; implementer: 222 passed at format 2 and forced 3, full suite 3425 passed.
+
+- **A pin = the version in the payload path only** (doc 113 section 2). `theatre:previz:manifestSha256` (doc 115
+  section 5 reconciliation 2) NOT authored: main agent agrees, it is additive later and theatre_py has no store
+  manifest hash; reconciliation 2 is amended accordingly.
+- Switch off: placement as before (a versioned assembly refused; `previz_version=0` = legacy tree). `update_previz_pin`
+  edits master in memory (no save) after a backup to `.theatre_backup/<UTC>/master/`; checks the scene lock only when
+  `.theatre_sync/` exists (D1 should take that over).
+- **Not safe to flip after C3:** needs D2 (missing-pin alarm, an update action, undo), D3 (adoption; must skip hashed
+  dprim subfolders) and store wiring (commit assembly versions, scene deps) — else another machine gets an empty prim.
+- Doc 113 out of date: section 4 signature lacks `allow_older`, "one undoable step" is D2's; section 3 back-refs are
+  per version interface; section 7 "local store index" does not exist (head from `checkout.json`); section 6 fixture (a)
+  assumes D3.
+
+**C2 save half: WRITTEN 2026-11-19, C++ unbuilt** (theatre_py `utils/scene_data.py` `merge_editor_shot_record` /
+`save_editor_shot_record`, `stagelib/save_shot_data.py` + `stagelib/import_scene_data.py` (agent-refused),
+`querylib/get_scene_format_version.py`, `create_scene_stage.py` item 13; C++ `Usd/TheatreSceneDataSave.*` (the one save,
+uasset refresh, stale-timeline guard, import, `Theatre.SceneData.Import`), `TheatreSceneDataLoad.*`, `TheatreSceneFormat.*`,
+`TheatreTimeline.cpp` (all saves via `SaveShot`), `STimelineOutliner.cpp` (Found on disk), tests
+`Theatre.SceneData.Save.*`, `Theatre.SceneFormat.ActiveVersion`; `.crew/scripts/c2_check_scene_data.py`). Re-run by the
+main agent: save + scene-data + 2->3 suites 113 passed at format 2 and forced 3; implementer full suite 3484 passed both
+ways (1 known CRLF failure). `theatre_tools.json` regenerated by the main agent: +`get_scene_format_version`, nothing else.
+
+- `ActiveVersion()` = min(CurrentVersion, theatre_py's format, floor 2), asked once per session; CVar = kill switch.
+- Rollback: undo script REWRITTEN (it used to copy the pre-upgrade master back, losing post-upgrade master work): now
+  restamps 3 -> 2 in place and moves the sidecar to `.theatre_backup/<UTC>_rollback/`. Lost to the format-2 timeline:
+  saves made while the refresh was held, Python-registered takes not yet saved from the editor, refused stale edits,
+  ids / dismissed list.
+- Implementer decisions (two-way unless noted): merge-safe save (deletes only takes in the editor's base id set);
+  new takes get the upgrade's id recipe; uasset refresh = duplicate of the in-memory shot stamped
+  `SourceSceneDataRevision` (doc 112 3.3/3.4 shape, one-way); refresh held while a stamp-less uasset differs, until
+  import; missing sidecar = soft lock (scene-data saves refused, USD saveable; deviates from doc 112 "read-only");
+  no lock after an in-session upgrade (a timeline loaded from the uasset refuses saves until re-entry).
+- **Beta blockers found:** (1) shot add / delete / rename / duplicate / move / resize / split are REFUSED on format-3
+  scenes (doc 117 work); (2) `UTheatreSceneDataLibrary::ReloadShotSceneData` does not exist, so Niepce / Python
+  `register_camera_take` at format 3 is invisible until a reload. Both handed to one agent 2026-11-19 (main agent).
+- Risks: nothing compiled; `DuplicateObject` + `SavePackage` refresh untested in the editor; each take click = one
+  sidecar write + two package saves (unmeasured).
+- Out of date: doc 112 3.1 row 2, 3.3, 3.4, S4; this doc section 14 items 2, 11, 12, 13 and the RunUpgrade reword are DONE.
+
+
+**Beta blockers: DONE 2026-11-19, C++ unbuilt.** Re-run by the main agent: shot-record + save + scene-data + both
+upgrade suites 144 passed at format 2 and forced 3; implementer full suite 3501 passed both ways (1 known CRLF
+failure). Tool surface unchanged (new handlers are agent-refused). Run sheet in the implementer's report, scripts
+`.crew/scripts/beta_reload_check.py`, `beta_shot_records.py`.
+
+- **Python-registered takes at format 3:** new `UTheatreSceneDataLibrary::ReloadShotSceneData(ShotName, bOutReloaded)
+  -> FString` (`Theatre/Public/Statics/TheatreSceneDataLibrary.h`), `utils/ue_bridge.reload_shot_scene_data`; format 2
+  still `AdoptCameraTake`. **Bug fixed in the C2 save:** the returned save base included others' takes, so every
+  Niepce take was dismissed by the editor's next save. `register_camera_take` at format 3 no longer overwrites the
+  shot's ActiveCamera (matches format 2's AddTakeForPrim).
+- **Shot edits at format 3:** add / delete / rename / duplicate / move / resize via `ApplySceneDraftToSceneData`
+  (format-2 body untouched), ordered by the pure `PlanShotStructureApply` (additive steps, then the playlist as commit
+  point, then deletions); new agent-refused `stagelib.create_shot_record`, `copy_shot_record` (new shot / take / section
+  ids, ruling 15.3), `move_shot_record` (ids kept), `remove_shot_record`; `write_shot_records(remove=)`. Sanitised-name
+  collisions refused at format 3 (doc 117 risk 10); `/Game` uassets no longer consulted for names (risk 12).
+  `Theatre.Shot.Create` fixed (doc 117 item 14; the one change also visible at format 2).
+- Implementer decisions (two-way): format-3 Apply is all-or-nothing (reverse rollback, draft kept); a rename's record
+  moves BEFORE the playlist (the writer refuses one id in two records) - a crash between leaves the old name in the
+  playlist with no record; **delete removes the shot's record** (lossy, as format 2 deleting the shot uasset; folder
+  kept, not a shot per ruling 15.1); split refused at format 3; undo = the draft (Discard), no FScopedTransaction;
+  exit_shot unchanged (passes on the beta path).
+- Open: `Theatre.RebuildSceneClips` / `RepairShotCameras` still walk `/Game` uassets (doc 117 risk 9): with a held
+  refresh a deleted shot's uasset survives and Repair could put it back in the playlist - tell beta users not to run
+  them on format-3 scenes. Add / resize still use `create_shot`'s env-built path (risk 6). Per-click re-read cost
+  unmeasured. Flaky by test order: `test_m5_camera_takes::test_both_reads_leave_every_layer_dirty_flag_unchanged`.
+
+**Beta run sheet: PASSED 2026-11-19 (lead, cor sc_02 + sc_03, blocks 0-9; restored and verified identical to backup).**
+Upgrade 2->3 (8 shots, 11 takes) and 1->3 (sc_03: NO shots, master path only); saves USD first then uasset stamp
+(~25 ms + ~7 ms per click vs ~2.5 s existing take switch); import; Niepce registration ALL PASS; create / rename /
+duplicate (sh005: 3 takes -> new shot, take and section ids, files re-pointed to the copy) / move / resize / delete;
+missing sidecar + rebuild (byte-size identical to the original).
+
+- **Fixed after the run (unbuilt):** every "leave the shot and re-enter Shot Design" notice said the wrong thing:
+  re-entering Shot Design does not reload the timeline (it loads once, when its widget is built); LEAVING A SHOT does.
+  Now "Enter any shot and leave it (or restart Theatre)" (TheatreSceneFormat.cpp, TheatreSceneDataSave.cpp x4,
+  TheatreTimeline.cpp). Saves were refused meanwhile, nothing lost.
+- **Known, not fixed for the beta (main agent):** right after an upgrade, a take the upgrade registered from a shot's
+  layout or from disk (never in the uasset, e.g. an `import_camera_take` camera) shows a persistent "older Theatre data
+  differs" notice and holds the uasset refresh, because the uassets are unstamped. The real fix stamps the uassets at
+  upgrade time (new package-save code in the upgrade path: not before a handout). Beta users: click "Import from
+  older Theatre" (adds nothing, releases the hold).
+- **Cleanup:** take names stored as the literal "None" (FName None via ToString, every C++ writer and reader alike, so
+  it round-trips); a future fix must read "None" == empty. First take click after an import saved twice (harmless).
+- **Untested:** 1->3 on a format-1 sequence WITH shots (sc_01 / sc_04); a take click while the sidecar is missing
+  (the REFUSED line; same guard as the stale-timeline refusal, which was seen).

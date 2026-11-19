@@ -281,7 +281,7 @@ the normal path. The launcher materialises (never Theatre):
 2. Refuse if a Theatre session is open on this scene (section 9.4).
 3. Download each needed blob into the **local blob cache** `%LOCALAPPDATA%\MihiraLauncher\showsync\blobs\sha256\ab\cd\<hex>`
    (verifying sha256 on arrival; resumable per file as in the launcher's transport).
-4. Write `.theatre_sync/materialise.journal` listing the target manifest.
+4. Write `.theatre_sync/journal.json` (section 9.5) listing the target manifest.
 5. For each file: copy cache → `{path}.showsync-tmp` beside the target → `os.replace` onto the target. Files the base
    manifest listed, that the new manifest does not, and whose on-disk hash still equals the base hash, are moved to
    `.theatre_sync/trash/<utc>/` (never deleted while the journal is open; reaped after success).
@@ -326,12 +326,16 @@ modified files move to `.orphaned/<os_user>_<utc>_readonly/` first, then the ref
 | File | Writer | Content |
 |---|---|---|
 | `checkout.json` | launcher | Working contract, section 12. |
-| `base.json` | launcher | Manifest hash + version of the materialised tree, per-file size/mtime. |
+| `base.json` | launcher | Manifest hash + version of the materialised tree, per-file sha256/size/mtime (format 1, C4). |
+| `grant.json` | launcher | The lock acquire in flight or held: state `acquiring`/`held`, acquire_id, gen, holder, base_version (format 1, C4; kept out of `journal.json` so an acquire never shares the journal slot). |
 | `journal.json` | launcher | In-flight operation: acquiring (acquire_id), materialising, checking in (checkin_id, snapshot manifest hash, step). |
 | `session.json` | launcher | Session id, Theatre pid, start time, marker path. |
 | `sessions/<session-id>.clean` | **Theatre** | The clean-shutdown marker (section 13). |
 | `deps.json` | **Theatre** | Dependency report (section 10). |
 | `.lock` | launcher | Machine-local OS lock. |
+| `trash/` | launcher | Files a materialise is replacing, until the journal completes. |
+
+Orphaned work (C4, format 1): `{seq}/.orphaned/<os_user>_<UTCcompact>[_readonly|_preimport][-N]/` holding `orphan.json`, `files/<relpath>` and `pending_checkin/<relpath>` (a check-in snapshot that never published).
 
 The launcher also keeps `%LOCALAPPDATA%\MihiraLauncher\showsync\checkouts.json`: the list of scene directories this
 machine holds locks for, so the start-up retry pass does not need to walk the disk.
@@ -406,7 +410,7 @@ both kit versions named; the user's choice is to take the store's copy (their lo
 | 4 | Re-read own generation's tombstones; fresh head read must equal base version N. Head moved → stop, report (should be impossible with a live lock). | nothing new | re-check |
 | 5 | **COMMIT POINT:** `create_exclusive(head/<N+1>.json)` with `checkin_id`, `lock_gen: G`. Read it back. | record exists (maybe torn) | read `head/<N+1>`: our `checkin_id` → done; torn → claim the next number; someone else's → stop, report |
 | 6 | Update `base.json` to N+1, `checkout.json.base_version = N+1`, clear journal. Audit event `version.commit`. | committed, local bookkeeping stale | step 5's read-back recognises our own record; redo 6 |
-| 7 | (close path or "check in and release") `create_exclusive(gen-<G>.released)`; delete `checkout.json`; mark tree read-only; audit `lock.release`. "Check in, keep lock" stops at 6. | committed, lock still held | release again (AlreadyExists = done) |
+| 7 | (close path or "check in and release") `create_exclusive(gen-<G>.released)`; rewrite `checkout.json` with `state: readonly` (C4, doc 115 reconciliation 3; never deleted); mark tree read-only; audit `lock.release`. "Check in, keep lock" stops at 6. | committed, lock still held | release again (AlreadyExists = done) |
 
 Properties:
 - **Readers never see half a version**: a head record is created only after every blob and the manifest exist.
@@ -440,6 +444,8 @@ with `D/master/{D}_master.usda`) and reads `D/.theatre_sync/checkout.json`:
 | `.theatre_sync/` exists, `checkout.json` absent | read-only |
 | `checkout.json` present, `state: held`, `os_user` = `%USERNAME%` and `machine` = `%COMPUTERNAME%` (case-insensitive) | **writable** |
 | present but another user/machine, unparseable, unknown major format, or `state: broken` | read-only, with the reason in the banner |
+
+**Superseded 2026-11-13 for the comparison** (section "Store format version", lead ruling 3 of doc 115): only `state`, `holder.sub` and `holder.machine_id` decide access; `os_user` / `machine` are display only. How Theatre learns the current `sub` without a sign-in is open for slice D1. Original text:
 
 Theatre compares the **OS** user and machine, not the Cognito identity, so it needs no sign-in and works without the
 launcher (D3). Theatre never reads the store in v1 (agent proposal): keeping transport out of the editor means one
@@ -518,7 +524,7 @@ blob cache; the upload then runs in the background).
 5. **Holder's next launch** (or right after Theatre exits): the launcher computes local changes vs base (9.2), plus any
    pending snapshot in the journal, and **moves** them to `{seq}/.orphaned/<os_user>_<UTC>/` preserving relative
    paths, with `orphan.json` (`{base_version, lock_gen, broken record, files}`). Then it materialises the current head
-   read-only and deletes `checkout.json`. Never published, never deleted (D6). Audit `orphan.moved` (counts only).
+   read-only and rewrites `checkout.json` with `state: readonly` (C4; never deleted). Never published, never deleted (D6). Audit `orphan.moved` (counts only).
    A fenced commit of the holder's (5.5) is treated the same way: its files are orphaned too.
 
 **Audit format**: one JSON file per event under `projects/{proj}/audit/{YYYY-MM}/`, name

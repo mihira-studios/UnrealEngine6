@@ -2100,19 +2100,34 @@ static FAutoConsoleCommand GTheatreShotLoadCmd(
 
 static FAutoConsoleCommand GTheatreShotCreateCmd(
 	TEXT("Theatre.Shot.Create"),
-	TEXT("Create a shot in the open scene: Theatre.Shot.Create <shot name, e.g. 0010> <duration in frames> - exactly as the New Shot dialog's Create."),
+	TEXT("Create a shot in the open scene: Theatre.Shot.Create <shot name, e.g. sh0010> <frames it plays, at least 2> - exactly as the New Shot dialog's Create. Refused while other scene edits are unapplied."),
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
 		UTheatreTimeline* TSS = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
-		if (!TSS || Args.Num() != 2 || !Args[1].IsNumeric())
+		if (!TSS || Args.Num() != 2 || !Args[1].IsNumeric() || FCString::Atoi(*Args[1]) < 2)
 		{
-			UE_LOG(LogTemp, Warning, TEXT("Theatre.Shot.Create: usage Theatre.Shot.Create <shot> <duration frames> (a scene must be open)."));
+			UE_LOG(LogTemp, Warning, TEXT("Theatre.Shot.Create: usage Theatre.Shot.Create <shot> <frames, at least 2> (a scene must be open)."));
 			return;
 		}
-		// SNewShotDialog's Create calls exactly this. CreateShot takes SECONDS (ShotDuration); the command takes frames.
-		const UTheatreShots* Shot = TSS->DraftAddShot(FName(*Args[0]), FCString::Atof(*Args[1]) / 24.f);
-		TSS->ApplySceneDraft();
-		UE_LOG(LogTemp, Display, TEXT("Theatre.Shot.Create %s %s: %s"), *Args[0], *Args[1], Shot ? TEXT("created") : TEXT("FAILED (exists already, or no scene)"));
+		// Doc 117 item 14: Apply would also write any OTHER pending scene edit - refuse instead of applying it unseen.
+		if (TSS->HasSceneDraft())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Theatre.Shot.Create %s: refused - the scene has unapplied edits; apply or discard them first."), *Args[0]);
+			return;
+		}
+		// DraftAddShot takes SECONDS and stores round(seconds x fps) + 1 frames, so N frames = (N - 1) / fps seconds.
+		const int32 Frames = FCString::Atoi(*Args[1]);
+		const float Fps = TSS->GetTargetFrameRate() > 0.f ? TSS->GetTargetFrameRate() : 24.f;
+		FText Error;
+		const UTheatreShots* Shot = TSS->DraftAddShot(FName(*Args[0]), (Frames - 1) / Fps, &Error);
+		if (!Shot)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Theatre.Shot.Create %s %s: FAILED - %s"), *Args[0], *Args[1], *Error.ToString());
+			return;
+		}
+		const bool bApplied = TSS->ApplySceneDraft(&Error);
+		UE_LOG(LogTemp, Display, TEXT("Theatre.Shot.Create %s %d: %s%s"), *Args[0], Frames,
+			bApplied ? TEXT("created") : TEXT("FAILED - "), bApplied ? TEXT("") : *Error.ToString());
 	}));
 
 TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()

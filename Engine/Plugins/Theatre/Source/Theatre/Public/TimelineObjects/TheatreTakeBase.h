@@ -232,6 +232,16 @@ public:
 
 	FGuid GetSceneDataTakeId() const { return SceneDataTakeId; }
 
+	/** Slice C2 save half: the id theatre_py assigned when the scene-data save registered this take. In memory only. */
+	void SetSceneDataTakeId(const FGuid& Id) { SceneDataTakeId = Id; }
+
+	/**
+	 * ApplySceneDataRecord without the sections: id, name, prim, parent shot, camera list, file, baked and active state.
+	 * Slice C2 save half: a waypoint take carried from this machine's uasset keeps its own sections (its waypoint path
+	 * lives only there, doc 115 section 17) and takes everything else from the registry. Saves nothing.
+	 */
+	void ApplySceneDataIdentity(const FTheatreSceneDataTake& Record, UTheatreShots* InParentShot, bool bInIsCamera);
+
 	/**
 	 * Fill a freshly created take from a scene-data record (slice C2 read half): name, prim, parent shot, camera list,
 	 * file, baked and ACTIVE state, then the type's sections (RestoreSceneDataSections). Sets the stored state directly

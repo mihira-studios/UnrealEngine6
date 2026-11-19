@@ -264,6 +264,9 @@ struct THEATRE_API FTheatreRouteMarkView
 	FString Ease;
 	/** Props: faceTravel | fixed (the leg INTO this mark; unauthored = fixed). */
 	FString Orient;
+	/** Props, 2026-11-17: (yaw, pitch, roll) degrees on top of how it faces on the leg into this mark (X = yaw, Y = pitch,
+	 *  Z = roll; + = turn right, nose up, right side down). Unset = no offset. */
+	TOptional<FVector> FaceOffsetDeg;
 	/** ground | free (prop / camera default free). */
 	FString HeightMode;
 	/** Cameras: point | target | direction; empty = the mark holds the aim keyed at an earlier mark. */
@@ -372,6 +375,47 @@ struct THEATRE_API FTheatreRouteCameraFollowView
 	FString Frame;
 };
 
+/** Doc 108: one upper-body item of a CHARACTER take (rt.take_view `upper[]`, `_route_upper.item_view`): a weapon stance, a weapon
+ *  action or a hand gesture, timed from a mark. UE terms. */
+struct THEATRE_API FTheatreRouteUpperItemView
+{
+	FString Name;
+	/** "stance" | "action" | "gesture". */
+	FString Kind;
+	/** Empty = timed from the shot's first frame. */
+	FString AnchorMark;
+	/** "arrive" | "depart" (empty when AnchorMark is empty). */
+	FString Anchor;
+	double OffsetSeconds = 0.0;
+	/** Unset = a stance runs to the next stance / the shot end; an action lasts its clip. */
+	TOptional<double> DurationSeconds;
+	FString Stance;
+	/** A prim path or "point:x,y,z"; empty = straight ahead. */
+	FString AimTarget;
+	FString Clip;
+	bool bLoop = false;
+	FString Gesture;
+	FString Hand;
+	/** UPPER_* problems for this item (get_route_take `problems` with `item`), plain sentences; bAmber = only amber ones. */
+	TArray<FString> Problems;
+	bool bProblemsAmberOnly = true;
+};
+
+/** 2026-11-19: get_route_take `arms` (`_route_upper.arms_view`) - what a CHARACTER holds as a weapon and what it can play. */
+struct THEATRE_API FTheatreRouteArmsView
+{
+	/** rifle | pistol | shotgun; empty = no weapon in a hand. */
+	FString Weapon;
+	FString Prop;
+	/** "left" | "right". */
+	FString Hand;
+	/** Props held in a hand, weapon or not. */
+	TArray<FString> InHand;
+	TArray<FString> Stances;
+	/** Action names the catalogue lists for Weapon (beat_clips.json upper.<weapon>). */
+	TArray<FString> Actions;
+};
+
 struct THEATRE_API FTheatreRouteTakeView
 {
 	bool bValid = false;
@@ -387,6 +431,11 @@ struct THEATRE_API FTheatreRouteTakeView
 	TArray<FTheatreRouteHoldView> Holds;
 	/** Doc 101: a prop take's convoy follow (v1: at most one). Empty for every other take. */
 	TArray<FTheatreRoutePropFollowView> Follows;
+	/** Doc 108: a character take's upper-body items (every route atomic returns them). */
+	TArray<FTheatreRouteUpperItemView> Upper;
+	/** 2026-11-19: get_route_take only (bArmsReported); an edit's view carries the previous Arms and item problems over. */
+	FTheatreRouteArmsView Arms;
+	bool bArmsReported = false;
 	/** Doc 102: a camera take's follow. Only get_route_take and the follow atomics report it (bCameraFollowReported); another atomic's
 	 *  returned view carries it over from the previous view (ApplyTakeView). */
 	FTheatreRouteCameraFollowView CameraFollow;
@@ -688,6 +737,12 @@ public:
 	void SubmitCameraClearance(const FString& TakePath, double ClearanceCm, const FText& Label);
 	/** animlib.set_route_bank: the prop leans into its turns at Strength (0 = off, 1 = physical); the lean limit is kept. */
 	void SubmitPropBank(const FString& TakePath, double Strength, const FText& Label);
+	/**
+	 * 2026-11-17, the prop card's "offset" field (console twin Theatre.Blocking.FaceOffset): set_route_mark face_offset on MarkName =
+	 * (yaw, pitch, roll) degrees layered on how the prop faces on the leg into that mark (all zero clears it). ONE edit, ONE Ctrl+Z.
+	 * TakePath empty = the tray's take.
+	 */
+	void SubmitPropFaceOffset(const FString& TakePath, const FString& MarkName, const FVector& YawPitchRollDeg, const FText& Label);
 
 	/** Re-read the selected take (one get_route_take) and schedule the path preview. */
 	void RequestReload();

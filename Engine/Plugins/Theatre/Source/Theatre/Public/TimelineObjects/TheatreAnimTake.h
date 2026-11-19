@@ -168,4 +168,8 @@ public:
 	 * not save. Returns true if it changed. (TakeFilePath itself is the base class's, set by the caller.)
 	 */
 	bool RetargetLastImportedTakeFilePath(const FString& OldPath, const FString& NewPath);
+
+	/** LastImportedTakeFilePath as stored: a take file path for a camera target, a stringified bool for a skeletal
+	 *  one (see the property). Read by the scene-format 2 -> 3 uasset exporter (slice C1). */
+	const FString& GetLastImportedTakeFilePath() const { return LastImportedTakeFilePath; }
 };

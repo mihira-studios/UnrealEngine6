@@ -276,6 +276,15 @@ private:
 	UTheatreShots* CreateDuplicateShotAsset(UTheatreShots* Source, const FString& NewName, int32 FrameCount, FText& OutError, int32 SplitOffset = 0);
 	/** Apply: create a new shot's USD files, clip and saved asset from its draft stand-in. Null on failure. */
 	UTheatreShots* CreateNewShotAsset(const UTheatreShots* Draft, FText& OutError);
+	/**
+	 * ApplySceneDraft for a scene whose timeline is stored in USD (scene format 3, beta blocker 2; doc 117 section 5):
+	 * TheatreSceneData::PlanShotStructureApply's steps - additive writes, then the playlist (the ONE commit point), then
+	 * deletions; a failure before or at the playlist undoes every step already done and leaves the whole draft pending
+	 * (all or nothing, unlike format 2's partial apply). After the commit the draft's in-memory shots become the scene's
+	 * (no uasset is created: the downgrade uasset is refreshed from memory), each created shot is re-read from the
+	 * sidecar, the uassets are refreshed and those of shots that left the scene deleted.
+	 */
+	bool ApplySceneDraftToSceneData(FText* OutError);
 
 	/** The saved shot list when the draft began; also keeps deleted saved shots alive until Apply deletes them. */
 	UPROPERTY(Transient)

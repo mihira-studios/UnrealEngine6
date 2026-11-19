@@ -3,6 +3,7 @@
 #include "Usd/TheatreSceneDataLoad.h"
 
 #include "Usd/TheatreSceneData.h"
+#include "Usd/TheatreSceneDataSave.h"
 #include "Usd/TheatreSceneFormat.h"
 #include "Blocking/TheatreGenAnimDispatch.h"
 #include "Systems/TheatreTimeline.h"
@@ -53,7 +54,24 @@ namespace TheatreSceneData
 			FString SequenceDirKey;
 			/** SequenceDirKey + the sidecar's and master's timestamps + the preview setting. */
 			FString Key;
+			FString SidecarPath;
+			bool bPreview = false;
+			/** What the save half needs (TheatreSceneDataLoad.h). */
+			FSceneDataSession Session;
 		};
+
+		FString MakeKey(const FString& DirKey, const FString& SidecarPath, const FString& MasterPath, bool bPreview)
+		{
+			return FString::Printf(TEXT("%s|%s|%s|%d"), *DirKey, *IFileManager::Get().GetTimeStamp(*SidecarPath).ToString(),
+				*IFileManager::Get().GetTimeStamp(*MasterPath).ToString(), bPreview ? 1 : 0);
+		}
+
+		/** Sequence dirs (PathKey) whose older data was imported this session (NoteOlderDataImported). */
+		TSet<FString>& ImportedDirs()
+		{
+			static TSet<FString> Dirs;
+			return Dirs;
+		}
 
 		FLoaded& Loaded()
 		{
@@ -118,24 +136,6 @@ namespace TheatreSceneData
 			}
 		}
 
-		/** The registry type of a uasset take; unset for take classes the registry does not hold (anim, GenAnim, Route). */
-		TOptional<ETheatreSceneDataTakeType> RegistryTypeOf(const UTheatreTakeBase& Take)
-		{
-			if (Take.IsA<UTheatreVCamTake>())
-			{
-				return ETheatreSceneDataTakeType::VCam;
-			}
-			if (Take.IsA<UTheatreCameraTake>())
-			{
-				return ETheatreSceneDataTakeType::Camera;
-			}
-			if (Take.IsA<UTheatreWaypointTake>())
-			{
-				return ETheatreSceneDataTakeType::Waypoint;
-			}
-			return TOptional<ETheatreSceneDataTakeType>();
-		}
-
 		UClass* TakeClassFor(ETheatreSceneDataTakeType Type)
 		{
 			switch (Type)
@@ -148,10 +148,36 @@ namespace TheatreSceneData
 			return nullptr;
 		}
 
+		/** This machine's uasset waypoint take for a registry record: the same file (PathKey), else the same prim and name. */
+		const UTheatreWaypointTake* FindCarriedWaypoint(const UTheatreShots& OldShot, const FTheatreSceneDataTake& Record)
+		{
+			const UTheatreWaypointTake* ByName = nullptr;
+			for (const TArray<TObjectPtr<UTheatreTakeBase>>* List : {&OldShot.ActorTakes, &OldShot.CameraTakes})
+			{
+				for (const UTheatreTakeBase* Take : *List)
+				{
+					const UTheatreWaypointTake* Waypoint = Cast<UTheatreWaypointTake>(Take);
+					if (!Waypoint)
+					{
+						continue;
+					}
+					if (!Record.File.IsEmpty() && !Waypoint->GetTakeFilePath().IsEmpty() && PathKey(Waypoint->GetTakeFilePath()) == PathKey(Record.File))
+					{
+						return Waypoint;
+					}
+					if (!ByName && Waypoint->GetParentPrimPath() == Record.Prim && Waypoint->GetTakeName().ToString() == Record.Name)
+					{
+						ByName = Waypoint;
+					}
+				}
+			}
+			return ByName;
+		}
+
 		FShotSnapshot SnapshotOf(const UTheatreShots& Shot)
 		{
 			FShotSnapshot Out;
-			Out.Name = Shot.ShotName.ToString();
+			Out.Name = Shot.ShotName.ToString();	 // the stamp is read by the caller (DifferencesToReport)
 			Out.ShotStartFrame = Shot.ShotStartFrame.Value;
 			Out.FrameCount = Shot.GetFrameCount();
 			Out.ShotPrims = Shot.ShotPrims;
@@ -206,7 +232,7 @@ namespace TheatreSceneData
 		bool bMayRebuild, TFunctionRef<FString()> DefaultActiveCamera)
 	{
 		FString MasterPath;
-		TheatreSceneFormat::ReadSceneFormat(StageActor, &MasterPath);
+		const int32 SequenceFormat = TheatreSceneFormat::ReadSceneFormat(StageActor, &MasterPath);
 		if (MasterPath.IsEmpty())
 		{
 			return nullptr;
@@ -215,15 +241,17 @@ namespace TheatreSceneData
 		FPaths::NormalizeFilename(SequenceDir);
 		const FString SequenceName = FPaths::GetCleanFilename(SequenceDir);
 		const FString SidecarPath = SequenceDir / (SequenceName + TEXT("_theatre.usda"));
-		if (!IFileManager::Get().FileExists(*SidecarPath))
+		// Doc 112 3.1 row 2 (slice C2 save half): at format 3 a missing sidecar is NOT the uasset path - the timeline is built
+		// from derivation and discovery and "Rebuild scene data" is offered. Only when format 3 is this session's format.
+		const bool bSidecarMissing = !IFileManager::Get().FileExists(*SidecarPath);
+		if (bSidecarMissing && !BuildsWithoutSidecar(SequenceFormat, TheatreSceneFormat::ActiveVersion()))
 		{
-			return nullptr;	 // no scene data: the uasset path, unchanged (every format-2 scene today)
+			return nullptr;	 // no scene data: the uasset path, unchanged (every format-2 scene)
 		}
 
 		const bool bPreview = CVarPreviewFormat3.GetValueOnGameThread() != 0;
 		const FString DirKey = PathKey(SequenceDir);
-		const FString Key = FString::Printf(TEXT("%s|%s|%s|%d"), *DirKey, *IFileManager::Get().GetTimeStamp(*SidecarPath).ToString(),
-			*IFileManager::Get().GetTimeStamp(*MasterPath).ToString(), bPreview ? 1 : 0);
+		const FString Key = MakeKey(DirKey, SidecarPath, MasterPath, bPreview);
 		if (NotFromUsdKeys().Contains(Key))
 		{
 			return nullptr;
@@ -270,7 +298,9 @@ namespace TheatreSceneData
 			return nullptr;
 		}
 
-		if (!Data.UsesSidecar())
+		const bool bBuildWithoutSidecar = bSidecarMissing && !Data.UsesSidecar()
+			&& Data.Problems.ContainsByPredicate([](const FProblem& Problem) { return Problem.Code == TEXT("SIDECAR_MISSING"); });
+		if (!Data.UsesSidecar() && !bBuildWithoutSidecar)
 		{
 			TArray<FString> Codes;
 			for (const FProblem& Problem : Data.Problems)
@@ -319,11 +349,15 @@ namespace TheatreSceneData
 		UTheatreScene* Scene = NewObject<UTheatreScene>(Outer, MakeUniqueObjectName(Outer, UTheatreScene::StaticClass(), FName(*SceneLabel)), RF_Transactional);
 		Scene->SetSceneName(FName(*SceneLabel));
 
-		int32 NumTakes = 0, NumUnregistered = 0, NumFound = 0, NumCarried = 0, NumDiskAnim = 0;
+		int32 NumTakes = 0, NumUnregistered = 0, NumFound = 0, NumCarried = 0, NumDiskAnim = 0, NumWaypointCarried = 0;
 		TArray<FString> UnreadWaypointTakes;
 		TArray<TObjectPtr<UTheatreShots>> NewShots;
 		for (const FShotModel& Model : Models)
 		{
+			// This machine's uasset shot of the same name (compared below; its anim and waypoint takes are carried).
+			const TObjectPtr<UTheatreShots>* OldShot = OldScene
+				? OldScene->GetShots().FindByPredicate([&Model](const TObjectPtr<UTheatreShots>& S) { return S && S->ShotName.ToString() == Model.Name; })
+				: nullptr;
 			UTheatreShots* Shot = NewObject<UTheatreShots>(Outer,
 				MakeUniqueObjectName(Outer, UTheatreShots::StaticClass(), FName(*(SeqName + TEXT("_") + Model.Name))), RF_Transactional);
 			Shot->ShotName = FName(*Model.Name);
@@ -333,6 +367,14 @@ namespace TheatreSceneData
 			Shot->ActiveCamera = Model.ActiveCamera.IsEmpty() ? DefaultCamera.Get(FString()) : Model.ActiveCamera;
 			Shot->FoundOnDiskTakes = Model.FoundOnDisk;
 			NumFound += Model.FoundOnDisk.Num();
+			// The save half's base (TheatreSceneDataSave): the registry ids this shot holds now.
+			for (const FTheatreSceneDataTake& Record : Model.Takes)
+			{
+				if (Record.bRegistered && Record.Id.IsValid())
+				{
+					Shot->SceneDataBaseTakeIds.Add(UuidText(Record.Id));
+				}
+			}
 
 			for (const FTheatreSceneDataTake& Record : Model.Takes)
 			{
@@ -341,16 +383,31 @@ namespace TheatreSceneData
 				{
 					continue;
 				}
-				UTheatreTakeBase* Take = NewObject<UTheatreTakeBase>(Shot, TakeClass, MakeUniqueObjectName(Shot, TakeClass), RF_Transactional);
 				// The list follows the prim (doc 112: CameraTakes for a camera prim, whatever the take type); camera and
 				// VCam takes only exist on cameras, so they stay there even when the prim is missing from the stage.
 				const bool bCameraList = UTheatreStatics::IsCameraPrim(Record.Prim, &StageActor)
 					|| Record.Type == ETheatreSceneDataTakeType::Camera || Record.Type == ETheatreSceneDataTakeType::VCam;
-				Take->ApplySceneDataRecord(Record, Shot, bCameraList, FrameRate);
+				// A waypoint take's path lives only in this machine's uasset (doc 115 section 17: never exported). Carry that
+				// take (same file, else same prim + name) with the registry's identity, so it shows its path and the uasset
+				// refresh after a save can never drop it (slice C2 save half, agent decision).
+				const UTheatreWaypointTake* OldWaypoint = Record.Type == ETheatreSceneDataTakeType::Waypoint && OldShot
+					? FindCarriedWaypoint(**OldShot, Record) : nullptr;
+				UTheatreTakeBase* Take = nullptr;
+				if (OldWaypoint)
+				{
+					Take = DuplicateObject<UTheatreWaypointTake>(OldWaypoint, Shot, MakeUniqueObjectName(Shot, UTheatreWaypointTake::StaticClass(), OldWaypoint->GetFName()));
+					Take->ApplySceneDataIdentity(Record, Shot, bCameraList);
+					++NumWaypointCarried;
+				}
+				else
+				{
+					Take = NewObject<UTheatreTakeBase>(Shot, TakeClass, MakeUniqueObjectName(Shot, TakeClass), RF_Transactional);
+					Take->ApplySceneDataRecord(Record, Shot, bCameraList, FrameRate);
+				}
 				(bCameraList ? Shot->CameraTakes : Shot->ActorTakes).Add(Take);
 				++NumTakes;
 				NumUnregistered += Record.bRegistered ? 0 : 1;
-				if (!Record.WaypointPayload.IsEmpty())
+				if (!Record.WaypointPayload.IsEmpty() && !OldWaypoint)
 				{
 					UnreadWaypointTakes.Add(FString::Printf(TEXT("%s/%s"), *Model.Name, *Record.Name));
 					UE_LOG(LogTheatreSceneData, Warning, TEXT("[%s] waypoint take '%s' on %s: its waypoint path is stored in USD (payload version %d) but this build does not read it yet; the take plays its recording and shows no path."),
@@ -360,9 +417,6 @@ namespace TheatreSceneData
 
 			// Anim takes are not in the registry (doc 115 section 12): carry this machine's, unchanged...
 			TArray<FString> CarriedAnimFiles;
-			const TObjectPtr<UTheatreShots>* OldShot = OldScene
-				? OldScene->GetShots().FindByPredicate([&Model](const TObjectPtr<UTheatreShots>& S) { return S && S->ShotName.ToString() == Model.Name; })
-				: nullptr;
 			if (OldShot)
 			{
 				for (const TArray<TObjectPtr<UTheatreTakeBase>>* List : {&(*OldShot)->ActorTakes, &(*OldShot)->CameraTakes})
@@ -403,19 +457,24 @@ namespace TheatreSceneData
 		}
 		Scene->ReplaceShots(NewShots);
 
-		// Doc 112 section 3.4. No uasset carries a revision stamp before the save half, so every existing one is compared.
-		const EDivergence Divergence = ClassifyDivergence(OldScene != nullptr, TOptional<FString>(), Data.SidecarRevision);
-		if (Divergence == EDivergence::Warn)
+		// Doc 112 section 3.4, per package (slice C2 save half): a uasset stamped by a format-3 save - this revision or
+		// another one - is never compared (AC7); a stamp-less one was written by an older Theatre and is compared. Its
+		// differences hold the uasset refresh (never overwritten) until the user imports it.
+		bool bHoldUassetRefresh = false;
+		if (OldScene && !bBuildWithoutSidecar)
 		{
 			TArray<FShotSnapshot> Snapshots;
+			TMap<FString, FString> ShotStamps;
 			for (const UTheatreShots* OldShot : OldScene->GetShots())
 			{
 				if (OldShot)
 				{
 					Snapshots.Add(SnapshotOf(*OldShot));
+					ShotStamps.Add(OldShot->ShotName.ToString(), OldShot->SourceSceneDataRevision);
 				}
 			}
-			const TArray<FDifference> Differences = DiffShots(Models, Snapshots);
+			const TArray<FDifference> Differences = DifferencesToReport(DiffShots(Models, Snapshots), OldScene->GetSourceSceneDataRevision(),
+				ShotStamps, Data.SidecarRevision);
 			if (Differences.Num() > 0)
 			{
 				TArray<FString> Shots;
@@ -424,23 +483,36 @@ namespace TheatreSceneData
 					UE_LOG(LogTheatreSceneData, Warning, TEXT("DIFFERS %s"), *Difference.ToString());
 					Shots.AddUnique(Difference.Shot);
 				}
-				UE_LOG(LogTheatreSceneData, Warning, TEXT("%d difference(s) between %s and this machine's uassets (%s): USD is shown, the uassets are untouched."),
-					Differences.Num(), *FPaths::GetCleanFilename(SidecarPath), *AssetPackage);
-				FNoticeButton Import;
-				Import.Label = LOCTEXT("Import", "Import from older Theatre");
-				Import.Tooltip = LOCTEXT("ImportTip", "Fill what USD lacks from this machine's older Theatre data. Not in this build yet.");
-				Import.OnClicked = FSimpleDelegate::CreateLambda([]()
+				const bool bImported = ImportedDirs().Contains(DirKey);
+				bHoldUassetRefresh = !bImported;
+				UE_LOG(LogTheatreSceneData, Warning, TEXT("%d difference(s) between %s and this machine's older-Theatre uassets (%s): USD is shown, the uassets are untouched%s."),
+					Differences.Num(), *FPaths::GetCleanFilename(SidecarPath), *AssetPackage,
+					bImported ? TEXT("; imported this session, so the next save refreshes them from USD") : TEXT(" and are not refreshed by saves until imported"));
+				if (!bImported)
 				{
-					// TODO(C2 save half): run the fill-only merge (doc 112 sections 3.4 and 5.2) with this machine's uasset
-					// export, write the sidecar, then rebuild the timeline. Explicit and additive only; never automatic.
-					UE_LOG(LogTheatreSceneData, Warning, TEXT("Import from older Theatre: not in this build yet (slice C2 save half). Nothing was changed."));
-					Post(LOCTEXT("ImportStub", "Import from older Theatre is not in this build yet: it comes with the scene-data save update. Nothing was changed."),
-						SNotificationItem::CS_None, /*bPersistent*/ false);
-				});
-				Post(FText::Format(LOCTEXT("Differs", "This scene's timeline comes from its USD scene data. This machine's older Theatre data differs in {0} place(s) (shots: {1}). USD is shown; nothing was changed or lost.\nDetails: Output Log, LogTheatreSceneData."),
-					FText::AsNumber(Differences.Num()), FText::FromString(JoinLimited(Shots, 6))),
-					SNotificationItem::CS_Fail, /*bPersistent*/ true, {Import});
+					FNoticeButton Import;
+					Import.Label = LOCTEXT("Import", "Import from older Theatre");
+					Import.Tooltip = LOCTEXT("ImportTip", "Add what this machine's older Theatre data has and USD lacks (takes, props, the active camera where none is stored). Nothing in USD is changed or removed. Backed up first.");
+					const FString ImportMaster = MasterPath;
+					Import.OnClicked = FSimpleDelegate::CreateLambda([ImportMaster]() { ImportOlderTheatreData(ImportMaster); });
+					Post(FText::Format(LOCTEXT("Differs", "This scene's timeline comes from its USD scene data. This machine's older Theatre data differs in {0} place(s) (shots: {1}). USD is shown; nothing was changed or lost, and saves do not overwrite the older data until you import it.\nDetails: Output Log, LogTheatreSceneData."),
+						FText::AsNumber(Differences.Num()), FText::FromString(JoinLimited(Shots, 6))),
+						SNotificationItem::CS_Fail, /*bPersistent*/ true, {Import});
+				}
 			}
+		}
+
+		if (bBuildWithoutSidecar)
+		{
+			UE_LOG(LogTheatreSceneData, Error, TEXT("%s is scene format %d but %s is MISSING: the timeline is built from USD alone (derived shots, sublayered takes) and is not saved until the scene data is rebuilt."),
+				*FPaths::GetCleanFilename(MasterPath), SequenceFormat, *FPaths::GetCleanFilename(SidecarPath));
+			FNoticeButton Rebuild;
+			Rebuild.Label = LOCTEXT("Rebuild", "Rebuild scene data");
+			Rebuild.Tooltip = LOCTEXT("RebuildTip", "Build this scene's timeline data file from USD and this machine's older Theatre data. Shots with no older data are built from USD alone only after a second confirmation.");
+			const FString RebuildMaster = MasterPath;
+			Rebuild.OnClicked = FSimpleDelegate::CreateLambda([RebuildMaster]() { ImportOlderTheatreData(RebuildMaster); });
+			Post(FText::Format(LOCTEXT("SidecarMissing", "This scene's timeline data file ({0}) is missing. The timeline is shown from USD alone and changes to it are not saved until the data is rebuilt."),
+				FText::FromString(FPaths::GetCleanFilename(SidecarPath))), SNotificationItem::CS_Fail, /*bPersistent*/ true, {Rebuild});
 		}
 
 		TArray<FString> ProblemCodes;
@@ -466,23 +538,76 @@ namespace TheatreSceneData
 				FText::FromString(Summary)), SNotificationItem::CS_Fail, /*bPersistent*/ true);
 		}
 
-		// This build cannot write scene data (the save half): a USD-built scene must never take edits that would land in
-		// the uasset only and be reverted on the next load.
-		if (!TheatreSceneFormat::IsStageReadOnly(&StageActor))
+		// Saving (slice C2 save half) needs format 3 as this session's format AND a theatre_py that writes it. Otherwise the
+		// read half's guard stands: an edit must never land in the uasset only and be reverted on the next load.
+		const bool bMaySave = MayBuiltSceneBeSaved(TheatreSceneFormat::ActiveVersion(), Data.bWritable);
+		if (!bMaySave && !TheatreSceneFormat::IsStageReadOnly(&StageActor))
 		{
 			TheatreSceneFormat::LockReadOnly(StageActor,
-				LOCTEXT("ReadOnlyNoSave", "its timeline comes from USD scene data, which this Theatre build cannot save yet."));
+				LOCTEXT("ReadOnlyNoSave", "its timeline comes from USD scene data (scene format 3), which this Theatre setup does not save (its Python writes an older format)."));
 		}
 
-		UE_LOG(LogTheatreSceneData, Log, TEXT("Timeline built from %s (revision %s, source %s, scene format %s%s): %d shot(s), %d take(s) (%d sublayered but not registered), %d anim take(s) carried from %s, %d DCC anim take(s) shown read-only from disk, %d found on disk. READ-ONLY."),
+		UE_LOG(LogTheatreSceneData, Log, TEXT("Timeline built from %s (revision %s, source %s, scene format %s%s): %d shot(s), %d take(s) (%d sublayered but not registered), %d anim take(s) carried from %s, %d DCC anim take(s) shown read-only from disk, %d waypoint take(s) carried, %d found on disk. %s."),
 			*SidecarPath, *Data.SidecarRevision, *Data.SidecarSource,
 			Data.SceneFormat.IsSet() ? *FString::FromInt(Data.SceneFormat.GetValue()) : TEXT("unknown"), bPreview ? TEXT(", preview") : TEXT(""),
-			Models.Num(), NumTakes, NumUnregistered, NumCarried, OldScene ? *AssetPackage : TEXT("(no uasset)"), NumDiskAnim, NumFound);
+			Models.Num(), NumTakes, NumUnregistered, NumCarried, OldScene ? *AssetPackage : TEXT("(no uasset)"), NumDiskAnim, NumWaypointCarried, NumFound,
+			!bMaySave ? TEXT("READ-ONLY") : bBuildWithoutSidecar ? TEXT("NOT SAVED until rebuilt") : bHoldUassetRefresh ? TEXT("saves to USD; uasset refresh held") : TEXT("saves to USD"));
 
 		Cache.Scene = Scene;
 		Cache.SequenceDirKey = DirKey;
 		Cache.Key = Key;
+		Cache.SidecarPath = SidecarPath;
+		Cache.bPreview = bPreview;
+		Cache.Session = FSceneDataSession();
+		Cache.Session.Scene = Scene;
+		Cache.Session.MasterPath = MasterPath;
+		Cache.Session.SequenceDir = SequenceDir;
+		Cache.Session.SequenceName = SequenceName;
+		Cache.Session.SidecarRevision = Data.SidecarRevision;
+		Cache.Session.bSidecarMissing = bBuildWithoutSidecar;
+		Cache.Session.bSaveAllowed = bMaySave && !bBuildWithoutSidecar;
+		Cache.Session.SaveRefusedWhy = !bMaySave
+			? LOCTEXT("RefusedReadOnly", "this scene's timeline is stored in USD (scene format 3) and this Theatre setup does not save it.")
+			: LOCTEXT("RefusedMissing", "this scene's timeline data file is missing; use \"Rebuild scene data\" (Theatre.SceneData.Import) first.");
+		Cache.Session.bUassetRefreshHeld = bHoldUassetRefresh;
 		return Scene;
+	}
+
+	FSceneDataSession* FindSceneDataSession(const UTheatreScene* Scene)
+	{
+		FLoaded& Cache = Loaded();
+		return Scene && Cache.Scene.Get() == Scene && Cache.Session.Scene.Get() == Scene ? &Cache.Session : nullptr;
+	}
+
+	FSceneDataSession* FindSceneDataSessionForShot(const UTheatreShots* Shot)
+	{
+		FLoaded& Cache = Loaded();
+		const UTheatreScene* Scene = Cache.Scene.Get();
+		if (!Shot || !Scene || Cache.Session.Scene.Get() != Scene)
+		{
+			return nullptr;
+		}
+		return Scene->GetShots().ContainsByPredicate([Shot](const TObjectPtr<UTheatreShots>& S) { return S.Get() == Shot; }) ? &Cache.Session : nullptr;
+	}
+
+	void NoteSidecarWritten(const FString& Revision)
+	{
+		FLoaded& Cache = Loaded();
+		Cache.Session.SidecarRevision = Revision;
+		if (!Cache.SidecarPath.IsEmpty())
+		{
+			Cache.Key = MakeKey(Cache.SequenceDirKey, Cache.SidecarPath, Cache.Session.MasterPath, Cache.bPreview);
+		}
+	}
+
+	void ForgetLoadedScene()
+	{
+		Loaded().Key.Reset();	 // the next load with no shot open rebuilds; object identity is kept until then
+	}
+
+	void NoteOlderDataImported(const FString& SequenceDir)
+	{
+		ImportedDirs().Add(PathKey(SequenceDir));
 	}
 }
 

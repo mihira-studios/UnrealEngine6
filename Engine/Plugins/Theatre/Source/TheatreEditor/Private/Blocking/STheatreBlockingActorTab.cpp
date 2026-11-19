@@ -634,6 +634,7 @@ void STheatreBlockingActorTab::Rebuild()
 		else if (V.Body == TEXT("character"))
 		{
 			Body->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ MakeHoldsLine().ToSharedRef() ];
+			Body->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ MakeArmsRow(V) ];
 		}
 		else if (V.Body == TEXT("camera"))
 		{
@@ -3243,6 +3244,22 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeKinematicCard(const FTheatreRo
 			MakeMenuPill(FText::Format(LOCTEXT("OrientPill", "Faces: {0}"), FText::FromString(Mark.Orient.IsEmpty() ? FString(TEXT("fixed")) : Mark.Orient)),
 				LOCTEXT("OrientTip", "How the prop faces on the leg into this mark"), MoveTemp(OrientItems), true, true)
 		];
+		// 2026-11-17: yaw / pitch / roll layered on that facing (blank or 0, 0, 0 clears it).
+		const FString OffsetText = Mark.FaceOffsetDeg.IsSet()
+			? FString::Printf(TEXT("%s, %s, %s"), *FormatNumber(Mark.FaceOffsetDeg->X), *FormatNumber(Mark.FaceOffsetDeg->Y), *FormatNumber(Mark.FaceOffsetDeg->Z))
+			: FString();
+		Buttons->AddSlot()
+		[
+			SNew(SBox)
+			.ToolTipText(LOCTEXT("FaceOffsetTip", "Offset on top of how the prop faces on this leg, in degrees: yaw (+ turns it right: a drift / crab angle), "
+				"pitch (+ nose up), roll (+ right side down), about the prop's own axes. It changes during a hold at a mark between legs with "
+				"different offsets. Blank or 0, 0, 0 clears it."))
+			[
+				MakeLabeled(LOCTEXT("FaceOffsetLabel", "offset"),
+					MakeTextField(OffsetText, LOCTEXT("FaceOffsetHint", "yaw, pitch, roll"), 110.f,
+						[this, MarkName](const FString& Text) { SetFaceOffset(MarkName, Text); }))
+			]
+		];
 		if (bIsLast)
 		{
 			TArray<FMenuItem> EndItems;
@@ -3497,6 +3514,30 @@ void STheatreBlockingActorTab::SetHold(const FString& MarkName, const FString& T
 	}
 	Kw->SetNumberField(TEXT("hold_seconds"), Seconds);
 	Submit(TEXT("animlib.set_route_mark"), Kw, FText::Format(LOCTEXT("HoldLabelSet", "Hold {1}s at {0}"), FText::FromString(MarkName), FText::FromString(FormatNumber(Seconds))));
+}
+
+void STheatreBlockingActorTab::SetFaceOffset(const FString& MarkName, const FString& Text)
+{
+	UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	if (!S)
+	{
+		return;
+	}
+	FString Spaced = Text;
+	Spaced.ReplaceInline(TEXT(","), TEXT(" "));
+	TArray<FString> Parts;
+	Spaced.ParseIntoArrayWS(Parts);
+	FVector YawPitchRoll = FVector::ZeroVector; // blank = clear (all zero)
+	if (Parts.Num() != 0 && (Parts.Num() != 3 || !ParseNumber(Parts[0], YawPitchRoll.X) || !ParseNumber(Parts[1], YawPitchRoll.Y)
+		|| !ParseNumber(Parts[2], YawPitchRoll.Z)))
+	{
+		S->ReportInputError(FString::Printf(TEXT("'%s' is not an offset: type yaw, pitch, roll in degrees (blank clears it)."), *Text));
+		return;
+	}
+	S->SubmitPropFaceOffset(FString(), MarkName, YawPitchRoll, YawPitchRoll.IsZero()
+		? FText::Format(LOCTEXT("FaceOffsetClear", "Clear the offset into {0}"), FText::FromString(MarkName))
+		: FText::Format(LOCTEXT("FaceOffsetSet", "Offset into {0}: yaw {1}, pitch {2}, roll {3}"), FText::FromString(MarkName),
+			FText::FromString(FormatNumber(YawPitchRoll.X)), FText::FromString(FormatNumber(YawPitchRoll.Y)), FText::FromString(FormatNumber(YawPitchRoll.Z))));
 }
 
 void STheatreBlockingActorTab::SetAimPoint(const FString& MarkName, const FString& Text)
@@ -5077,6 +5118,357 @@ TSharedPtr<SWidget> STheatreBlockingActorTab::MakeHoldsLine()
 		.AutoWrapText(true)
 		.Font(TabFont(TEXT("Theatre.Font.Small")))
 		.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextSecondary")));
+}
+
+// =========================================================================================================
+// Arms (2026-11-19): weapon stances and actions on a character take, for any weapon
+// =========================================================================================================
+
+namespace
+{
+	/** Room for the items before the marks row; more items scroll inside it. */
+	constexpr float TabArmsItemsMaxHeight = 150.f;
+
+	FString UpperWords(const FString& Word)
+	{
+		// The catalogue's camelCase action names, and the stance tokens, as the tray says them.
+		if (Word == TEXT("ads")) { return TEXT("aim down sights"); }
+		if (Word == TEXT("hip")) { return TEXT("hip fire"); }
+		if (Word == TEXT("dryFire")) { return TEXT("dry fire"); }
+		return Word;
+	}
+
+	FString UpperAnchorWords(const FTheatreRouteUpperItemView& Item)
+	{
+		if (Item.AnchorMark.IsEmpty())
+		{
+			return TEXT("shot start");
+		}
+		return FString::Printf(TEXT("%s %s"), Item.Anchor == TEXT("depart") ? TEXT("leaves") : TEXT("at"), *Item.AnchorMark);
+	}
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakeArmsRow(const FTheatreRouteTakeView& V)
+{
+	const FTheatreRouteArmsView& Arms = V.Arms;
+	const bool bWeapon = !Arms.Weapon.IsEmpty();
+	const bool bHasStance = V.Upper.ContainsByPredicate([](const FTheatreRouteUpperItemView& I) { return I.Kind == TEXT("stance"); });
+
+	TSharedRef<SWrapBox> Header = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(8.f, 4.f));
+	FText Status;
+	if (bWeapon)
+	{
+		Status = FText::Format(LOCTEXT("ArmsHolding", "Arms: {0} as a {1} ({2} hand)"),
+			FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(Arms.Prop)), FText::FromString(Arms.Weapon), FText::FromString(Arms.Hand));
+	}
+	else if (!V.bArmsReported)
+	{
+		Status = LOCTEXT("ArmsReading", "Arms: ...");
+	}
+	else
+	{
+		Status = Arms.InHand.Num() > 0
+			? LOCTEXT("ArmsNotWeapon", "Arms: the prop in hand is not a weapon")
+			: LOCTEXT("ArmsNoWeapon", "Arms: no weapon in hand");
+	}
+	Header->AddSlot()
+	[
+		SNew(STextBlock)
+		.Text(Status)
+		.ToolTipText(bWeapon
+			? LOCTEXT("ArmsHoldingTip", "Stances and actions this weapon can play. The weapon type is set on the prop's tab (Weapon pill).")
+			: LOCTEXT("ArmsNoWeaponTip", "To aim or fire: on the prop's tab set Held by this character, in a hand, and set its Weapon pill (or use a prop that is already a gun)."))
+		.Font(TabFont(TEXT("Theatre.Font.Small")))
+		.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextSecondary")))
+	];
+
+	// + Stance: carry / hip / ads - every weapon takes them.
+	{
+		TArray<FMenuItem> Items;
+		for (const FString& Stance : Arms.Stances)
+		{
+			FMenuItem Item;
+			Item.Label = FText::FromString(UpperWords(Stance));
+			Item.Tooltip = FText::Format(LOCTEXT("AddStanceItemTip", "Hold the {0} {1} from the selected mark until the next stance (or the shot's end)."),
+				FText::FromString(Arms.Weapon), FText::FromString(UpperWords(Stance)));
+			Item.Action = [this, Stance]() { AddUpperItem(TEXT("stance"), Stance); };
+			Items.Add(MoveTemp(Item));
+		}
+		Header->AddSlot()
+		[
+			MakeMenuPill(LOCTEXT("AddStance", "+ Stance"),
+				bWeapon ? LOCTEXT("AddStanceTip", "How the character holds the weapon from the selected mark on: hip fire or aim down sights.")
+						: LOCTEXT("AddStanceNoWeaponTip", "Needs a weapon in hand (the prop's tab: Held by + Weapon)."),
+				MoveTemp(Items), bWeapon && Arms.Stances.Num() > 0)
+		];
+	}
+	// + Action: the weapon's own list (fire, reload, ...) from the clip catalogue.
+	{
+		TArray<FMenuItem> Items;
+		for (const FString& Action : Arms.Actions)
+		{
+			FMenuItem Item;
+			Item.Label = FText::FromString(UpperWords(Action));
+			Item.Tooltip = FText::Format(LOCTEXT("AddActionItemTip", "Play the {0} '{1}' clip once at the selected mark (set a length and Loop to repeat it)."),
+				FText::FromString(Arms.Weapon), FText::FromString(UpperWords(Action)));
+			Item.Action = [this, Action]() { AddUpperItem(TEXT("action"), Action); };
+			Items.Add(MoveTemp(Item));
+		}
+		const bool bCanAct = bWeapon && bHasStance && Arms.Actions.Num() > 0;
+		Header->AddSlot()
+		[
+			MakeMenuPill(LOCTEXT("AddAction", "+ Action"),
+				!bWeapon ? LOCTEXT("AddActionNoWeaponTip", "Needs a weapon in hand (the prop's tab: Held by + Weapon).")
+				: !bHasStance ? LOCTEXT("AddActionNoStanceTip", "Add a stance first: an action plays from a stance.")
+				: Arms.Actions.Num() == 0 ? FText::Format(LOCTEXT("AddActionNoneTip", "The clip list has no actions for a {0}."), FText::FromString(Arms.Weapon))
+				: LOCTEXT("AddActionTip", "An action at the selected mark: fire, reload, ..."),
+				MoveTemp(Items), bCanAct)
+		];
+	}
+
+	TSharedRef<SVerticalBox> List = SNew(SVerticalBox);
+	for (const FTheatreRouteUpperItemView& Item : V.Upper)
+	{
+		List->AddSlot().AutoHeight().Padding(FMargin(12.f, 2.f, 0.f, 2.f))[ MakeUpperItemRow(V, Item) ];
+	}
+
+	return SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()[ Header ]
+		+ SVerticalBox::Slot().AutoHeight()
+		[
+			SNew(SBox)
+			.MaxDesiredHeight(TabArmsItemsMaxHeight)
+			.Visibility(V.Upper.Num() > 0 ? EVisibility::Visible : EVisibility::Collapsed)
+			[
+				SNew(SScrollBox)
+				+ SScrollBox::Slot()[ List ]
+			]
+		];
+}
+
+TSharedRef<SWidget> STheatreBlockingActorTab::MakeUpperItemRow(const FTheatreRouteTakeView& V, const FTheatreRouteUpperItemView& Item)
+{
+	const FString ItemName = Item.Name;
+	TSharedRef<SWrapBox> Row = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(8.f, 4.f));
+
+	// What it is - a stance / action can be switched in place; a gesture is shown (the agent adds those) and can be removed.
+	if (Item.Kind == TEXT("stance") || Item.Kind == TEXT("action"))
+	{
+		const bool bStance = Item.Kind == TEXT("stance");
+		const TArray<FString>& Choices = bStance ? V.Arms.Stances : V.Arms.Actions;
+		const FString Current = bStance ? Item.Stance : Item.Clip;
+		TArray<FMenuItem> Items;
+		for (const FString& Choice : Choices)
+		{
+			FMenuItem M;
+			M.Label = FText::FromString(UpperWords(Choice));
+			M.bChecked = Choice == Current;
+			M.Action = [this, ItemName, Choice, bStance]()
+			{
+				const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+				Kw->SetStringField(bStance ? TEXT("stance") : TEXT("clip"), Choice);
+				SetUpperItem(ItemName, Kw, FText::Format(LOCTEXT("UpperChangeLabel", "{0}: {1}"), FText::FromString(ItemName), FText::FromString(UpperWords(Choice))));
+			};
+			Items.Add(MoveTemp(M));
+		}
+		// An action named by object path (the agent may pass one) is shown by its asset name.
+		FString Shown = Current;
+		Current.Split(TEXT("."), nullptr, &Shown, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+		Row->AddSlot()
+		[
+			MakeMenuPill(FText::Format(bStance ? LOCTEXT("StancePill", "Stance: {0}") : LOCTEXT("ActionPill", "Action: {0}"), FText::FromString(UpperWords(Shown))),
+				bStance ? LOCTEXT("StancePillTip", "How the weapon is held.") : LOCTEXT("ActionPillTip", "Which of the weapon's clips plays."),
+				MoveTemp(Items), Choices.Num() > 0)
+		];
+	}
+	else
+	{
+		Row->AddSlot()
+		[
+			SNew(STextBlock)
+			.Text(FText::Format(LOCTEXT("GestureItem", "Gesture: {0} ({1} hand)"), FText::FromString(Item.Gesture), FText::FromString(Item.Hand)))
+			.ToolTipText(LOCTEXT("GestureItemTip", "A hand gesture (added by the agent). Its timing can be edited here."))
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(TEXT("Theatre.Colours.TextPrimary")))
+		];
+	}
+
+	// From: the shot start or a mark (its arrival, or "leaves" = its departure).
+	{
+		TArray<FMenuItem> Items;
+		{
+			FMenuItem M;
+			M.Label = LOCTEXT("UpperFromShotStart", "shot start");
+			M.bChecked = Item.AnchorMark.IsEmpty();
+			M.Action = [this, ItemName]()
+			{
+				const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+				SetClear(Kw, { TEXT("anchor_mark") });
+				SetUpperItem(ItemName, Kw, FText::Format(LOCTEXT("UpperFromStartLabel", "{0} from the shot start"), FText::FromString(ItemName)));
+			};
+			Items.Add(MoveTemp(M));
+		}
+		for (const FTheatreRouteMarkView& Mark : V.Marks)
+		{
+			for (const TCHAR* AnchorWord : { TEXT("arrive"), TEXT("depart") })
+			{
+				const FString Anchor = AnchorWord;
+				const FString MarkName = Mark.Name;
+				FMenuItem M;
+				M.Label = FText::FromString(FString::Printf(TEXT("%s %s"), Anchor == TEXT("depart") ? TEXT("leaves") : TEXT("at"), *MarkName));
+				M.bChecked = Item.AnchorMark == MarkName && (Item.Anchor == Anchor || (Item.Anchor.IsEmpty() && Anchor == TEXT("arrive")));
+				M.Action = [this, ItemName, MarkName, Anchor]()
+				{
+					const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+					Kw->SetStringField(TEXT("anchor_mark"), MarkName);
+					Kw->SetStringField(TEXT("anchor"), Anchor);
+					SetUpperItem(ItemName, Kw, FText::Format(LOCTEXT("UpperFromMarkLabel", "{0} from {1}"), FText::FromString(ItemName), FText::FromString(MarkName)));
+				};
+				Items.Add(MoveTemp(M));
+			}
+		}
+		Row->AddSlot()
+		[
+			MakeMenuPill(FText::Format(LOCTEXT("UpperFromPill", "from: {0}"), FText::FromString(UpperAnchorWords(Item))),
+				LOCTEXT("UpperFromPillTip", "What it is timed from. A re-timed route keeps it on its mark."), MoveTemp(Items))
+		];
+	}
+	Row->AddSlot()
+	[
+		MakeLabeled(LOCTEXT("UpperOffset", "+"),
+			MakeTextField(Item.OffsetSeconds != 0.0 ? FString::Printf(TEXT("%g"), Item.OffsetSeconds) : FString(), LOCTEXT("UpperOffsetHint", "0 s"), 52.f,
+				[this, ItemName](const FString& Text) { CommitUpperSeconds(ItemName, TEXT("offset_seconds"), Text, false); }))
+	];
+	const FText LengthHint = Item.Kind == TEXT("stance") ? LOCTEXT("UpperLenStanceHint", "to next")
+		: Item.Kind == TEXT("action") ? LOCTEXT("UpperLenActionHint", "clip") : LOCTEXT("UpperLenGestureHint", "s");
+	Row->AddSlot()
+	[
+		MakeLabeled(LOCTEXT("UpperLength", "for"),
+			MakeTextField(Item.DurationSeconds.IsSet() ? FString::Printf(TEXT("%g"), Item.DurationSeconds.GetValue()) : FString(), LengthHint, 58.f,
+				[this, ItemName](const FString& Text) { CommitUpperSeconds(ItemName, TEXT("duration_seconds"), Text, true); }))
+	];
+	if (Item.Kind == TEXT("action"))
+	{
+		const bool bLoop = Item.bLoop;
+		Row->AddSlot()
+		[
+			MakePill(LOCTEXT("UpperLoop", "Loop"),
+				LOCTEXT("UpperLoopTip", "Repeat the clip for the length set (sustained fire). Needs a length."),
+				[this, ItemName, bLoop]()
+				{
+					const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+					if (bLoop)
+					{
+						SetClear(Kw, { TEXT("loop") });
+					}
+					else
+					{
+						Kw->SetBoolField(TEXT("loop"), true);
+					}
+					SetUpperItem(ItemName, Kw, FText::Format(bLoop ? LOCTEXT("UpperLoopOff", "{0}: play once") : LOCTEXT("UpperLoopOn", "{0}: loop"), FText::FromString(ItemName)));
+				},
+				Item.DurationSeconds.IsSet() || bLoop, bLoop)
+		];
+	}
+	if (Item.Kind == TEXT("stance") || Item.Kind == TEXT("action"))
+	{
+		Row->AddSlot()
+		[
+			MakeLabeled(LOCTEXT("UpperAim", "aim at"),
+				MakeTextField(Item.AimTarget, LOCTEXT("UpperAimHint", "ahead (or a prim path)"), 150.f,
+					[this, ItemName](const FString& Text)
+					{
+						const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+						if (Text.IsEmpty() || Text.Equals(TEXT("ahead"), ESearchCase::IgnoreCase))
+						{
+							SetClear(Kw, { TEXT("aim_target") });
+						}
+						else
+						{
+							Kw->SetStringField(TEXT("aim_target"), Text);
+						}
+						SetUpperItem(ItemName, Kw, FText::Format(LOCTEXT("UpperAimLabel", "{0}: aim"), FText::FromString(ItemName)));
+					}))
+		];
+	}
+	Row->AddSlot()
+	[
+		MakePill(LOCTEXT("UpperRemove", "Remove"), LOCTEXT("UpperRemoveTip", "Remove this item (one Ctrl+Z brings it back)."),
+			[this, ItemName]() { RemoveUpperItem(ItemName); }, true, false, false, true)
+	];
+
+	TSharedRef<SVerticalBox> Out = SNew(SVerticalBox) + SVerticalBox::Slot().AutoHeight()[ Row ];
+	for (const FString& Problem : Item.Problems)
+	{
+		Out->AddSlot().AutoHeight().Padding(FMargin(4.f, 1.f, 0.f, 0.f))
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(Problem))
+			.AutoWrapText(true)
+			.Font(TabFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(TabColour(Item.bProblemsAmberOnly ? TEXT("Theatre.Colours.Warning") : TEXT("Theatre.Colours.Destructive")))
+		];
+	}
+	return Out;
+}
+
+void STheatreBlockingActorTab::AddUpperItem(const FString& Kind, const FString& Value)
+{
+	const UTheatreRouteEditService* S = UTheatreRouteEditService::Get();
+	if (!S)
+	{
+		return;
+	}
+	const FTheatreRouteTakeView& V = S->GetView();
+	const FTheatreRouteMarkView* Mark = V.FindMark(S->GetSelectedMark());
+	const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+	Kw->SetStringField(TEXT("kind"), Kind);
+	Kw->SetStringField(Kind == TEXT("stance") ? TEXT("stance") : TEXT("clip"), Value);
+	if (Mark && Mark->Index > 0) // START (or nothing selected) = the shot start
+	{
+		Kw->SetStringField(TEXT("anchor_mark"), Mark->Name);
+	}
+	Submit(TEXT("animlib.add_route_upper_item"), Kw,
+		FText::Format(LOCTEXT("AddUpperLabel", "{0}: {1} {2}"), FText::FromString(FTheatreBlockingMode::GetPrimDisplayName(PrimPath)),
+			FText::FromString(Kind), FText::FromString(UpperWords(Value))));
+}
+
+void STheatreBlockingActorTab::SetUpperItem(const FString& ItemName, const TSharedRef<FJsonObject>& Kw, const FText& Label)
+{
+	Kw->SetStringField(TEXT("item_name"), ItemName);
+	Submit(TEXT("animlib.set_route_upper_item"), Kw, Label);
+}
+
+void STheatreBlockingActorTab::CommitUpperSeconds(const FString& ItemName, const TCHAR* Field, const FString& Text, bool bMustBePositive)
+{
+	const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+	const FString T = Text.TrimStartAndEnd();
+	if (T.IsEmpty())
+	{
+		SetClear(Kw, { Field });
+	}
+	else
+	{
+		double Seconds = 0.0;
+		if (!ParseNumber(T, Seconds) || (bMustBePositive && Seconds <= 0.0))
+		{
+			if (UTheatreRouteEditService* S = UTheatreRouteEditService::Get())
+			{
+				S->ReportInputError(FString::Printf(TEXT("'%s' is not a number of seconds%s (blank = the default)."), *Text,
+					bMustBePositive ? TEXT(" greater than 0") : TEXT("")));
+			}
+			return;
+		}
+		Kw->SetNumberField(Field, Seconds);
+	}
+	SetUpperItem(ItemName, Kw, FText::Format(LOCTEXT("UpperSecondsLabel", "{0}: timing"), FText::FromString(ItemName)));
+}
+
+void STheatreBlockingActorTab::RemoveUpperItem(const FString& ItemName)
+{
+	const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+	Kw->SetStringField(TEXT("item_name"), ItemName);
+	Submit(TEXT("animlib.remove_route_upper_item"), Kw, FText::Format(LOCTEXT("RemoveUpperLabel", "Remove {0}"), FText::FromString(ItemName)));
 }
 
 TSharedRef<SWidget> STheatreBlockingActorTab::MakePropTakeRow(const FTheatreRouteTakeView& V)

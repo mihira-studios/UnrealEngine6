@@ -8,6 +8,12 @@
 
 void UTheatreTakeBase::ApplySceneDataRecord(const FTheatreSceneDataTake& Record, UTheatreShots* InParentShot, bool bInIsCamera, float FrameRate)
 {
+	ApplySceneDataIdentity(Record, InParentShot, bInIsCamera);
+	RestoreSceneDataSections(Record, FrameRate > 0.f ? FrameRate : 24.f);
+}
+
+void UTheatreTakeBase::ApplySceneDataIdentity(const FTheatreSceneDataTake& Record, UTheatreShots* InParentShot, bool bInIsCamera)
+{
 	SceneDataTakeId = Record.Id;
 	Name = FName(*Record.Name);
 	ParentPrimPath = Record.Prim;
@@ -16,7 +22,6 @@ void UTheatreTakeBase::ApplySceneDataRecord(const FTheatreSceneDataTake& Record,
 	bIsBaked = Record.bFileExists;
 	bIsTakeActive = Record.bActive;
 	TakeFilePath = Record.File;
-	RestoreSceneDataSections(Record, FrameRate > 0.f ? FrameRate : 24.f);
 }
 
 void UTheatreTakeBase::FillSceneDataSection(FTheatreSectionBase& Out, const FTheatreSceneDataSection& In, float FrameRate)
