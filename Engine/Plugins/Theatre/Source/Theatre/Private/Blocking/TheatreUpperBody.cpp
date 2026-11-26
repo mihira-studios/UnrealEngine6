@@ -527,6 +527,24 @@ namespace TheatreUpperBody
 		return FMath::Clamp(W, 0.0, 1.0);
 	}
 
+	void HoldOpenStanceEdges(FTrackItem& TI, const FSpan& Span, double RecordStartSeconds, double RecordEndSeconds)
+	{
+		if (TI.Item.Kind != EKind::Stance || !Span.Start.IsSet())
+		{
+			return;
+		}
+		if (TI.Item.AnchorMark.IsEmpty() && *Span.Start <= GSpanEpsilon && RecordStartSeconds < TI.Start)
+		{
+			TI.Start = RecordStartSeconds;
+			TI.Item.BlendInSeconds = 0.0;
+		}
+		if (Span.EndRule == TEXT("take_end") && RecordEndSeconds > TI.End)
+		{
+			TI.End = RecordEndSeconds;
+			TI.Item.BlendOutSeconds = 0.0;
+		}
+	}
+
 	double TraversalFactor(double T, const TArray<FWindow>& Windows)
 	{
 		double Factor = 1.0;

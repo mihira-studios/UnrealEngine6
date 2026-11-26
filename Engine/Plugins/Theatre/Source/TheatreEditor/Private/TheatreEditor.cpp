@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "TheatreEditor.h"
+#include "Generate/STheatreGenerateWindow.h"
 #include "TheatreRenderChild.h"
 #include "TheatreSceneViewLightLock.h"
 #include "TheatreDefaultLightRig.h"
@@ -30,6 +31,7 @@
 #include "Core/TheatreTabFactory.h"
 #include "Widgets/STheatreAutoSaveToast.h"
 #include "Widgets/STheatreToast.h"
+#include "Sync/TheatreSyncAccess.h"
 #include "TheatreSceneCameraSelectionGuard.h"
 #include "TheatreSceneCamera.h"
 #include "SlateWidgetRegistry.h"
@@ -101,6 +103,7 @@
 #include "Widgets/STheatreViewportToolbar.h"
 #include "Widgets/STheatreTimeline.h"
 #include "Systems/TheatreTimeline.h"
+#include "Systems/TheatreShotsFromCatalog.h"
 #include "Widgets/Input/SMenuAnchor.h"
 #include "Widgets/STheatreNewStageDialog.h"
 #include "Widgets/STheatreUsdLayerStackView.h"
@@ -138,7 +141,9 @@ namespace
 	// On-screen HEIGHT of the Asset Library bottom strip (the chip-dock slice thickness / PanelSize).
 	// The Outliner's height pin against this lane is now enforced launcher-side (STheatreChipDock
 	// EdgeReserve), not from a plugin-side reserve - see BuildOutlinerOverlay.
-	constexpr float TheatreAssetLibraryStripHeight = 260.f;
+	// 260 + 44: the category chips moved out of the header onto their own row (STheatreAssetLibrary), and the
+	// strip grew by that row so the shelf keeps the height it had.
+	constexpr float TheatreAssetLibraryStripHeight = 304.f;
 
 	// Shared drawer-tab metrics. Width 0 auto-sizes the tab to its hint text (the two hints differ in
 	// length, and a fixed width would either clip the longer one or pad the shorter). The height is
@@ -287,6 +292,8 @@ void FTheatreEditorModule::StartupModule()
 	FTheatreTagOutline::Startup();
 	FTheatreSceneViewLightLock::Startup();
 	FTheatreMatteView::Startup();
+	// Generate It window (doc 135): the asset library opens it through FTheatreGenerateWindowHooks.
+	TheatreGenerateWindow::Startup();
 	// Blocking mode shell (C4). Constructed here (not on first use) so FTheatreBlockingMode::Get() / IsActive() are
 	// valid for every visibility lambda below; it stays inert until Enter().
 	{
@@ -700,8 +707,9 @@ bool FTheatreEditorModule::TickAutoSave(float /*DeltaTime*/)
 	}
 
 	const UTheatreStageSettings& StageSettings = UTheatreStageSettings::Get();
-	// Scene view saves nothing (lead 2026-11-05; SaveStage refuses there too), so no countdown either.
-	if (!StageSettings.bAutoSaveEnabled || !StageActor || IsInShotDesignSceneView())
+	// Scene view saves nothing (lead 2026-11-05; SaveStage refuses there too), so no countdown either. Nor does a READ-ONLY
+	// scene (newer format or show sync: SaveStage refuses it), so no countdown card for a save that cannot happen.
+	if (!StageSettings.bAutoSaveEnabled || !StageActor || IsInShotDesignSceneView() || TheatreSync::IsStageReadOnly(StageActor))
 	{
 		// Hold the clock at "just saved" so re-enabling the setting (or opening a stage) grants a full
 		// interval rather than firing immediately, and drop any countdown already on screen.
@@ -1825,6 +1833,7 @@ void FTheatreEditorModule::OnMainFrameLoaded(TSharedPtr<SWindow> InRootWindow, b
 
 void FTheatreEditorModule::ShutdownModule()
 {
+	TheatreGenerateWindow::Shutdown();
 	FTheatreMatteView::Shutdown();
 	FTheatreSceneViewLightLock::Shutdown();
 	FTheatreTagOutline::Shutdown();
@@ -2241,6 +2250,9 @@ TSharedRef<SWidget> FTheatreEditorModule::BuildModeSwitch()
 				{
 					TSS->EnterSceneMode(StagePath);
 				}
+				// Doc 136: a scene with no shots, launched on a sequence (MVL_SEQUENCE_ID) - offer the script's shots, once
+				// per scene per session, on the next tick (the timeline is docked first). Does nothing otherwise.
+				TheatreShotsFromCatalog::OfferOnShotDesignEnter(StagePath);
 			}
 		}
 		else

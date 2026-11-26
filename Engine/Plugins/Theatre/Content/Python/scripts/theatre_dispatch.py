@@ -290,6 +290,10 @@ except Exception as _e:
     print(f"theatre_dispatch: stub generation skipped: {_e}")
 
 
+_QUIET_CMDS = frozenset({"fetch_assets_poll", "assetlib.fetch_assets_poll"})
+"""Commands polled on a timer; not echoed per call (see theatre_dispatch)."""
+
+
 def theatre_dispatch(b64_payload: str) -> str:
     """
     Decode the base64-encoded JSON payload, dispatch to the appropriate handler, 
@@ -304,7 +308,10 @@ def theatre_dispatch(b64_payload: str) -> str:
 
     # Diagnostic: every call (agent, smoke test, console) shows up in the UE
     # Python log. Helpful for debugging "what did the agent actually pass?".
-    print(f"[theatre_dispatch] {cmd}  args={args}  kwargs={kwargs}")
+    # Except the asset library's background-fetch poll (4 calls/s while a fetch
+    # runs); its outcome is logged once by the C++ side (LogTheatreAssetLibrary).
+    if cmd not in _QUIET_CMDS:
+        print(f"[theatre_dispatch] {cmd}  args={args}  kwargs={kwargs}")
 
     handler = _resolve(cmd)
 

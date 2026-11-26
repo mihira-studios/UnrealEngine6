@@ -1381,6 +1381,119 @@ namespace TheatreRouteTiming
 		return true;
 	}
 
+	bool FLooseValues::HasDelay() const
+	{
+		return DelaySeconds.ContainsByPredicate([](double D) { return D > 0.0; });
+	}
+
+	void ParseLooseJson(const TSharedPtr<FJsonObject>& Take, const TArray<TSharedPtr<FJsonValue>>& Marks, FLooseValues& Out)
+	{
+		Out = FLooseValues();
+		// Range edges with a hair of tolerance: theatre_py rounds delays to 0.01 s and pace to 0.1 %, so a stored edge value is exact.
+		constexpr double EdgeTol = 1e-9;
+
+		const TSharedPtr<FJsonValue> LooseValue = Take.IsValid() ? Take->TryGetField(TEXT("loose")) : nullptr;
+		if (LooseValue.IsValid() && LooseValue->Type == EJson::Object)
+		{
+			Out.bCarried = true;
+			double Pace = 0.0;
+			if (ReadNumber(LooseValue->AsObject(), TEXT("pace_percent"), Pace))
+			{
+				if (FMath::IsFinite(Pace) && Pace != 0.0 && FMath::Abs(Pace) <= GLoosePaceMaxPercent + EdgeTol)
+				{
+					Out.PacePercent = Pace;
+				}
+				else
+				{
+					Out.Invalid.Add(FString::Printf(TEXT("%s: the take's pace %g %% is outside -%.0f..%.0f %% (and never 0) - set it again or clear it"),
+						GCodeLooseValueRange, Pace, GLoosePaceMaxPercent, GLoosePaceMaxPercent));
+				}
+			}
+		}
+
+		const int32 Last = Marks.Num() - 1;
+		for (int32 I = 0; I < Marks.Num(); ++I)
+		{
+			const TSharedPtr<FJsonObject> M = Marks[I].IsValid() ? Marks[I]->AsObject() : nullptr;
+			double Delay = 0.0;
+			if (!M.IsValid() || !ReadNumber(M, TEXT("depart_delay_seconds"), Delay))
+			{
+				continue;
+			}
+			Out.bCarried = true;
+			FString Name = ReadString(M, TEXT("name"));
+			if (Name.IsEmpty())
+			{
+				Name = FString::Printf(TEXT("p%d"), I); // ParseMarksJson's fallback name
+			}
+			// The mark's kind BEFORE the delay (ADR 69, derived, never stored): the view's own, else the same derivation here.
+			FString Kind = ReadString(M, TEXT("kind"));
+			if (Kind.IsEmpty())
+			{
+				const TArray<TSharedPtr<FJsonValue>>* Beats = nullptr;
+				const bool bHasBeats = M->TryGetArrayField(TEXT("beats"), Beats) && Beats && Beats->Num() > 0;
+				Kind = I == 0 ? TEXT("START") : I == Last ? TEXT("GOAL") : (bHasBeats ? TEXT("STOP") : TEXT("PASS"));
+			}
+			if (Kind != TEXT("START") && Kind != TEXT("STOP"))
+			{
+				Out.Warnings.Add(FString::Printf(TEXT("%s: %s is a %s now, so its departure delay (%.2f s) is ignored - a delay acts on START and on a stop"),
+					GCodeLooseDelayIgnored, *Name, *Kind, Delay));
+				continue;
+			}
+			if (Kind == TEXT("START") && Marks.Num() == 1)
+			{
+				// A lone START (the take's only mark, a standing take) has no departure: the fall / paired / takedown code relies on its beat
+				// being LAST in the queue, which a trailing departure hold would break. Ignored (never applied, so never in the cap either).
+				Out.Warnings.Add(FString::Printf(TEXT("%s: %s is the take's only mark (a standing take), so its departure delay (%.2f s) is ignored - nothing leaves"),
+					GCodeLooseDelayIgnored, *Name, Delay));
+				continue;
+			}
+			if (!FMath::IsFinite(Delay) || !(Delay > 0.0) || Delay > GLooseDelayMaxSeconds + EdgeTol)
+			{
+				Out.Invalid.Add(FString::Printf(TEXT("%s: %s's departure delay %g s is outside 0..%.0f s - set it again or clear it"),
+					GCodeLooseValueRange, *Name, Delay, GLooseDelayMaxSeconds));
+				continue;
+			}
+			double StartSeconds = 0.0;
+			if (Kind == TEXT("START") && ReadNumber(M, TEXT("start_seconds"), StartSeconds) && StartSeconds < 0.0)
+			{
+				Out.Invalid.Add(FString::Printf(TEXT("%s: START %s leaves %.2f s before the shot and also has a departure delay - clear one of them"),
+					GCodeLooseDelayWithPreshot, *Name, -StartSeconds));
+				continue;
+			}
+			if (Out.DelaySeconds.Num() == 0)
+			{
+				Out.DelaySeconds.Init(0.0, Marks.Num());
+			}
+			Out.DelaySeconds[I] = Delay;
+		}
+	}
+
+	bool TakeCarriesLoose(const TSharedPtr<FJsonObject>& Take)
+	{
+		if (!Take.IsValid())
+		{
+			return false;
+		}
+		const TArray<TSharedPtr<FJsonValue>>* Marks = nullptr;
+		static const TArray<TSharedPtr<FJsonValue>> NoMarks;
+		FLooseValues Loose;
+		ParseLooseJson(Take, Take->TryGetArrayField(TEXT("marks"), Marks) && Marks ? *Marks : NoMarks, Loose);
+		return Loose.bCarried;
+	}
+
+	void ApplyLooseDelays(const FLooseValues& Loose, TArray<FMarkInput>& InOutMarks)
+	{
+		for (int32 I = 0; I < Loose.DelaySeconds.Num() && I < InOutMarks.Num(); ++I)
+		{
+			if (Loose.DelaySeconds[I] > 0.0)
+			{
+				InOutMarks[I].DepartureHoldSeconds += Loose.DelaySeconds[I];
+				InOutMarks[I].LooseDepartureSeconds = Loose.DelaySeconds[I];
+			}
+		}
+	}
+
 	TSharedRef<FJsonObject> BeatPlanToJson(const FBeatPlan& Beat)
 	{
 		const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();

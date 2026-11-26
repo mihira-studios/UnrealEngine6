@@ -39,6 +39,14 @@ namespace TheatreRouteSync
 				return TheatreGenAnimSolver::Solve(Marks, Follower.PathedPoints, Follower.MarkWaypointIndex,
 					TConstArrayView<float>(Follower.MaxWalkableRadiusCm), Follower.Params);
 			}
+
+			/** Doc 129: the same fixed geometry with other params (the reference solve's stock gait table). Counted like Run. */
+			FSolveResult RunWith(const TArray<FMarkInput>& Marks, const TheatreGenAnimSolver::FSolveParams& Params)
+			{
+				++Calls;
+				return TheatreGenAnimSolver::Solve(Marks, Follower.PathedPoints, Follower.MarkWaypointIndex,
+					TConstArrayView<float>(Follower.MaxWalkableRadiusCm), Params);
+			}
 		};
 
 		/** The travel times one gait can walk a leg in: [MinTravel (at its ceiling), MaxTravel (at its floor)]. */
@@ -416,9 +424,15 @@ namespace TheatreRouteSync
 		}
 		if (O.Status == ESyncStatus::Met)
 		{
+			// Doc 129: a loosened follower says how far behind (or ahead of) the leader its own looseness puts it, and when the cap bit.
+			// An unloosened follower's sentence is exactly what it was.
+			const FString Loose = !O.bLoose ? FString()
+				: FString::Printf(TEXT(", %s %s (loose%s)"), *SyncSeconds(FMath::Abs(O.LooseAllowanceSeconds)),
+					O.LooseAllowanceSeconds < 0.0 ? TEXT("ahead") : TEXT("behind"),
+					O.bLooseCapped ? *FString::Printf(TEXT(", capped at %s"), *SyncSeconds(O.LooseCapSeconds)) : TEXT(""));
 			FString Line = O.LeaderName.IsEmpty()
-				? FString::Printf(TEXT("on time at %s: arrives %s"), *O.MarkName, *SyncSeconds(O.ArrivalSeconds))
-				: FString::Printf(TEXT("keeps up with %s: arrives %s"), *O.LeaderName, *SyncSeconds(O.ArrivalSeconds));
+				? FString::Printf(TEXT("on time at %s%s: arrives %s"), *O.MarkName, *Loose, *SyncSeconds(O.ArrivalSeconds))
+				: FString::Printf(TEXT("keeps up with %s%s: arrives %s"), *O.LeaderName, *Loose, *SyncSeconds(O.ArrivalSeconds));
 			if (O.ElasticSlackSeconds > 0.0)
 			{
 				Line += FString::Printf(TEXT(", waits %s at %s"), *SyncSeconds(O.ElasticSlackSeconds), *O.AnchorMarkName);
@@ -453,6 +467,30 @@ namespace TheatreRouteSync
 			: FString::Printf(TEXT("%s%s early at %s even at %s - nowhere to wait"), *Who, *SyncSeconds(Shortfall), *O.MarkName, GSyncGaitPhrases[Gait]);
 	}
 
+	TheatreGenAnimSolver::FGaitTable PacedGaitTable(const TheatreGenAnimSolver::FGaitTable& Stock, double PacePercent)
+	{
+		TheatreGenAnimSolver::FGaitTable Paced = Stock;
+		const double Scale = 1.0 + PacePercent / 100.0;
+		// Per gait: [floor, ceiling] inside its own band. Walk has no floor (a pace below stock walk is allowed - lead 2026-11-23); sprint's
+		// ceiling is the STOCK sprint (never faster than a natural sprint: "never fake timing").
+		const double Lo[3] = { 0.0, Stock.RunFromCmS, Stock.SprintFromCmS };
+		const double Hi[3] = { Stock.RunFromCmS - GBandEdgeMarginCmS, Stock.SprintFromCmS - GBandEdgeMarginCmS, Stock.Rows[2].NominalCruiseCmS };
+		for (int32 G = 0; G < 3; ++G)
+		{
+			if (Lo[G] > Hi[G])
+			{
+				continue; // a table whose band is empty: keep the stock row (the gait could not be used either way)
+			}
+			Paced.Rows[G].NominalCruiseCmS = FMath::Clamp(Stock.Rows[G].NominalCruiseCmS * Scale, Lo[G], Hi[G]);
+		}
+		return Paced;
+	}
+
+	double LooseCapSeconds(double InMaxDelaySeconds, double InPacePercent)
+	{
+		return FMath::Max(InMaxDelaySeconds, 0.0) + GLoosePaceHorizonSeconds * FMath::Abs(InPacePercent) / 100.0;
+	}
+
 	FRetimeResult RetimeForSyncs(const FFollowerSolve& Follower, const TArray<FSyncRequest>& Syncs, const FSyncOptions& Options)
 	{
 		FRetimeResult Result;
@@ -464,6 +502,7 @@ namespace TheatreRouteSync
 
 		Result.Marks = Follower.Marks;
 		Result.ElasticSlackSeconds.Init(0.0, NumMarks);
+		Result.LooseDelayAdjustSeconds.Init(0.0, NumMarks);
 		FSolveResult Current = Solver.Run(Result.Marks);
 		if (!Current.bOk)
 		{
@@ -473,6 +512,41 @@ namespace TheatreRouteSync
 			return Result;
 		}
 		Result.bOk = true;
+
+		// ---- Doc 129 ("Loosen a group", s2.3): a LOOSENED follower arrives where its own looseness puts it, not on the leader's dot. Loose =
+		// this plain solve (delays + pace applied); Ref = ONE extra pure solve of the same marks without the Loose delays, on the stock gait
+		// table. N(k) = Loose - Ref at the k-th synced mark; the allowance A(k) = clamp(A(k-1) + N(k) - N(k-1), -C, +C) is CARRIED across
+		// synced marks (holds are durations from arrival: a follower late at S1 also leaves S1 late) and added to that mark's target; the
+		// knobs below then run unchanged against it. An unloosened follower skips all of this: no extra solve, the same targets, bit for bit.
+		const bool bLoose = Follower.IsLoosened();
+		FSolveResult LoosePlain;
+		FSolveResult Reference;
+		bool bAllowance = false;
+		if (bLoose)
+		{
+			LoosePlain = Current;
+			TArray<FMarkInput> RefMarks = Follower.Marks;
+			for (int32 I = 0; I < NumMarks && I < Follower.LooseDelaySeconds.Num(); ++I)
+			{
+				RefMarks[I].HoldSeconds = FMath::Max(0.0, RefMarks[I].HoldSeconds - Follower.LooseDelaySeconds[I]);
+			}
+			TheatreGenAnimSolver::FSolveParams RefParams = Follower.Params;
+			if (Follower.StockGaits.IsSet())
+			{
+				RefParams.Gaits = Follower.StockGaits.GetValue();
+			}
+			Reference = Solver.RunWith(RefMarks, RefParams);
+			bAllowance = Reference.bOk && Reference.Marks.Num() == NumMarks && LoosePlain.Marks.Num() == NumMarks;
+			if (!bAllowance)
+			{
+				Result.Notes.Add(FString::Printf(TEXT("Loose: the take without its looseness could not be solved (%s), so it keeps up with its leader exactly"),
+					Reference.Warnings.Num() > 0 ? *Reference.Warnings[0] : TEXT("the reference solve failed")));
+			}
+		}
+		const double LooseCap = FMath::Max(0.0, Follower.LooseCapSeconds);
+		double PrevNatural = 0.0;   // N(0) = 0 (START)
+		double PrevAllowance = 0.0; // A(0) = 0
+		double PrevAdjust = 0.0;    // the leader-departure cut of the previous synced STOP's delay (0 at START)
 
 		// Mark order: each synced mark is the next window's anchor (doc 94 section 5.1).
 		TArray<FSyncRequest> Ordered = Syncs;
@@ -511,7 +585,27 @@ namespace TheatreRouteSync
 			}
 
 			const int32 M = Request.MarkIndex;
-			const double Target = Request.TargetArrivalSeconds;
+			// Doc 129: the carried, clamped allowance of a loosened follower (refused requests never reach here, so the recursion skips them).
+			if (bAllowance)
+			{
+				const double Natural = LoosePlain.Marks[M].ArrivalTimeSec - Reference.Marks[M].ArrivalTimeSec;
+				// N counts every delay in full; the previous synced STOP's delay was cut by PrevAdjust (leader-departure rule), so less of it carries.
+				const double Raw = PrevAllowance + Natural - PrevNatural + PrevAdjust;
+				// Clamp only past the cap by more than 1 us (2026-11-23): with pace 0 the cap IS the delay, so the lateness equals it and solver
+				// rounding (~1e-9 s) used to clamp it and read "capped" (test ElasticAbsorbsOnlyResidual; the card said "capped at" for nothing).
+				constexpr double CapToleranceSeconds = 1e-6;
+				const double Allowance = FMath::Abs(Raw) > LooseCap + CapToleranceSeconds ? FMath::Clamp(Raw, -LooseCap, LooseCap) : Raw;
+				O.bLoose = true;
+				O.LooseNaturalSeconds = Natural;
+				O.LooseAllowanceSeconds = Allowance;
+				O.bLooseCapped = Allowance != Raw;
+				O.LooseCapSeconds = LooseCap;
+				O.TargetSeconds = Request.TargetArrivalSeconds + Allowance;
+				PrevNatural = Natural;
+				PrevAllowance = Allowance;
+				PrevAdjust = 0.0;
+			}
+			const double Target = O.TargetSeconds;
 			O.AnchorMarkIndex = FindWindowAnchor(Result.Marks, M, Done);
 			O.AnchorMarkName = SyncMarkName(Follower, O.AnchorMarkIndex);
 			O.PlainArrivalSeconds = Current.Marks[M].ArrivalTimeSec;
@@ -745,6 +839,30 @@ namespace TheatreRouteSync
 					// (Blank legs no gait can walk at all - a table whose natural cruise lies outside its own band - leave BestLegs empty:
 					// that is not "every leg has a set travel time", so the card says "the nearest pace its gaits allow".)
 					O.bAllLegsAtLimit = bAllAtLimit && bSettled;
+				}
+			}
+
+			// Doc 129 leader-departure rule (2026-11-23): a synced STOP's Loose delay counts from the LEADER's departure, not this follower's
+			// arrival. It arrived A late, so it still needs clamp(d - A, 0, d) after its beats (beats assumed the leader's). Before, each stop's
+			// full delay piled onto the lateness while the cap counts only the biggest one, so every leg after the first stop was re-timed
+			// (sped up) and the pace erased (cor sc_02 sh008 2026-11-23: a -3.9 % follower walked leg 2 3 % faster than its leader).
+			if (bAllowance && M < NumMarks - 1 && Follower.LooseDelaySeconds.IsValidIndex(M) && Follower.LooseDelaySeconds[M] > 0.0)
+			{
+				const double D = Follower.LooseDelaySeconds[M];
+				const double Adjust = FMath::Clamp(D - O.LooseAllowanceSeconds, 0.0, D) - D;
+				if (Adjust < 0.0)
+				{
+					TArray<FMarkInput> Trial = Result.Marks;
+					Trial[M].HoldSeconds = FMath::Max(0.0, Trial[M].HoldSeconds + Adjust);
+					FSolveResult TrialSolve = Solver.Run(Trial);
+					if (TrialSolve.bOk)
+					{
+						Result.Marks = MoveTemp(Trial);
+						Current = MoveTemp(TrialSolve);
+						Result.LooseDelayAdjustSeconds[M] = Adjust;
+						O.LooseDepartAdjustSeconds = Adjust;
+						PrevAdjust = Adjust;
+					}
 				}
 			}
 

@@ -9,6 +9,7 @@
 #include "Blocking/TheatreNavQuery.h"
 #include "Blocking/TheatreNavRecast.h"
 #include "Blocking/TheatreNavTypes.h"
+#include "Blocking/TheatreRouteSync.h"
 #include "Components/TheatreNavDriverComponent.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
@@ -627,7 +628,8 @@ namespace TheatreGenAnimSolveWorld
 
 	void SolveOnBuiltNavmesh(const FWorldNavmesh& Nav, const TArray<TheatreGenAnimSolver::FMarkInput>& Marks, double StartYawDeg,
 		double TurnRateDegS, double Leg1StartSpeedCmS, FWorldSolveOutput& Out, TConstArrayView<FTraversalLeg> Traversals,
-		TConstArrayView<bool> StraightLegInto, TConstArrayView<FString> RefusedLegInto, bool bRouteAutoGaitCarry, TConstArrayView<FLegApproach> Approaches)
+		TConstArrayView<bool> StraightLegInto, TConstArrayView<FString> RefusedLegInto, bool bRouteAutoGaitCarry, TConstArrayView<FLegApproach> Approaches,
+		TOptional<double> PacePercent)
 	{
 		Out = FWorldSolveOutput();
 		Out.SearchBox = Nav.SearchBox;
@@ -732,6 +734,14 @@ namespace TheatreGenAnimSolveWorld
 		Out.Params.StartYawDeg = StartYawDeg;
 		Out.Params.TurnRateDegS = TurnRateDegS;
 		Out.Params.Gaits = GaitTable;
+		if (PacePercent.IsSet())
+		{
+			// Doc 129: the take's pace - a per-take copy of the measured table, each cruise scaled and clamped inside its own band. Never
+			// x 1.0: without a pace the table above is used untouched.
+			Out.StockGaits = GaitTable;
+			Out.PacePercent = PacePercent;
+			Out.Params.Gaits = TheatreRouteSync::PacedGaitTable(GaitTable, PacePercent.GetValue());
+		}
 		Out.Params.CornerSettings = CornerSettings;
 		Out.Params.Leg1StartSpeedCmS = Leg1StartSpeedCmS;
 		Out.Params.TraversalPieces = MoveTemp(Pieces); // empty without traversals: the solve every caller has always had
@@ -749,7 +759,7 @@ namespace TheatreGenAnimSolveWorld
 	}
 
 	void SolveOnWorldNavmesh(UWorld* World, const TArray<TheatreGenAnimSolver::FMarkInput>& Marks, double StartYawDeg,
-		double TurnRateDegS, const FBox& SearchBox, FWorldSolveOutput& Out, bool bRouteAutoGaitCarry)
+		double TurnRateDegS, const FBox& SearchBox, FWorldSolveOutput& Out, bool bRouteAutoGaitCarry, TOptional<double> PacePercent)
 	{
 		Out = FWorldSolveOutput();
 		Out.SearchBox = SearchBox;
@@ -765,6 +775,6 @@ namespace TheatreGenAnimSolveWorld
 		FWorldNavmesh Nav;
 		BuildWorldNavmesh(World, Marks[0].LocationUE, Marks.Last().LocationUE, SearchBox, Nav);
 		SolveOnBuiltNavmesh(Nav, Marks, StartYawDeg, TurnRateDegS, /*Leg1StartSpeedCmS=*/0.0, Out, TConstArrayView<FTraversalLeg>(), TConstArrayView<bool>(),
-			TConstArrayView<FString>(), bRouteAutoGaitCarry);
+			TConstArrayView<FString>(), bRouteAutoGaitCarry, TConstArrayView<FLegApproach>(), PacePercent);
 	}
 }

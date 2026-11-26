@@ -358,6 +358,14 @@ namespace TheatreUpperBody
 		FQuat HandRefLocal[2] = { FQuat::Identity, FQuat::Identity };
 	};
 
+	/** 2026-11-20 (lead: the gun hold blended out to the plain walk / idle on the shot's first and last frames). A STANCE's open edges are
+	 *  HELD, not blended, at the recording's edges - bake only; the resolved span (the preview's and Python's numbers) is unchanged:
+	 *  - from the shot start (no anchor mark, resolved start <= 0): already held when the recording begins - start = RecordStartSeconds
+	 *    (the pre-roll's first second, < 0), blend-in 0;
+	 *  - to the take end (EndRule take_end): still held when the recording stops - end = RecordEndSeconds, blend-out 0.
+	 *  A stance with an offset after the shot start, an explicit duration or a later stance keeps its blends. Anything else: untouched. */
+	void HoldOpenStanceEdges(FTrackItem& TI, const FSpan& Span, double RecordStartSeconds, double RecordEndSeconds);
+
 	/** Index 0 = left, 1 = right. Component space of the SIM mesh (the pose the rig ran on last tick). */
 	struct FBoneSample
 	{

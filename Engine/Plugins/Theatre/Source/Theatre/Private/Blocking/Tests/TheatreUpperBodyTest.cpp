@@ -627,6 +627,93 @@ bool FUpperBodyPerformTimingTest::RunTest(const FString&)
 	return true;
 }
 
+// 2026-11-20: a stance from the shot start / to the take end is held at the recording's edges - full weight on the shot's first and
+// last frames, no blend there - while a stance with its own timing keeps its blends.
+UPPER_BODY_TEST(FUpperBodyHoldOpenEdgesTest, "Timing.HoldOpenStanceEdges")
+bool FUpperBodyHoldOpenEdgesTest::RunTest(const FString&)
+{
+	namespace TUB = TheatreUpperBody;
+	const double RecordStart = -5.5;
+	const double RecordEnd = 25.0;
+	const double ShotEnd = 10.0;
+	auto Track = [](const TUB::FItem& It, const TUB::FSpan& Span)
+	{
+		TUB::FTrackItem TI;
+		TI.Item = It;
+		TI.Start = *Span.Start;
+		TI.End = *Span.End;
+		return TI;
+	};
+	auto Weight = [](const TUB::FTrackItem& TI, double T)
+	{
+		return TUB::SpanWeight(T, TI.Start, TI.End, TI.Item.BlendInSeconds, TI.Item.BlendOutSeconds);
+	};
+
+	// The bug: hip from the shot start, nothing after it.
+	TUB::FItem Hip = UbItem(TEXT("u001"), TUB::EKind::Stance);
+	Hip.Stance = TEXT("hip");
+	TArray<TUB::FSpan> Spans = TUB::ResolveSpans({ Hip }, {}, TOptional<double>(ShotEnd), {});
+	if (!TestEqual(TEXT("one span"), Spans.Num(), 1) || !TestTrue(TEXT("resolved"), Spans[0].Start.IsSet() && Spans[0].End.IsSet()))
+	{
+		return false;
+	}
+	TestEqual(TEXT("span itself unchanged: start"), *Spans[0].Start, 0.0);
+	TestEqual(TEXT("span itself unchanged: end"), *Spans[0].End, ShotEnd);
+	TUB::FTrackItem Held = Track(Hip, Spans[0]);
+	TestTrue(TEXT("before the fix: the first frame is blending"), Weight(Held, 1.0 / 24.0) < 1.0);
+	TUB::HoldOpenStanceEdges(Held, Spans[0], RecordStart, RecordEnd);
+	TestEqual(TEXT("held from the recording's start"), Held.Start, RecordStart);
+	TestEqual(TEXT("held to the recording's end"), Held.End, RecordEnd);
+	TestEqual(TEXT("no blend-in"), Held.Item.BlendInSeconds, 0.0);
+	TestEqual(TEXT("no blend-out"), Held.Item.BlendOutSeconds, 0.0);
+	for (const double T : { RecordStart + 0.01, -0.01, 0.0, 1.0 / 24.0, ShotEnd - 1.0 / 24.0, ShotEnd, ShotEnd + 4.0 })
+	{
+		TestEqual(*FString::Printf(TEXT("full weight at %.3f s"), T), Weight(Held, T), 1.0);
+	}
+
+	// A stance that starts later and one that hands over to a later stance keep their blends.
+	TUB::FItem Late = UbItem(TEXT("u002"), TUB::EKind::Stance);
+	Late.Stance = TEXT("hip");
+	Late.OffsetSeconds = 2.0;
+	TUB::FItem First = UbItem(TEXT("u003"), TUB::EKind::Stance);
+	First.Stance = TEXT("hip");
+	TUB::FItem Ads = UbItem(TEXT("u004"), TUB::EKind::Stance);
+	Ads.Stance = TEXT("ads");
+	Ads.OffsetSeconds = 4.0;
+	Ads.DurationSeconds = 3.0;
+	Spans = TUB::ResolveSpans({ Late, First, Ads }, {}, TOptional<double>(ShotEnd), {});
+	if (!TestEqual(TEXT("three spans"), Spans.Num(), 3))
+	{
+		return false;
+	}
+	TUB::FTrackItem LateTi = Track(Late, Spans[0]);
+	TUB::HoldOpenStanceEdges(LateTi, Spans[0], RecordStart, RecordEnd);
+	TestEqual(TEXT("late: start kept"), LateTi.Start, 2.0);
+	TestEqual(TEXT("late: blend-in kept"), LateTi.Item.BlendInSeconds, TUB::GDefaultBlendSeconds);
+	TUB::FTrackItem FirstTi = Track(First, Spans[1]);
+	TUB::HoldOpenStanceEdges(FirstTi, Spans[1], RecordStart, RecordEnd);
+	TestEqual(TEXT("handing over: held from the recording's start"), FirstTi.Start, RecordStart);
+	TestEqual(TEXT("handing over: ends at the next stance"), FirstTi.End, 2.0);
+	TestEqual(TEXT("handing over: blend-out kept"), FirstTi.Item.BlendOutSeconds, TUB::GDefaultBlendSeconds);
+	TUB::FTrackItem AdsTi = Track(Ads, Spans[2]);
+	TUB::HoldOpenStanceEdges(AdsTi, Spans[2], RecordStart, RecordEnd);
+	TestEqual(TEXT("duration: end kept"), AdsTi.End, 7.0);
+	TestEqual(TEXT("duration: blend-out kept"), AdsTi.Item.BlendOutSeconds, TUB::GDefaultBlendSeconds);
+
+	// An action from the shot start is not a stance: untouched.
+	TUB::FItem Fire = UbItem(TEXT("u005"), TUB::EKind::Action);
+	Fire.Clip = TEXT("fire");
+	TUB::FSpan FireSpan;
+	FireSpan.Start = 0.0;
+	FireSpan.End = 1.0;
+	FireSpan.EndRule = TEXT("clip");
+	TUB::FTrackItem FireTi = Track(Fire, FireSpan);
+	TUB::HoldOpenStanceEdges(FireTi, FireSpan, RecordStart, RecordEnd);
+	TestEqual(TEXT("action: start kept"), FireTi.Start, 0.0);
+	TestEqual(TEXT("action: blend-in kept"), FireTi.Item.BlendInSeconds, TUB::GDefaultBlendSeconds);
+	return true;
+}
+
 #undef UPPER_BODY_TEST
 
 #endif // WITH_DEV_AUTOMATION_TESTS

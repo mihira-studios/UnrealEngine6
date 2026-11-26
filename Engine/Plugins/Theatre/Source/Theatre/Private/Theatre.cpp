@@ -10,6 +10,8 @@
 #include "Usd/TheatreTakeOffsetWriteBack.h"	// take-animated prim edits -> per-shot offset op
 #include "Usd/TheatrePlaybackBounds.h"	// played-back characters' bounds follow the pose
 #include "Usd/TheatreSceneFormat.h"	// "made with an older Theatre. Upgrade it?" on every stage open
+#include "Sync/TheatreSync.h"	// show sync: a scene not checked out by this user opens read-only (slice D1)
+#include "Usd/TheatrePrevizPins.h"	// previz pins: missing-version alarm + "vNNN is available" on every stage open
 #include "Physics/TheatreStageCollision.h"	// stage-asset collision policy (doc 78 §3 B)
 #include "TheatreStatics.h"
 #include "TheatreLevelEnvironment.h"
@@ -318,7 +320,13 @@ void FTheatreModule::StartupModule()
 
 	// A sequence older than this Theatre's scene format (doc 105): offer the upgrade however its stage was opened (scene
 	// root, shot root, level load, USD Stage editor), once per sequence per session.
+	// Show sync (slice D1): a scene not checked out by this user on this machine opens read-only. Before the upgrade offer:
+	// it decides synchronously on every stage open, so a read-only sequence is locked before the (deferred) offer looks.
+	TheatreSync::Startup();
 	TheatreSceneFormat::Startup();
+
+	// Previz pins (doc 113 section 4, slice D2): the same open hook; silent while theatre_py's versioned layout is off.
+	TheatrePrevizPins::Startup();
 
 	// Theatre does no physics simulation, so the auto-generated per-bone PhysicsAsset that
 	// FUsdSkelSkeletonTranslator builds for every skinned mesh (FPhysicsAssetUtils::CreateFromSkeletalMesh,
@@ -369,7 +377,9 @@ void FTheatreModule::ShutdownModule()
 
 	TheatreRecomposeHarness::CancelActiveRun();
 
+	TheatrePrevizPins::Shutdown();
 	TheatreSceneFormat::Shutdown();
+	TheatreSync::Shutdown();
 	TheatreLevelEnvironment::Shutdown();
 
 	AUsdStageActor::OnActorLoaded.Remove(OnUsdStageActorLoadedHandle);

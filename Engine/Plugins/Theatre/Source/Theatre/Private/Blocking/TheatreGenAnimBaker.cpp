@@ -973,6 +973,11 @@ struct FTheatreGenAnimBakeRun
 	TArray<FArrivalTurn> ArrivalTurns;
 	/** Doc 103 review: run 0's solves were re-timed by TheatreGenAnimSolver::ApplyStopRampAcrossPass (FRouteSolveResult); the re-run too. */
 	bool bStopRampAcrossPass = false;
+	/** Doc 129 ("Loosen a group", Route only): the take's pace - run 0's solves ran on the paced gait table, so the determinism re-run does
+	 *  too. Unset on every take without a pace (and on GenAnim): the measured table, untouched. */
+	TOptional<double> RoutePacePercent;
+	/** Doc 129: the take CARRIES a Loose value (TheatreRouteTiming::FLooseValues::bCarried) - the fingerprint's ";loose=" rule. */
+	bool bRouteLoose = false;
 
 	// ---- state machine
 	EBakePhase Phase = EBakePhase::Simulating;
@@ -1052,6 +1057,8 @@ struct FTheatreRoutePreviewKept
 	 *  printed (the reuse check recomputes it from the CURRENT bench catalogue, so a catalogue edit between Play and Record refuses the reuse). */
 	bool bFingerprintWithSit = false;
 	FString SitFingerprintValue;
+	/** Doc 129: the fingerprint carries ";loose=<GRouteLooseCodeVersion>" (TheatreGenAnim::WithRouteLoosePart), outermost. */
+	bool bFingerprintWithLoose = false;
 	int32 ShotStartFrame = 0;
 	int32 ShotEndFrame = 0;
 	int32 CacheStartFrame = 0;
@@ -1543,14 +1550,14 @@ namespace TheatreGenAnimBakerPrivate
 				TheatreGenAnimSolveWorld::FWorldNavmesh Nav;
 				TheatreGenAnimSolveWorld::BuildWorldNavmesh(&World, R.SolverMarks[0].LocationUE, R.SolverMarks.Last().LocationUE, R.RouteSearchBox, Nav, R.RouteExtraAnchors);
 				TheatreGenAnimSolveWorld::SolveOnBuiltNavmesh(Nav, R.SolverMarks, R.StartActorYawDeg, R.TurnRateDegS, /*Leg1StartSpeedCmS=*/0.0, S.Solve, R.RouteTraversalLegs,
-					R.RouteStraightLegInto, TConstArrayView<FString>(), /*bRouteAutoGaitCarry=*/true, R.RouteApproaches);
+					R.RouteStraightLegInto, TConstArrayView<FString>(), /*bRouteAutoGaitCarry=*/true, R.RouteApproaches, R.RoutePacePercent);
 			}
 			else
 			{
 				// Route-baker/11: the Route re-run solves as run 0 did (SolveRouteTake: the auto-gait carry on); GenAnim's call is unchanged.
 				TheatreGenAnimSolveWorld::SolveOnWorldNavmesh(&World, R.SolverMarks, R.StartActorYawDeg, R.TurnRateDegS,
 					R.Kind == ETakeKind::Route ? R.RouteSearchBox : TheatreGenAnimSolveWorld::ComputeSearchBox(R.SolverMarks), S.Solve,
-					/*bRouteAutoGaitCarry=*/R.Kind == ETakeKind::Route);
+					/*bRouteAutoGaitCarry=*/R.Kind == ETakeKind::Route, /*PacePercent=*/R.RoutePacePercent); // doc 129: unset on GenAnim
 			}
 			// Doc 103 (pre-shot start): run 0's solve was shifted by SolveRouteTake; the re-solve is shifted the same (a no-op at 0).
 			if (R.Kind == ETakeKind::Route && !R.bStandingTake && S.Solve.bOk)
@@ -3158,6 +3165,9 @@ namespace TheatreGenAnimBakerPrivate
 			TI.Item = It;
 			TI.Start = *Span.Start;
 			TI.End = *Span.End;
+			// 2026-11-20: a stance from the shot start / to the take end is held through the stored pre-roll / to the hard cap, never
+			// blended on the shot's first / last frames (the recording's own edges: the warm-up's first second, last + hard cap).
+			TUB::HoldOpenStanceEdges(TI, Span, -R.Range.PreRollSeconds, R.Range.LastSeconds + R.Range.HardCapAfterLastSeconds);
 			auto Resolve = [&StageActor, &It, &OutError](const FString& Value, const TCHAR* What, bool& bWorld, FVector& World, bool* bSelf, FVector* Self)
 			{
 				if (Value.IsEmpty())
@@ -3415,6 +3425,9 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	bool bHasWeaponValues = false;
 	/** sitOn S1: the `probed` the snapshot was taken with (null = none). */
 	TSharedPtr<FJsonObject> SnapshotProbed;
+	/** Doc 129 ("Loosen a group"): the take's Loose values, read from the snapshot by THE parse the preview runs too (nothing on a take
+	 *  without one). */
+	TheatreRouteTiming::FLooseValues Loose;
 	{
 		const TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
 		Kwargs->SetStringField(TEXT("stage_path"), R->StagePath);
@@ -3610,6 +3623,21 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 			OutError = FString::Printf(TEXT("arrive with: %s - nothing simulated."), *SyncRefusal);
 			return false;
 		}
+		// Doc 129: an INVALID Loose value (out of range, a START delay with a pre-shot start) refuses the bake, as theatre_py reads the take
+		// INVALID; an ignored one (a delay on a mark that is now a PASS / GOAL) is a take warning. A take with no Loose value finds nothing.
+		TheatreRouteTiming::ParseLooseJson(Take, MarkValues, Loose);
+		if (Loose.Invalid.Num() > 0)
+		{
+			OutError = FString::Printf(TEXT("loose: %s. Nothing simulated."), *FString::Join(Loose.Invalid, TEXT("; ")));
+			return false;
+		}
+		for (const FString& W : Loose.Warnings)
+		{
+			R->Warnings.AddUnique(W);
+			UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  %s"), *W);
+		}
+		R->bRouteLoose = Loose.bCarried;
+		R->RoutePacePercent = Loose.PacePercent;
 	}
 
 	// ---- Doc 95 C4b: an ATTACKER aims from its victim's RECORDING (refused here, before any navmesh work, while the victim has no
@@ -3784,6 +3812,23 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	}
 	TimingMarks[0].ArrivalYawDeg = static_cast<double>(R->StartActorYawDeg);
 	TheatreRouteSit::ApplyToTimingMarks(R->Sit.Plan, TimingMarks); // sitOn S3: nothing on a take without a sit
+	// Doc 129: each START / STOP Loose departure delay is stood after the mark's beats (and after any elastic slack), as one plain Hold step
+	// at the end of its queue (BuildPlaySteps' departure hold). Nothing on a take without one.
+	TheatreRouteTiming::ApplyLooseDelays(Loose, TimingMarks);
+	if (Loose.AppliesAny())
+	{
+		TArray<FString> Delays;
+		for (int32 I = 0; I < Loose.DelaySeconds.Num() && I < TimingMarks.Num(); ++I)
+		{
+			if (Loose.DelaySeconds[I] > 0.0)
+			{
+				Delays.Add(FString::Printf(TEXT("%s +%.2fs"), *TimingMarks[I].Name, Loose.DelaySeconds[I]));
+			}
+		}
+		UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  LOOSE: pace %s | departure delays: %s"),
+			Loose.PacePercent.IsSet() ? *FString::Printf(TEXT("%+.1f %%"), Loose.PacePercent.GetValue()) : TEXT("none"),
+			Delays.Num() > 0 ? *FString::Join(Delays, TEXT(", ")) : TEXT("none"));
+	}
 	TheatreRouteTiming::FOptions TimingOptions;
 	TimingOptions.TurnRateDegS = R->TurnRateDegS;
 	// Doc 84: the ONE clip resolver the preview uses too (TheatreBeatClips) - a look-around is timed from, and plays, the clip it chooses
@@ -3840,6 +3885,7 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	SolveRequest.TurnRateDegS = R->TurnRateDegS;
 	SolveRequest.Leg1StartSpeedCmS = 0.0; // standing start (leg 1 from rest) until the run-up lands
 	SolveRequest.SearchBox = R->RouteSearchBox;
+	SolveRequest.PacePercent = R->RoutePacePercent; // doc 129: unset on every take without a pace (the measured table, untouched)
 	SolveRequest.bSuggestVaults = false; // a suggestion changes nothing a bake plays (the preview shows them)
 	// Doc 91 step 5b: a jump's flight is a whole number of THIS bake's fixed steps (1 / (fps x GSubsteps)), so the arc the bake flies
 	// is the one the plan timed.
@@ -4131,6 +4177,14 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 				O.Sync.OffsetSeconds, Row.TargetSeconds,
 				O.OwnPaceArriveSeconds.Get(-1.0), O.ArriveSeconds.Get(-1.0), TheatreRouteSyncPreview::LexToString(O.Status),
 				O.ElasticWaitSeconds > 0.0 ? *FString::Printf(TEXT(", waits %.2fs in an elastic beat"), O.ElasticWaitSeconds) : TEXT(""), *O.Message));
+			// Doc 129 (grep key "LOOSE SYNC"): a loosened follower's allowance at this mark - the target above already includes it.
+			if (O.bLoose)
+			{
+				SyncLines.Add(FString::Printf(TEXT("LOOSE SYNC %s: leader + offset %.3fs | natural lateness %+.3fs | allowance %+.3fs%s (cap %.3fs) -> target %.3fs%s"),
+					*Row.MarkName, Row.LeaderArriveSeconds + O.Sync.OffsetSeconds, O.LooseNaturalSeconds, O.LooseAllowanceSeconds,
+					O.bLooseCapped ? TEXT(" CAPPED") : TEXT(""), O.LooseCapSeconds, Row.TargetSeconds,
+					O.LooseDepartAdjustSeconds < 0.0 ? *FString::Printf(TEXT(" | leaves after the leader: delay cut %.3fs"), -O.LooseDepartAdjustSeconds) : TEXT("")));
+			}
 		}
 		if (Retimed.Sync.ReportedCall > 0)
 		{
@@ -4580,14 +4634,17 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 		// key), LAST - after the fall part; every other take keeps its exact string.
 		// 2026-11-11 (sitOn S3): a take that bakes a sit also carries ";sit=<code version>|pw=<engine edit marker>|clips=<bench catalogue md5>"
 		// (a CODE key), LAST - after the vault-then-drop part; every other take keeps its exact string.
-		R->Fingerprint = TheatreGenAnim::WithRouteSitPart(TheatreGenAnim::WithRouteVaultDropPart(TheatreGenAnim::WithRouteFallPart(TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(/*bWithBeatClipList=*/R->OverlayMontages.Num() > 0,
+		// Doc 129: a take that carries a Loose value (departure delay / pace) also carries ";loose=<GRouteLooseCodeVersion>" (a CODE key),
+		// OUTERMOST - after the sit part; every other take keeps its exact string.
+		R->Fingerprint = TheatreGenAnim::WithRouteLoosePart(TheatreGenAnim::WithRouteSitPart(TheatreGenAnim::WithRouteVaultDropPart(TheatreGenAnim::WithRouteFallPart(TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(/*bWithBeatClipList=*/R->OverlayMontages.Num() > 0,
 			/*bWithTraversalClips=*/R->Traversals.Num() > 0, Decisions), /*bSynced=*/R->RouteSyncs.Num() > 0), /*bPaired=*/R->PairPlays.Num() > 0),
 			/*bGetsUp=*/R->PairPlays.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRoutePairPlay& P) { return P.bGetsUp; })),
 			/*bStride=*/(R->DepartStep < 0 && !R->bFallAlreadyDown) || R->ArrivalTurns.Num() > 0),
 			/*bUpper=*/R->Upper.IsValid(), R->Upper.IsValid() ? R->Upper->UpperClipsMd5 : FString()),
 			/*bFall=*/R->Fall.IsSet()),
 			/*bVaultDrop=*/R->Traversals.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P) { return IsVaultDropPlay(P); })),
-			/*bSit=*/R->Sit.IsSet(), R->Sit.IsSet() ? TheatreRouteSit::SitFingerprintValue(R->Sit.Plan.Catalogue.Md5) : FString());
+			/*bSit=*/R->Sit.IsSet(), R->Sit.IsSet() ? TheatreRouteSit::SitFingerprintValue(R->Sit.Plan.Catalogue.Md5) : FString()),
+			/*bLoose=*/R->bRouteLoose);
 	}
 	{
 		FString IgnoreWarning;
@@ -10096,6 +10153,7 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 		K.bFingerprintWithFall = R.Fall.IsSet(); // fall v1
 		K.bFingerprintWithVaultDrop = R.Traversals.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P) { return IsVaultDropPlay(P); }); // 2026-11-11
 		K.bFingerprintWithSit = R.Sit.IsSet(); // 2026-11-11 sitOn S3
+		K.bFingerprintWithLoose = R.bRouteLoose; // doc 129
 		K.SitFingerprintValue = R.Sit.IsSet() ? TheatreRouteSit::SitFingerprintValue(R.Sit.Plan.Catalogue.Md5) : FString();
 		if (R.Upper.IsValid())
 		{
@@ -10521,10 +10579,10 @@ bool UTheatreGenAnimBaker::FinishRoutePreview(const TSharedPtr<FTheatreGenAnimBa
 		// in-memory sublayer inserted at index 0 of the root layer (never saved) instead of the session layer. Until then a NO-GO
 		// preview is still kept, but the viewport may not show it.
 	}
-	if (TheatreGenAnim::WithRouteSitPart(TheatreGenAnim::WithRouteVaultDropPart(TheatreGenAnim::WithRouteFallPart(TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(Kept->bFingerprintWithBeatClipList,
+	if (TheatreGenAnim::WithRouteLoosePart(TheatreGenAnim::WithRouteSitPart(TheatreGenAnim::WithRouteVaultDropPart(TheatreGenAnim::WithRouteFallPart(TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(Kept->bFingerprintWithBeatClipList,
 		Kept->bFingerprintWithTraversalClips, Kept->FingerprintTraversalDecisions), Kept->bFingerprintWithSync), Kept->bFingerprintWithPairs), Kept->bFingerprintWithGetUp), Kept->bFingerprintWithStride),
 		Kept->bFingerprintWithUpper, Kept->bFingerprintWithUpper ? TheatreUpperBody::UpperClipsHash(Kept->UpperRefs) : FString()), Kept->bFingerprintWithFall), Kept->bFingerprintWithVaultDrop),
-		Kept->bFingerprintWithSit, Kept->SitFingerprintValue) != Kept->Fingerprint)
+		Kept->bFingerprintWithSit, Kept->SitFingerprintValue), Kept->bFingerprintWithLoose) != Kept->Fingerprint)
 	{
 		// Reuse would then never match: say so, rather than re-simulate on every Play with no visible reason.
 		UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  preview: the fingerprint does not recompute from its own inputs - this preview will never be reused."));
@@ -10665,10 +10723,11 @@ bool UTheatreGenAnimBaker::IsRoutePreviewReusableWithBasis(const FString& TakePa
 		}
 	}
 	// (3) the current Route fingerprint with the kept traversal decisions.
-	Now.Fingerprint = TheatreGenAnim::WithRouteSitPart(TheatreGenAnim::WithRouteVaultDropPart(TheatreGenAnim::WithRouteFallPart(TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(K.bFingerprintWithBeatClipList,
+	Now.Fingerprint = TheatreGenAnim::WithRouteLoosePart(TheatreGenAnim::WithRouteSitPart(TheatreGenAnim::WithRouteVaultDropPart(TheatreGenAnim::WithRouteFallPart(TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(K.bFingerprintWithBeatClipList,
 		K.bFingerprintWithTraversalClips, K.FingerprintTraversalDecisions), K.bFingerprintWithSync), K.bFingerprintWithPairs), K.bFingerprintWithGetUp), K.bFingerprintWithStride),
 		K.bFingerprintWithUpper, K.bFingerprintWithUpper ? TheatreUpperBody::UpperClipsHash(K.UpperRefs) : FString()), K.bFingerprintWithFall), K.bFingerprintWithVaultDrop),
-		K.bFingerprintWithSit, K.bFingerprintWithSit ? TheatreRouteSit::CurrentSitFingerprintValue() : FString()); // sitOn S3: the CURRENT bench catalogue
+		K.bFingerprintWithSit, K.bFingerprintWithSit ? TheatreRouteSit::CurrentSitFingerprintValue() : FString()), // sitOn S3: the CURRENT bench catalogue
+		K.bFingerprintWithLoose); // doc 129, outermost
 
 	// (5) W_c, and what the session layer plays now.
 	if (AUsdStageActor* StageActor = K.StageActor.Get())

@@ -31,6 +31,9 @@
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "ObjectTools.h"
+#include "Policies/CondensedJsonPrintPolicy.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
 #include "UObject/UObjectGlobals.h"
@@ -325,7 +328,9 @@ namespace TheatreSceneData
 		{
 		case EShotStepKind::CreateShotFiles:  return FString::Printf(TEXT("create files %s (%d frames)"), *Shot, ToFrames);
 		case EShotStepKind::CopyShotFiles:    return FString::Printf(TEXT("copy files %s -> %s"), *Other, *Shot);
-		case EShotStepKind::CreateRecord:     return FString::Printf(TEXT("create record %s"), *Shot);
+		case EShotStepKind::CreateRecord:
+			return CatalogShotId.IsEmpty() ? FString::Printf(TEXT("create record %s"), *Shot)
+				: FString::Printf(TEXT("create record %s (catalog %s)"), *Shot, *CatalogShotId);
 		case EShotStepKind::CopyRecord:       return FString::Printf(TEXT("copy record %s -> %s"), *Other, *Shot);
 		case EShotStepKind::MoveRecord:       return FString::Printf(TEXT("move record %s -> %s"), *Other, *Shot);
 		case EShotStepKind::ResizeShotFiles:  return FString::Printf(TEXT("resize %s %d -> %d"), *Shot, FromFrames, ToFrames);
@@ -402,6 +407,10 @@ namespace TheatreSceneData
 			Out.Other = Other;
 			Out.ShotStartFrame = Shot.ShotStartFrame;
 			Out.ActiveCamera = Shot.ActiveCamera;
+			if (Kind == EShotStepKind::CreateRecord)
+			{
+				Out.CatalogShotId = Shot.CatalogShotId;	 // doc 136: only the new shot's own record carries it
+			}
 			return Out;
 		};
 		// 1. Files, in draft order.
@@ -479,6 +488,27 @@ namespace TheatreSceneData
 		}
 		Plan.bRegenerateManifest = Plan.BeforeCommit.Num() > 0 || bRemoved;
 		return Plan;
+	}
+
+	bool IsRepeatSave(const FString& Fingerprint, uint64 Frame, const FString& LastFingerprint, uint64 LastFrame)
+	{
+		return !LastFingerprint.IsEmpty() && Frame == LastFrame && Fingerprint.Equals(LastFingerprint, ESearchCase::CaseSensitive);
+	}
+
+	bool RefusesUassetShotTool(int32 SequenceFormat)
+	{
+		return SequenceFormat != INDEX_NONE && SequenceFormat >= 3;
+	}
+
+	FString UassetShotToolRefusal(const FString& Tool, const FString& SeqName)
+	{
+		return FString::Printf(TEXT("%s is not available on %s: this scene keeps its shots in %s_theatre.usda (scene format 3), and %s reads this machine's older shot data (uassets), so it could put a deleted or renamed shot back in the scene. Nothing was changed. A shot's clip is rebuilt when you leave the shot."),
+			*Tool, *SeqName, *SeqName, *Tool);
+	}
+
+	bool MayStampUassetsAfterUpgrade(const TArray<FDifference>& UassetOnly)
+	{
+		return UassetOnly.Num() == 0;
 	}
 
 	TMap<FGuid, FGuid> ParseIdMap(const FJsonObject* Map)
@@ -803,6 +833,9 @@ namespace TheatreSceneData
 					FEditorTake& Sent = Record.Takes.AddDefaulted_GetRef();
 					Sent.Id = Take->GetSceneDataTakeId();
 					Sent.Type = Type.GetValue();
+					// An unnamed take is sent as FName None's "None", deliberately (4.0.1 decision): 4.0.0's theatre_py refuses
+					// an empty take name and 4.0.0 compares the stored text with FName::ToString. Readers treat "None" as
+					// empty (TakeNameFromStored).
 					Sent.Name = Take->GetTakeName().ToString();
 					Sent.Prim = Take->GetParentPrimPath();
 					Sent.File = Take->GetTakeFilePath();
@@ -816,6 +849,42 @@ namespace TheatreSceneData
 				}
 			}
 			return Record;
+		}
+
+		/** stagelib.save_shot_data's kwargs for Shot's Record. */
+		TSharedRef<FJsonObject> SaveShotKwargs(const FSceneDataSession& Session, const UTheatreShots& Shot, const FEditorShotRecord& Record)
+		{
+			TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
+			Kwargs->SetStringField(TEXT("stage_path"), Session.MasterPath);
+			Kwargs->SetStringField(TEXT("shot"), Shot.ShotName.ToString());
+			Kwargs->SetObjectField(TEXT("record"), EditorShotRecordToJson(Record));
+			TArray<TSharedPtr<FJsonValue>> Base;
+			for (const FString& Id : Shot.SceneDataBaseTakeIds)
+			{
+				Base.Add(MakeShared<FJsonValueString>(Id));
+			}
+			Kwargs->SetArrayField(TEXT("base_take_ids"), Base);
+			return Kwargs;
+		}
+
+		/** The request as one string (condensed JSON): equal strings = the same save. */
+		FString SaveFingerprint(const TSharedRef<FJsonObject>& Kwargs)
+		{
+			FString Out;
+			FJsonSerializer::Serialize(Kwargs, TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Out));
+			return Out;
+		}
+
+		/** The last save SaveShot completed (any shot: the fingerprint names the shot and the sequence). */
+		struct FLastSave
+		{
+			FString Fingerprint;
+			uint64 Frame = 0;
+		};
+		FLastSave& LastSave()
+		{
+			static FLastSave Instance;
+			return Instance;
 		}
 
 		/** The editor's sequence when the stage shows a format-3 sequence (this session's format) whose timeline did not
@@ -891,20 +960,24 @@ namespace TheatreSceneData
 		TArray<UTheatreTakeBase*> Sent;
 		TArray<FString> Notes;
 		const FEditorShotRecord Record = RecordOf(Shot, Sent, Notes);
+		const TSharedRef<FJsonObject> Kwargs = SaveShotKwargs(*Session, Shot, Record);
+
+		// 4.0.1: the 2026-11-19 beta run saw the first take click after an import save twice. The second caller was not
+		// identified from the code (no import-specific SaveShot path exists), so the rule is general: a save whose request
+		// is identical to the one this shot completed in the SAME frame changes nothing - same record, same base, the
+		// sidecar and uassets already hold it - and is skipped. The log line names it, so a run shows where it came from.
+		const FString Fingerprint = SaveFingerprint(Kwargs);
+		FLastSave& Last = LastSave();
+		if (IsRepeatSave(Fingerprint, GFrameCounter, Last.Fingerprint, Last.Frame))
+		{
+			UE_LOG(LogTheatreSceneDataSave, Log, TEXT("Shot %s: save SKIPPED - identical to the save made this frame (revision %s); nothing changed since."),
+				*ShotName, *Session->SidecarRevision);
+			return true;
+		}
 		for (const FString& Note : Notes)
 		{
 			UE_LOG(LogTheatreSceneDataSave, Warning, TEXT("[%s] %s"), *ShotName, *Note);
 		}
-		TSharedRef<FJsonObject> Kwargs = MakeShared<FJsonObject>();
-		Kwargs->SetStringField(TEXT("stage_path"), Session->MasterPath);
-		Kwargs->SetStringField(TEXT("shot"), ShotName);
-		Kwargs->SetObjectField(TEXT("record"), EditorShotRecordToJson(Record));
-		TArray<TSharedPtr<FJsonValue>> Base;
-		for (const FString& Id : Shot.SceneDataBaseTakeIds)
-		{
-			Base.Add(MakeShared<FJsonValueString>(Id));
-		}
-		Kwargs->SetArrayField(TEXT("base_take_ids"), Base);
 
 		TSharedPtr<FJsonValue> Result;
 		FString Error;
@@ -930,6 +1003,13 @@ namespace TheatreSceneData
 		Shot.SceneDataBaseTakeIds = Saved.BaseTakeIds;
 		Session->SidecarRevision = Saved.Revision;
 		NoteSidecarWritten(Saved.Revision);
+		{
+			// The request a repeat of this save would send now (ids and base as the save left them): IsRepeatSave's key.
+			TArray<UTheatreTakeBase*> SentAfter;
+			TArray<FString> NotesAfter;
+			Last.Fingerprint = SaveFingerprint(SaveShotKwargs(*Session, Shot, RecordOf(Shot, SentAfter, NotesAfter)));
+			Last.Frame = GFrameCounter;
+		}
 		UE_LOG(LogTheatreSceneDataSave, Log, TEXT("Shot %s saved to %s_theatre.usda (revision %s): %d take(s) sent, %d refused, %d kept from elsewhere, %d file(s) dismissed."),
 			*ShotName, *Session->SequenceName, *Saved.Revision, Sent.Num(), Saved.Refused.Num(), Saved.KeptFromOthers.Num(), Saved.DismissedAdded.Num());
 		for (const FString& Line : Saved.Refused)
@@ -1035,6 +1115,25 @@ namespace TheatreSceneData
 			return true;
 		}
 		return RefuseShotStructureEdit(Scene, OutWhy);
+	}
+
+	bool RefuseUassetShotTool(const TCHAR* Tool, const FString& PathInSequence, FString* OutWhy)
+	{
+		FString MasterPath;
+		const int32 Format = TheatreSceneFormat::ReadSequenceFormat(PathInSequence, &MasterPath);
+		if (!RefusesUassetShotTool(Format))
+		{
+			return false;	 // format 1 / 2 / unreadable: the tool runs exactly as before
+		}
+		const FString SeqName = FPaths::GetCleanFilename(FPaths::GetPath(FPaths::GetPath(MasterPath)));
+		const FString Why = UassetShotToolRefusal(Tool, SeqName);
+		UE_LOG(LogTheatreSceneDataSave, Error, TEXT("REFUSED: %s"), *Why);
+		Post(FText::FromString(Why), SNotificationItem::CS_Fail, 20.f);
+		if (OutWhy)
+		{
+			*OutWhy = Why;
+		}
+		return true;
 	}
 
 	// =================================================================================================================
@@ -1266,6 +1365,12 @@ namespace TheatreSceneData
 				{
 					K.SetStringField(TEXT("active_camera"), Step.ActiveCamera);
 				}
+				// Doc 136: a shot created from the catalog stores its uuid (theatre:shot:catalogId). Never sent for a manual
+				// Add Shot, so that call - and an older theatre_py without the kwarg - is exactly as before.
+				if (!Step.CatalogShotId.IsEmpty())
+				{
+					K.SetStringField(TEXT("catalog_shot_id"), Step.CatalogShotId);
+				}
 			}, Result, OutRevision, OutError);
 		case EShotStepKind::CopyRecord:
 		{
@@ -1437,6 +1542,64 @@ namespace TheatreSceneData
 			return false;
 		}
 		UE_LOG(LogTheatreSceneDataSave, Log, TEXT("%s: %d uasset package(s) refreshed, stamped %s."), *Session.SequenceName, Written, *Revision);
+		return true;
+	}
+
+	bool StampUassetsAfterUpgrade(const FString& StagePath, FString& OutWhy)
+	{
+		const auto Skip = [&OutWhy, &StagePath](const FString& Why)
+		{
+			OutWhy = Why;
+			UE_LOG(LogTheatreSceneDataSave, Warning, TEXT("After the upgrade of %s: this machine's uassets are NOT stamped (%s). They behave as before 4.0.1: if \"older Theatre data differs\" shows on the next load, use \"Import from older Theatre\"."),
+				*StagePath, *Why);
+			return false;
+		};
+		UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		if (Timeline && (Timeline->GetCurrentShot() || Timeline->HasSceneDraft()))
+		{
+			// The refresh swaps the uasset scene's shot objects for refreshed copies: never under an open shot or draft.
+			return Skip(TEXT("a shot or a scene edit is open on the timeline"));
+		}
+		AUsdStageActor* Stage = FindEditorStageActor();
+		FString MasterPath;
+		if (Stage)
+		{
+			TheatreSceneFormat::ReadSceneFormat(*Stage, &MasterPath);
+		}
+		const FString SequenceDir = FindSequenceDir(StagePath);
+		if (!Stage || MasterPath.IsEmpty() || SequenceDir.IsEmpty() || PathKey(FindSequenceDir(MasterPath)) != PathKey(SequenceDir))
+		{
+			return Skip(TEXT("the open stage does not show this sequence"));
+		}
+		const FString SeqName = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_SCOPE"));
+		FString Revision, Error;
+		TArray<FDifference> UassetOnly;
+		const UTheatreScene* MemScene = BuildSceneForUassetRefresh(*Stage, SeqName,
+			[Timeline]() { return Timeline ? Timeline->GetDefaultActiveCamera() : FString(); }, Revision, UassetOnly, Error);
+		if (!MemScene)
+		{
+			return Skip(FString::Printf(TEXT("the scene could not be built from its scene data: %s"), *Error));
+		}
+		if (!MayStampUassetsAfterUpgrade(UassetOnly))
+		{
+			for (const FDifference& Difference : UassetOnly)
+			{
+				UE_LOG(LogTheatreSceneDataSave, Warning, TEXT("ONLY IN THIS MACHINE'S UASSET %s"), *Difference.ToString());
+			}
+			return Skip(FString::Printf(TEXT("they hold %d thing(s) the USD scene data lacks, listed above; refreshing would drop them from the uassets"), UassetOnly.Num()));
+		}
+		if (Revision.IsEmpty())
+		{
+			return Skip(TEXT("the scene data has no revision"));
+		}
+		// The save's own refresh (doc 112 3.3 step 3): every shot whose uasset is missing or stamp-less, then the scene.
+		int32 Written = 0;
+		if (!RefreshUassets(*MemScene, {}, SeqName, Revision, Written, Error))
+		{
+			return Skip(FString::Printf(TEXT("the refresh failed after %d package(s): %s"), Written, *Error));
+		}
+		UE_LOG(LogTheatreSceneDataSave, Log, TEXT("After the upgrade of %s: %d uasset package(s) refreshed from %s_theatre.usda, stamped %s."),
+			*StagePath, Written, *SeqName, *Revision);
 		return true;
 	}
 

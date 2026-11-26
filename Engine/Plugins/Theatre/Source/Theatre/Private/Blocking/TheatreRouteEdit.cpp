@@ -515,6 +515,7 @@ namespace
 				}
 			}
 		}
+		Out.DepartDelaySeconds = RteNum(M, TEXT("depart_delay_seconds")); // doc 129: only when stored (absent / null = unset)
 		const TArray<TSharedPtr<FJsonValue>>* Followers = nullptr;
 		if (M->TryGetArrayField(TEXT("followed_by"), Followers) && Followers)
 		{
@@ -828,6 +829,26 @@ namespace
 			Out.BankStrength = RteNum(*BankField, TEXT("strength")).Get(0.0);
 			Out.BankMaxDeg = RteNum(*BankField, TEXT("max_deg")).Get(45.0);
 		}
+		// Doc 129: the take's stored looseness (absent = none).
+		const TSharedPtr<FJsonObject>* LooseField = nullptr;
+		if (Root->TryGetObjectField(TEXT("loose"), LooseField) && LooseField && LooseField->IsValid())
+		{
+			Out.Loose.bSet = true;
+			Out.Loose.PacePercent = RteNum(*LooseField, TEXT("pace_percent"));
+			Out.Loose.CapSeconds = RteNum(*LooseField, TEXT("cap_seconds")).Get(0.0);
+			const TSharedPtr<FJsonObject>* DelaysField = nullptr;
+			if ((*LooseField)->TryGetObjectField(TEXT("depart_delays"), DelaysField) && DelaysField && DelaysField->IsValid())
+			{
+				for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : (*DelaysField)->Values)
+				{
+					double Seconds = 0.0;
+					if (Pair.Value.IsValid() && Pair.Value->TryGetNumber(Seconds))
+					{
+						Out.Loose.DepartDelays.Add(Pair.Key, Seconds);
+					}
+				}
+			}
+		}
 		const TArray<TSharedPtr<FJsonValue>>* Marks = nullptr;
 		if (Out.TakePath.IsEmpty() || !Root->TryGetArrayField(TEXT("marks"), Marks) || !Marks)
 		{
@@ -973,6 +994,11 @@ namespace
 		To.Basis = From.Basis;
 		To.LateSeconds = From.LateSeconds;
 		To.EarlySeconds = From.EarlySeconds;
+		To.bLoose = From.bLoose;
+		To.LooseNaturalSeconds = From.LooseNaturalSeconds;
+		To.LooseAllowanceSeconds = From.LooseAllowanceSeconds;
+		To.bLooseCapped = From.bLooseCapped;
+		To.LooseCapSeconds = From.LooseCapSeconds;
 	}
 
 	void RteClearSyncPreview(FTheatreRouteSyncView& Sync)
@@ -996,6 +1022,12 @@ namespace
 		Out.Basis = RteStr(S, TEXT("basis"));
 		Out.LateSeconds = RteNum(S, TEXT("late_seconds")).Get(0.0);
 		Out.EarlySeconds = RteNum(S, TEXT("early_seconds")).Get(0.0);
+		// Doc 129: loose_* only on a loosened follower; read defensively (absent / null = not loose).
+		Out.LooseNaturalSeconds = RteNum(S, TEXT("loose_natural_seconds"));
+		Out.LooseAllowanceSeconds = RteNum(S, TEXT("loose_allowance_seconds"));
+		Out.LooseCapSeconds = RteNum(S, TEXT("loose_cap_seconds"));
+		S->TryGetBoolField(TEXT("loose_capped"), Out.bLooseCapped);
+		Out.bLoose = Out.LooseNaturalSeconds.IsSet() || Out.LooseAllowanceSeconds.IsSet() || Out.LooseCapSeconds.IsSet() || Out.bLooseCapped;
 		// The preview names the leader too (useful when the view came from an edit and carried nothing resolved).
 		if (Out.LeaderCharacter.IsEmpty())
 		{
@@ -1829,15 +1861,19 @@ bool UTheatreRouteEditService::ParseTakeView(const TSharedPtr<FJsonObject>& Root
 	return RteParseTakeView(Root, Out);
 }
 
-void UTheatreRouteEditService::SetHandlesSuppressed(bool bSuppressed)
+void UTheatreRouteEditService::SetHandlesSuppressed(bool bSuppressed, const TArray<FString>& OwnedPrims)
 {
-	if (bSuppressed == bHandlesSuppressed)
+	const TArray<FString> NewOwned = bSuppressed ? OwnedPrims : TArray<FString>();
+	if (bSuppressed == bHandlesSuppressed && NewOwned == HandlesOwnedPrims)
 	{
 		return;
 	}
 	bHandlesSuppressed = bSuppressed;
-	UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: mark handles %s"), bSuppressed ? TEXT("OFF (several characters selected together)") : TEXT("back on"));
-	SyncHandles(FString()); // destroys them when suppressed, respawns them otherwise
+	HandlesOwnedPrims = NewOwned;
+	UE_LOG(LogTheatreRouteEdit, Log, TEXT("route edit: mark handles %s"), bSuppressed
+		? *FString::Printf(TEXT("drawn by the group for %d character(s) selected together; any other take keeps its own"), HandlesOwnedPrims.Num())
+		: TEXT("back on"));
+	SyncHandles(FString()); // destroys them when the shown take is a group member, respawns them otherwise
 }
 
 // =========================================================================================================
@@ -3179,8 +3215,9 @@ void UTheatreRouteEditService::SubmitSteps(const TArray<FTheatreRouteEditStep>& 
 			return;
 		}
 		// doc 94 s16 point 5: the row-sync atomic has no take_path parameter; an injected one is a TypeError that refuses the whole batch.
+		// Doc 129: apply_route_loosen (take_paths + leader_take_path) has none either.
 		if (!Step.Kwargs->HasField(TEXT("take_path")) && Step.Cmd != TEXT("animlib.create_route_take")
-			&& Step.Cmd != TEXT("animlib.apply_route_row_sync"))
+			&& Step.Cmd != TEXT("animlib.apply_route_row_sync") && Step.Cmd != TEXT("animlib.apply_route_loosen"))
 		{
 			if (SelectedTakePath.IsEmpty())
 			{
@@ -3194,8 +3231,51 @@ void UTheatreRouteEditService::SubmitSteps(const TArray<FTheatreRouteEditStep>& 
 	// step wrote it and the returned view is another take's (else the tab would keep showing the take as it was before the edit).
 	const bool bTouchesSelected = Steps.ContainsByPredicate([this](const FTheatreRouteEditStep& S)
 	{
+		if (!S.Kwargs.IsValid())
+		{
+			return false;
+		}
 		FString TakePath;
-		return S.Kwargs.IsValid() && S.Kwargs->TryGetStringField(TEXT("take_path"), TakePath) && TakePath == SelectedTakePath;
+		if ((S.Kwargs->TryGetStringField(TEXT("take_path"), TakePath) && TakePath == SelectedTakePath)
+			|| (S.Kwargs->TryGetStringField(TEXT("leader_take_path"), TakePath) && TakePath == SelectedTakePath))
+		{
+			return true;
+		}
+		// Doc 129: apply_route_loosen names its members in take_paths; apply_route_row_sync names its followers in rows[].followers[].take_path
+		// (the leader above). A group press writes the selected take through either, with no take_path of its own.
+		const TArray<TSharedPtr<FJsonValue>>* TakePaths = nullptr;
+		if (S.Kwargs->TryGetArrayField(TEXT("take_paths"), TakePaths) && TakePaths)
+		{
+			for (const TSharedPtr<FJsonValue>& V : *TakePaths)
+			{
+				if (V.IsValid() && V->TryGetString(TakePath) && TakePath == SelectedTakePath)
+				{
+					return true;
+				}
+			}
+		}
+		const TArray<TSharedPtr<FJsonValue>>* Rows = nullptr;
+		if (S.Kwargs->TryGetArrayField(TEXT("rows"), Rows) && Rows)
+		{
+			for (const TSharedPtr<FJsonValue>& RowValue : *Rows)
+			{
+				const TSharedPtr<FJsonObject> Row = RteAsObject(RowValue);
+				const TArray<TSharedPtr<FJsonValue>>* Followers = nullptr;
+				if (!Row.IsValid() || !Row->TryGetArrayField(TEXT("followers"), Followers) || !Followers)
+				{
+					continue;
+				}
+				for (const TSharedPtr<FJsonValue>& FollowerValue : *Followers)
+				{
+					const TSharedPtr<FJsonObject> Follower = RteAsObject(FollowerValue);
+					if (Follower.IsValid() && Follower->TryGetStringField(TEXT("take_path"), TakePath) && TakePath == SelectedTakePath)
+					{
+						return true;
+					}
+				}
+			}
+		}
+		return false;
 	});
 	// The response's cmd / result are the LAST step's (apply_manual_route_edit); the log names every step.
 	const FString Cmd = Steps.Last().Cmd;
@@ -3572,7 +3652,8 @@ void UTheatreRouteEditService::SyncHandles(const FString& ForceMark)
 	UTheatreShots* Shot = nullptr;
 	FString StagePath, ShotId;
 	if (Observers.Num() == 0 || !View.bValid || !GEditor || CVarRouteHandles.GetValueOnGameThread() == 0
-		|| (View.Body != TEXT("character") && !IsKinematicView()) || !ResolveContext(Shot, StagePath, ShotId) || bHandlesSuppressed)
+		|| (View.Body != TEXT("character") && !IsKinematicView()) || !ResolveContext(Shot, StagePath, ShotId)
+		|| (bHandlesSuppressed && HandlesOwnedPrims.Contains(View.PrimPath)))
 	{
 		DestroyHandles();
 		return;

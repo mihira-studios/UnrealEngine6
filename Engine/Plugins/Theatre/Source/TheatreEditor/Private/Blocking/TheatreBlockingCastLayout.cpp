@@ -466,6 +466,10 @@ namespace TheatreBlockingCast
 		else
 		{
 			Out.Text = FString::Printf(TEXT("with %s"), *Leader); // met
+			if (Sync.bLoose)
+			{
+				Out.Text += Sync.bLooseCapped ? TEXT(" (loose, capped)") : TEXT(" (loose)"); // doc 129: the full sentence is the tooltip
+			}
 		}
 		return Out;
 	}

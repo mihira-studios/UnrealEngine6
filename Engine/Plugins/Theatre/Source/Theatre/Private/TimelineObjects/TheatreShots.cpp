@@ -31,6 +31,7 @@
 #include "UsdWrappers/UsdAttribute.h"
 #include "UsdWrappers/UsdStage.h"
 #include "Usd/TheatreSceneFormat.h"
+#include "Sync/TheatreSyncAccess.h"
 #include "Usd/TheatreSceneDataSave.h"
 #include "Usd/TheatreSceneDataLoad.h"
 #include "TimelineObjects/TheatreCameraTake.h"
@@ -514,6 +515,18 @@ void UTheatreShots::ActivateTakeForPrim(UTheatreTakeBase* Take, const FString& P
 {
 	if (!PrimPath.IsEmpty() && !Take->IsTakeActive())
 	{
+		// A READ-ONLY SCENE (newer format, or show sync not checked out): refuse here, before anything changes. Switching
+		// rewrites lay's sublayers (theatre_py activate_take / deactivate_take) and saves the shot; theatre_py's write
+		// guard refused both with a SequenceReadOnlyError, logged as two LogPython tracebacks, AFTER the C++ take state had
+		// already flipped (so the row showed a take USD never switched to), then SaveShot refused (lead 2026-11-24).
+		const FString Refused = TheatreSync::RefuseTakeSwitchIfReadOnly(UsdStageActor.Get(), GetShotLayoutLayerPath(),
+			FString::Printf(TEXT("switching %s to take '%s' in shot %s"), *PrimPath, *Take->GetTakeName().ToString(), *ShotName.ToString()));
+		if (!Refused.IsEmpty())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("%s"), *Refused);
+			return;
+		}
+
 		// A read-only take (shown from disk, doc 115 section 15.4) is activated and switched away from like any other
 		// (fix 2026-11-13, lead): that only swaps lay's payload, never the take file. Was refused both ways, so a prim
 		// whose active take was a read-only DCC take could not be switched at all. Removing one is still refused

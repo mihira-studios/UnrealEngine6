@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Templates/Function.h"
+#include "UObject/WeakObjectPtr.h"
 
 class AUsdStageActor;
 class UTheatreScene;
@@ -49,6 +50,19 @@ namespace TheatreSceneData
 	 */
 	UTheatreScene* LoadSceneFromUsd(AUsdStageActor& StageActor, const FString& SeqName, UTheatreScene* CurrentScene,
 		bool bMayRebuild, TFunctionRef<FString()> DefaultActiveCamera);
+
+	struct FDifference;	 // TheatreSceneData.h
+
+	/**
+	 * 4.0.1, the upgrade's uasset refresh (TheatreSceneDataSave.h StampUassetsAfterUpgrade): a throwaway scene built from
+	 * the sidecar by LoadSceneFromUsd's own builder (same shots, takes, carried anim / waypoint takes), but with no
+	 * notice, no hold, no read-only lock, and the timeline's scene cache untouched. OutRevision: the sidecar revision it
+	 * was built from. OutUassetOnly: what this machine's stamp-less uassets hold that USD lacks (FDifference::bUassetOnly
+	 * among the differences that would warn). Null + OutError when it cannot be built (no sidecar, not readable, another
+	 * sequence than MVL_SCOPE, this setup does not save format 3). Game thread.
+	 */
+	UTheatreScene* BuildSceneForUassetRefresh(AUsdStageActor& StageActor, const FString& SeqName, TFunctionRef<FString()> DefaultActiveCamera,
+		FString& OutRevision, TArray<FDifference>& OutUassetOnly, FString& OutError);
 
 	/**
 	 * Slice C2 save half: what the save needs to know about the scene last built from scene data. One at a time (the

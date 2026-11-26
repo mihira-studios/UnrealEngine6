@@ -154,6 +154,10 @@ namespace TheatreRouteTiming
 		 *  as one Hold step at the end of the queue (BuildPlaySteps). 0 = none: every caller but the paired-attacker re-plan, and the plan
 		 *  is then exactly what it always was. Never parsed from JSON. */
 		double DepartureHoldSeconds = 0.0;
+		/** Doc 129 ("Loosen a group"): the part of DepartureHoldSeconds that is this mark's Loose departure delay (already INSIDE
+		 *  DepartureHoldSeconds - ApplyLooseDelays adds both). Read only by the arrive-with re-time (TheatreRouteSyncPlanner::FollowerFromRoute,
+		 *  the reference solve without the Loose values); PlanTake never reads it. 0 = none: every take without a Loose delay. */
+		double LooseDepartureSeconds = 0.0;
 		/** Doc 103 (turn on arrival): the solved travel time of the leg INTO this mark, seconds. Set by PlanAndSolve from the solve
 		 *  (FSolvedPath::LegSeconds); unset = unknown, and an onArrival turn is then planned as a standing turn (pass 1). Read only by an
 		 *  onArrival beat: every other plan is exactly what it was. */
@@ -524,6 +528,58 @@ namespace TheatreRouteTiming
 
 	/** The get_route_take mark view (UE cm; what the preview payload carries) -> FMarkInput. Fails only for a non-object mark. */
 	bool ParseMarksJson(const TArray<TSharedPtr<FJsonValue>>& Marks, TArray<FMarkInput>& OutMarks, FString& OutError);
+
+	// ---- doc 129 "Loosen a group": the Loose values of a CHARACTER Route take (pure; the ONE parse the preview and the bake share) ------
+
+	/** theatre:route:loose:departDelaySeconds: (0, this] seconds, on a START / STOP mark spec (theatre_py _route_loose). */
+	inline constexpr double GLooseDelayMaxSeconds = 3.0;
+	/** theatre:route:loose:pacePercent: [-this, this], never 0, on the take spec. */
+	inline constexpr double GLoosePaceMaxPercent = 15.0;
+	/** Validity codes (theatre_py carries the same codes; the bake refuses the INVALID ones, the preview shows them). */
+	inline constexpr const TCHAR* GCodeLooseValueRange = TEXT("LOOSE_VALUE_RANGE");
+	inline constexpr const TCHAR* GCodeLooseDelayWithPreshot = TEXT("LOOSE_DELAY_WITH_PRESHOT");
+	inline constexpr const TCHAR* GCodeLooseDelayIgnored = TEXT("LOOSE_DELAY_IGNORED");
+
+	/** What a take's Loose values do to its solve. Nothing set = the take has none: every field below is then empty / unset / false. */
+	struct FLooseValues
+	{
+		/** The take CARRIES at least one Loose value (the view's top-level "loose" object, or a mark's depart_delay_seconds) - applied or
+		 *  not (an ignored / invalid one still carries). The fingerprint's ";loose=" rule (TheatreGenAnim::WithRouteLoosePart). */
+		bool bCarried = false;
+		/** The valid pace (percent, != 0) to apply; unset = none (absent, or invalid - see Invalid). */
+		TOptional<double> PacePercent;
+		/** Per mark (parallel to the view's marks; empty when no delay is applied): the valid departure delay to apply, 0 = none. */
+		TArray<double> DelaySeconds;
+		/** INVALID values, one "<CODE>: <plain sentence>" each: the bake refuses the take; the preview shows them and applies nothing of them. */
+		TArray<FString> Invalid;
+		/** Take warnings, one "<CODE>: <plain sentence>" each (a delay on a mark that is now a PASS / GOAL: ignored, never reclassified). */
+		TArray<FString> Warnings;
+
+		bool HasDelay() const;
+		/** A delay or a pace is applied (the arrive-with re-time then runs the reference solve). */
+		bool AppliesAny() const { return PacePercent.IsSet() || HasDelay(); }
+	};
+
+	/**
+	 * THE Loose parse (doc 129 s2.2), from a get_route_take view (the bake's snapshot) or the solve-preview payload: the top-level `loose`
+	 * object (`pace_percent` number | null; ABSENT on a take with no value) and each mark's `depart_delay_seconds` (present only when stored).
+	 * A delay acts on START and on a STOP only, by the mark's `kind` (the view's derived ADR 69 kind; absent = derived here the same way:
+	 * index 0 START, the last GOAL, else STOP when it has beats) - read BEFORE the delay is added, so a stale delay on a PASS / GOAL is
+	 * ignored with GCodeLooseDelayIgnored and never turns the mark into a STOP; so is a START delay on a ONE-mark (standing) take: a lone
+ * START has no departure, and the fall / paired / takedown beat there must stay last in the queue (nothing applied, so not in the cap).
+ * Out of range / NaN -> GCodeLooseValueRange; a START delay on
+	 * a take with a pre-shot start (START's start_seconds < 0) -> GCodeLooseDelayWithPreshot. Characters only: the callers are the
+	 * character preview / bake (a prop / camera body never reaches them; theatre_py warns LOOSE_NOT_CHARACTER there).
+	 */
+	void ParseLooseJson(const TSharedPtr<FJsonObject>& Take, const TArray<TSharedPtr<FJsonValue>>& Marks, FLooseValues& Out);
+
+	/** FLooseValues::bCarried on a whole take view (its top-level "loose" object, or any marks[i].depart_delay_seconds): the ONE rule the
+	 *  bake's fingerprint and the take projection's out-of-date compare (TheatreRouteTake.cpp) both use. */
+	bool TakeCarriesLoose(const TSharedPtr<FJsonObject>& Take);
+
+	/** The delays into the timing marks: DepartureHoldSeconds += d (ADDS to a takedown attacker's own departure delay, never replaces it)
+	 *  and LooseDepartureSeconds = d. Nothing at all when Loose.DelaySeconds is empty (every take without a delay: the marks are untouched). */
+	void ApplyLooseDelays(const FLooseValues& Loose, TArray<FMarkInput>& InOutMarks);
 
 	/** The preview's marks[].beats[] entry: name, kind, status, timing, reason, seconds (solver contribution, NOT a duration),
 	 *  offset_seconds, duration_seconds (JSON null when unknown), facing_delta_after_deg, facing_yaw_after_deg (null when unknown),

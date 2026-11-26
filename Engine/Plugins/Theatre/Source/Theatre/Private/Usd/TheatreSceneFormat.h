@@ -53,6 +53,13 @@ namespace TheatreSceneFormat
 	 *  not an int. OutMasterPath gets master's real path. */
 	int32 ReadSceneFormat(const AUsdStageActor& StageActor, FString* OutMasterPath = nullptr);
 
+	/** ReadSceneFormat for a path instead of a stage actor: the stamp of the master of the sequence holding
+	 *  PathInSequence (TheatreSceneData::FindSequenceDir's rule; any layer in it or the directory itself). The layer
+	 *  already open in this process is read when there is one (its in-memory stamp), else the file. LegacyVersion when
+	 *  absent, INDEX_NONE when there is no sequence master or the stamp is not an int. (4.0.1, for the uasset-walking
+	 *  shot tools' format-3 refusal.) */
+	int32 ReadSequenceFormat(const FString& PathInSequence, FString* OutMasterPath = nullptr);
+
 	/** How a sequence's stamp relates to this build's version. Unknown = no stamp could be read (no sequence master, or
 	 *  ReadSceneFormat returned INDEX_NONE). Pure. */
 	enum class EFormatRelation : uint8
@@ -94,6 +101,18 @@ namespace TheatreSceneFormat
 	 *  OfferUpgradeIfOlder) and one persistent notice per sequence per session saying Why. Slice C2: a timeline built
 	 *  from the scene-data sidecar while this build cannot save scene data yet. No-op without a sequence master. */
 	void LockReadOnly(AUsdStageActor& StageActor, const FText& Why);
+
+	/** Lock against saving the layers a READ-ONLY sequence's stage composed since it was opened. Entering a shot or Shot
+	 *  Design inserts sublayers (the shot's lay / edits / takes, scene_clips), and an insert never fires the stage actor's
+	 *  OnStageChanged, so OfferUpgradeIfOlder's per-open lock never sees those layers. UTheatreStatics::EnterShot /
+	 *  EnterShotDesign call this after their dispatch. A writable sequence: nothing happens (one stamp read). */
+	void RelockReadOnlyLayers(AUsdStageActor& StageActor);
+
+#if WITH_DEV_AUTOMATION_TESTS
+	/** Tests only: treat SequenceDir (and every path under it) as locked read-only this session, or forget it, with no
+	 *  stage actor. Production never forgets a read-only sequence. */
+	void SetSequenceReadOnlyForTests(const FString& SequenceDir, bool bReadOnly);
+#endif
 
 	/** Offer on EVERY way a stage gets opened, not only Theatre's scene open: binds AUsdStageActor::OnActorLoaded and
 	 *  each editor-world stage actor's OnStageChanged (SetRootLayer from any caller - scene open, a shot root,

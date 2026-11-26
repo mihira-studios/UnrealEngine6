@@ -8,6 +8,7 @@
 #include "Containers/Map.h"
 #include "Containers/Queue.h"
 #include "Templates/Atomic.h"
+#include "UObject/ObjectKey.h"
 #include "StructUtils/StructView.h"
 #include "Engine/Scene.h"
 
@@ -301,6 +302,9 @@ private:
 	/** Pending second halves of splits (also in DraftSourceOf, mapped to the shot they were split from) and how many
 	 *  frames into that shot each one starts. */
 	TMap<const UTheatreShots*, int32> DraftSplitOffsets;
+	/** Pending new shots made by DraftAddCatalogShot and their catalog shot uuids (doc 136). FObjectKey, not a raw
+	 *  pointer: a deleted pending shot's address may be reused by a later manual add in the same draft. */
+	TMap<FObjectKey, FString> DraftCatalogShotIds;
 
 	TOptional<FTheatreSceneDraftGap> ShownSceneDraftGap;
 	TWeakObjectPtr<UTheatreShots> ResizePreviewShot;
@@ -364,6 +368,10 @@ public:
 	
 	/* Set the current shot */
 	void SetCurrentShot(UTheatreShots* NewShot) { CurrentShot = NewShot; }
+
+	/** CreateShot's default-camera rule (FindDefaultActiveCamera), for building shots outside LoadScene (4.0.1: the
+	 *  scene upgrade's uasset refresh, TheatreSceneData::StampUassetsAfterUpgrade). */
+	FString GetDefaultActiveCamera() const { return FindDefaultActiveCamera(); }
 	
 	/* Add a prim to the shot's timeline */
 	void AddPrimToCurrentShot(const FString& PrimPath);
@@ -446,8 +454,19 @@ public:
 	 * Add an empty shot of DurationSeconds (snapped to whole frames) at the end of the draft. Until Apply it is an
 	 * unsaved in-memory shot with nothing to play; Apply creates its USD files, clip and asset. Returns the shot, or
 	 * null with OutError set (e.g. the name isn't a valid shot name, or is taken by a shot, a shot folder or a shot asset).
+	 * KnownDefaultCamera: the caller's own GetDefaultActiveCamera() result, for a batch of adds - finding it lists every
+	 * prim of the stage (one Python call), so a batch asks once instead of once per shot. Null = look it up (Add Shot).
 	 */
-	UTheatreShots* DraftAddShot(const FName& ShotName, float DurationSeconds, FText* OutError = nullptr);
+	UTheatreShots* DraftAddShot(const FName& ShotName, float DurationSeconds, FText* OutError = nullptr, const FString* KnownDefaultCamera = nullptr);
+
+	/**
+	 * DraftAddShot for a shot planned from the warehouse catalog (doc 136 section 5): exactly FrameCount frames (at
+	 * least 2; both ends included, as GetFrameCount), and CatalogShotId, the catalog's shot uuid, which Apply stores in
+	 * the shot's record as theatre:shot:catalogId. Only on a scene whose timeline is stored in USD (scene format 3):
+	 * anywhere else the id would have nowhere to go, so it is refused. Null with OutError set on refusal (nothing added).
+	 */
+	UTheatreShots* DraftAddCatalogShot(const FName& ShotName, int32 FrameCount, const FString& CatalogShotId, FText* OutError = nullptr,
+		const FString* KnownDefaultCamera = nullptr);
 
 	/**
 	 * Rename Shot in the draft. A saved shot is stood in for by an unsaved copy under the new name that plays it until

@@ -106,6 +106,8 @@ namespace TheatreRouteSyncPreview
 		TArray<FString> GaitName;
 		/** Seconds the mark's elastic beats absorb (TheatreRouteTiming::FMarkInput::ElasticSlackSeconds). */
 		TArray<double> ElasticSlackSeconds;
+		/** Doc 129 leader-departure rule: the cut (<= 0) of the mark's Loose departure delay (TheatreRouteSync::FRetimeResult). */
+		TArray<double> LooseDelayAdjustSeconds;
 
 		bool HasAny() const;
 		/** Same knobs within 0.1 ms (a correction that reproduces the verify's knobs is not run). */
@@ -133,7 +135,8 @@ namespace TheatreRouteSyncPreview
 		EStatus Status = EStatus::Refused;
 		/** "met" | "late" | "early" of the re-time itself (kept under NotPlaying); empty when it was skipped. */
 		FString RetimeStatus;
-		/** Leader arrival + offset. Unset when there was no leader number. */
+		/** Leader arrival + offset (+ the Loose allowance on a loosened follower, doc 129: what the re-time aimed at). Unset when there was
+		 *  no leader number. */
 		TOptional<double> TargetSeconds;
 		/** The follower's arrival at this mark in the REPORTED solve, and at its own pace (the plain solve). */
 		TOptional<double> ArriveSeconds;
@@ -145,6 +148,14 @@ namespace TheatreRouteSyncPreview
 		double ElasticWaitSeconds = 0.0;
 		/** The card's one sentence. */
 		FString Message;
+		/** Doc 129, a LOOSENED follower's re-timed mark only (TheatreRouteSync::FSyncOutcome's numbers; false / 0 otherwise). */
+		bool bLoose = false;
+		double LooseNaturalSeconds = 0.0;
+		double LooseAllowanceSeconds = 0.0;
+		bool bLooseCapped = false;
+		double LooseCapSeconds = 0.0;
+		/** The leader-departure cut (<= 0) of this mark's Loose departure delay (TheatreRouteSync::FSyncOutcome). */
+		double LooseDepartAdjustSeconds = 0.0;
 	};
 
 	struct FResult
@@ -175,6 +186,8 @@ namespace TheatreRouteSyncPreview
 	 *   {status, retime_status|null, message, target_seconds|null, basis|null, late_seconds, early_seconds, arrive_seconds|null,
 	 *    own_pace_arrive_seconds|null, elastic_wait_seconds, leader_character, leader_take_path, leader_mark, offset_seconds,
 	 *    leader_arrive_seconds|null, problem_code|null}
+	 * plus, ONLY on a loosened follower's re-timed mark (doc 129): loose_natural_seconds, loose_allowance_seconds, loose_capped,
+	 * loose_cap_seconds (target_seconds then includes the allowance).
 	 */
 	TSharedRef<FJsonObject> OutcomeToJson(const FMarkOutcome& Outcome);
 

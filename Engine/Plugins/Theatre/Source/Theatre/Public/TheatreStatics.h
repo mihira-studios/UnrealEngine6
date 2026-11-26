@@ -477,6 +477,22 @@ public:
 
 	static FString GetAssetDetails();
 
+	/**
+	 * No-argument dispatch of a handler that returns a STRING, decoded: the repr() quoting/escaping that
+	 * ExecPythonCommandEx adds is fully reversed (TheatreGenAnim::UnescapePythonStrRepr), so a JSON text
+	 * carrying Windows paths round-trips byte-identical - a naive quote strip would double every backslash.
+	 *
+	 * Returns false (OutError = the Python exception text) when the handler raised, INCLUDING theatre_dispatch's
+	 * "unknown command" - which is how a caller detects an older theatre_py that lacks the handler. The plain
+	 * TheatreExecutePythonCmd cannot make that distinction (it collapses a failure to ""). Game thread only.
+	 *
+	 * Added for the asset library's cache-first listing (fetch_assets_cached / _begin / _poll). ADDITIVE ONLY.
+	 */
+	static bool TheatreExecutePythonCmdString(const FString& PythonCmd, FString& OutValue, FString& OutError);
+
+	/** As above, with keyword arguments (an empty object sends none: the same wire payload as the overload above). */
+	static bool TheatreExecutePythonCmdString(const FString& PythonCmd, const TSharedRef<FJsonObject>& Kwargs, FString& OutValue, FString& OutError);
+
 	/** Return sorted category names for a given asset type name (e.g. "environments", "characters") */
 	static TArray<FString> GetCategoriesForType(const FString& AssetType);
 	

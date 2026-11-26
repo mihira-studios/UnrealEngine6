@@ -1,6 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "TheatreAssetLibrary.h"
+#include "TheatreAssetLibraryLog.h"
+
+DEFINE_LOG_CATEGORY(LogTheatreAssetLibrary);
 
 #define LOCTEXT_NAMESPACE "FTheatreAssetLibraryModule"
 

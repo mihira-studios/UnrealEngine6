@@ -34,6 +34,7 @@ public class TheatreEditor : ModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
+				"AdvancedPreviewScene",	// Generate It viewport: the Static Mesh Editor's sky light / HDRI / floor
 				"CoreUObject",
 				"Engine",
 				"Json",

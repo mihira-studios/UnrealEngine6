@@ -10,9 +10,11 @@
 
 
 class SSearchBox;
+class SComboButton;
 class SAssetTileView;
 class SEditableTextBox;
 class STheatreIconToggleButton;
+class SCategoryOverflowRow;
 
 
 /*
@@ -31,6 +33,16 @@ public:
 	void Construct(const FArguments& Args);
 	
 	TSharedRef<SAssetTileView> CreateAssetTileView();
+
+	/**
+	 * The category row under the header: as many chips as fit, the selected one always among them, the rest
+	 * behind "+ N". Before, the chips sat in the header's centre slot with no width limit, so a project with
+	 * more than ~10 categories ran them under the search box, refresh and Hide and off the panel's right edge.
+	 * Project scope only.
+	 */
+	TSharedRef<SWidget> BuildCategoryRow();
+	/** The "+ N" menu: the categories the row could not fit, with a filter. Built each time it opens. */
+	TSharedRef<SWidget> BuildOverflowMenu();
 	void BuildCategoryMenu();
 	void SetViewCategory(const FText& Category, bool bIsProjectLibrary = true);
 
@@ -57,6 +69,17 @@ public:
 	void AssetSelectionChanged(TSharedPtr<FTheatreAsset> Asset, ESelectInfo::Type SelectionType);
 	TSharedRef<class ITableRow> MakeTileViewWidget(TSharedPtr<FTheatreAsset> Asset, const TSharedRef<class STableViewBase>& Table);
 	TSharedPtr<SWidget> CreateContextMenuWidget();
+
+	/**
+	 * "Generate It" for an asset the catalog lists but no disk has (Availability "missing"): such a tile is greyed
+	 * out and cannot be dragged; a click or right-click offers this instead. The entry is enabled only when theatre_py's
+	 * generate_session_open says `allowed` (doc 135 s1); otherwise it is disabled and shows the `refusal`. It opens the
+	 * Generate It window (TheatreEditor, through FTheatreGenerateWindowHooks), or brings that asset's window forward.
+	 */
+	TSharedRef<SWidget> MakeAssetActionMenu(TSharedPtr<FTheatreAsset> Asset);
+	void RequestGenerate(TSharedPtr<FTheatreAsset> Asset);
+	/** True while a Generate It window for this asset is building a version (the tile badge reads "Generating..."). */
+	bool IsGenerating(const FTheatreAsset& Asset) const;
 	FReply OnDraggingAssetItem(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent);
 
 	/**
@@ -68,8 +91,13 @@ public:
 
 protected:
 
-	void ClearTextureResources();
+	// ClearTextureResources() is gone: catalog thumbnails are no longer AddToRoot()'d per category switch. They
+	// are owned by the subsystem's FTheatreThumbnailCache (FGCObject) and pinned by the tile that shows them.
 	void OnSearchKeywordCommitted(const FText&, ETextCommit::Type);
+
+	/** Logs the first paint once (time since Construct began), for the before/after comparison. */
+	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
 
 	// Collapses the chip-dock drawer panel this widget is registered as, via the
 	// ITheatreViewportService bus. Bound to the header's "Hide" button, which is the only
@@ -82,7 +110,13 @@ protected:
 
 protected:
 
-	TSharedPtr<SHorizontalBox> CategoriesPanel = nullptr;
+	/** The chip row (decides which chips fit) and its "+ N" button. */
+	TSharedPtr<SCategoryOverflowRow> CategoryRow = nullptr;
+	TSharedPtr<SComboButton> CategoryMoreButton = nullptr;
+
+	/** The "+ N" menu's filter, trimmed; reset each time the menu opens. */
+	FString OverflowFilter;
+
 	TSharedPtr<SSearchBox> SearchBox = nullptr;
 
 	/**
@@ -123,4 +157,9 @@ protected:
 	 * "dprims" chip mixed in among the catalog's real categories.
 	 */
 	bool bIsViewingProjectLibrary = true;
+
+
+	/** FPlatformTime::Seconds() at Construct start, and whether the first paint was logged. */
+	double ConstructStartSeconds = 0.0;
+	mutable bool bLoggedFirstPaint = false;
 };

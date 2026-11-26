@@ -432,6 +432,9 @@ namespace TheatreRouteTraversal
 		 *  of this request paths through - today only a takedown attacker's contact mark (TheatreFightPairs::MakeContactApproach). Empty on
 		 *  every other take: the solves this function has always made. What each did: FRouteSolveResult::Solve.Approaches. */
 		TArray<TheatreGenAnimSolveWorld::FLegApproach> Approaches;
+		/** Doc 129 ("Loosen a group"): the take's pace (TheatreRouteTiming::FLooseValues::PacePercent). Every solve of this request then runs
+		 *  on the paced gait table (TheatreGenAnimSolveWorld::SolveOnBuiltNavmesh). Unset = the measured table untouched, byte for byte. */
+		TOptional<double> PacePercent;
 	};
 
 	struct FRouteSolveResult

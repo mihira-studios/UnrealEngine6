@@ -2,6 +2,7 @@
 
 
 #include "TheatreStatics.h"
+#include "Blocking/TheatreGenAnimDispatch.h"	// TheatreGenAnim::UnescapePythonStrRepr (TheatreExecutePythonCmdString)
 #include "Statics/TheatreStageRefreshLibrary.h"
 
 #include "IPythonScriptPlugin.h"
@@ -49,6 +50,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "TheatreRecomposeMetrics.h"	// measurement only — gated by Theatre.Recompose.LogTimings
 #include "Usd/TheatreSceneFormat.h"
+#include "Sync/TheatreSync.h"
 
 
 FString UTheatreStatics::TheatreExecutePythonCmd(const FString& PythonCmd, const TArray<FPythonArg>& Args, const TMap<FString, FPythonArg>& KeyArgs)
@@ -473,7 +475,7 @@ void UTheatreStatics::SaveStage(const AUsdStageActor* Stage)
 	// A scene made with a newer Theatre is open read-only (slice A0): the layers refuse Save() too, this is the logged refusal.
 	if (TheatreSceneFormat::IsStageReadOnly(Stage))
 	{
-		UE_LOG(LogTemp, Warning, TEXT("REFUSED: SaveStage - this scene was made with a newer Theatre and is open READ-ONLY; nothing saved. Update Theatre to edit it."));
+		TheatreSync::LogSaveRefused(Stage, TEXT("SaveStage"));	  // newer format OR show sync read-only (slice D1); throttled for autosave
 		return;
 	}
 
@@ -542,12 +544,20 @@ FString UTheatreStatics::AddAnimationToLayer(const FString& LayerPath, const FSt
 	TMap<FString, FPythonArg> KeyArgs;
 	if (TimeOffset != 0.f)
 	{
-		KeyArgs.Add(TEXT("time_offset"), FPythonArg::From(TimeOffset));
+		// 4.0.1: neither import_camera_take nor load_skel_anim_to_layer accepts time_offset, so sending it (since the
+		// KeyArgs wiring fix) made every take with a non-zero offset fail to activate. Before that fix the kwarg was
+		// silently dropped; keep that behaviour, but say so. Implementing the offset is a separate change.
+		UE_LOG(LogTemp, Warning, TEXT("AddAnimationToLayer: TimeOffset %.3f on %s is not supported yet and is ignored."), TimeOffset, *PrimPath);
 	}
 	if (IsCameraPrim(PrimPath))
 	{
 		Args.Add(FPythonArg::From(ShotStartFrame));
 		Cmd = TEXT("import_camera_take");
+		// 4.0.1: at scene format 3 import_camera_take registers its take on the shot (agent / script imports were invisible
+		// on the timeline). Not this call: the calling camera Animation take IS the take's timeline row, and each of its
+		// activations imports a new version. Needs the 4.0.1 theatre_py (shipped with this build; an older one rejects
+		// the argument).
+		KeyArgs.Add(TEXT("register_take"), FPythonArg::From(false));
 	}
 	else
 	{
@@ -851,6 +861,33 @@ FString UTheatreStatics::GetAssetDetails()
 {
 	// Run the fetch assets script to get a string representation of the assets on the db
 	return TheatreExecutePythonCmd(TEXT("fetch_assets"), TArray<FPythonArg>(), TMap<FString, FPythonArg>());
+}
+
+bool UTheatreStatics::TheatreExecutePythonCmdString(const FString& PythonCmd, FString& OutValue, FString& OutError)
+{
+	return TheatreExecutePythonCmdString(PythonCmd, MakeShared<FJsonObject>(), OutValue, OutError);
+}
+
+bool UTheatreStatics::TheatreExecutePythonCmdString(const FString& PythonCmd, const TSharedRef<FJsonObject>& Kwargs, FString& OutValue, FString& OutError)
+{
+	OutValue.Reset();
+	OutError.Reset();
+
+	if (!IsInGameThread())
+	{
+		OutError = FString::Printf(TEXT("%s: must be called on the game thread"), *PythonCmd);
+		return false;
+	}
+
+	FString Wire;
+	if (!TheatreExecutePythonCmdJson(PythonCmd, Kwargs, Wire))
+	{
+		OutError = Wire.IsEmpty() ? FString::Printf(TEXT("%s raised (no message)"), *PythonCmd) : Wire;
+		return false;
+	}
+
+	// theatre_dispatch always returns a Python str, so the wire text is always repr(<str>).
+	return TheatreGenAnim::UnescapePythonStrRepr(Wire, OutValue, OutError);
 }
 
 TArray<FString> UTheatreStatics::ListPrimsOnStage(const FString& StagePath, const FString& PathPrefix, const FString& TypeName)
@@ -1248,6 +1285,9 @@ void UTheatreStatics::EnterShotDesign(const FString& StagePath)
 	TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};
 
 	TheatreExecutePythonCmd(TEXT("enter_shot_design"), Args, TMap<FString, FPythonArg>());
+
+	// A read-only scene: lock the scene_clips / clip layers this just composed (a sublayer insert is not a stage change).
+	TheatreSceneFormat::RelockReadOnlyLayers(*Stage);
 }
 
 void UTheatreStatics::ExitShotDesign(const FString& StagePath)
@@ -1362,6 +1402,9 @@ void UTheatreStatics::EnterShot(const FString& StagePath, const FString& ShotNam
 	TGuardValue<ITransaction*> SuppressTransaction{GUndo, nullptr};
 
 	TheatreExecutePythonCmd(TEXT("enter_shot"), Args, TMap<FString, FPythonArg>());
+
+	// A read-only scene: lock the shot's lay / edits / take layers this just composed (a sublayer insert is not a stage change).
+	TheatreSceneFormat::RelockReadOnlyLayers(*Stage);
 }
 
 bool UTheatreStatics::ExitShot(const FString& StagePath, const FString& ShotName, float MasterStart, float ShotStart, float ShotEnd, const FString& ShotCam, const TArray<FString>& ShotOrder, FString* OutError)

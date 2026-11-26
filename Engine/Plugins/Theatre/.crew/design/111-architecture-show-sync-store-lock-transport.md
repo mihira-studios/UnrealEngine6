@@ -1,6 +1,11 @@
 # 111 — Architecture: show sync store, locks and transport
 
-Status: DESIGN (architect, 2026-11-11). Not reviewed, not ratified. Nothing here is built.
+Status: DESIGN (architect, 2026-11-11). Not reviewed, not ratified. Updated 2026-11-20 to match Theatre 4.0.0: only the
+dprim unit key (section 4 unit table, 4.1 example, 10.1, 10.4) was corrected, from slice B4 (doc 115 section 19). Sections
+9.5, 11 and 14 already carry the slice C4 corrections. Since this was written, the showsync store, locks and worktree were
+built and tested on the memory platform only (doc 115 sections 11, 13, 19); **none of it is wired into Theatre in 4.0.0**
+(no `checkout.json` reader in Theatre, no launcher integration), and nothing has run against the real share (sections 18
+and 20 of doc 115).
 Brief: `110-multi-user-show-sync-and-usd-scene-data-brief.md` (decisions D1-D11 there are the lead's; everything
 else in this document is an **agent proposal** unless it quotes D1-D11).
 Siblings written in parallel: 112 (scene-format-3 USD schema), 113 (previz pinning ADR amendment).
@@ -68,6 +73,9 @@ Store root is a share path configured per site, e.g. `\\nas\theatre-store`. It i
 asset tree (D: non-goal; `T:` stays a direct absolute reference). The spike (doc 114) writes only under its own
 scratch directory on `T:`.
 
+**Interim exception (lead 2026-11-25, doc 115 section 24):** the first test release uses a trusted-mode store at
+`T:\.theatre-store`, the only path under `T:` the launcher accepts.
+
 ```
 {store_root}/
   store.json                                   create-once: {"format":1,"store_id":"<uuid4>","hash":"sha256",
@@ -96,7 +104,7 @@ Unit kinds and names (agent proposal; names restricted to `[A-Za-z0-9_.-]`, each
 |---|---|---|
 | `scene` | `{seq}` | `{RootPath}/{proj}/publish/sequences/{seq}/` |
 | `assembly` | `{asset_type}/{asset}` | decided by doc 113 (previz tree) |
-| `dprim` | `{asset_type}/{name}` | `{RootPath}/{proj}/publish/{asset_type}/dprims/{name}/` |
+| `dprim` | `{asset_type}/{name}/{hash16}` (**three** segments; `hash16` = the first 16 hex digits of the content digest of the copied directory, doc 113 section 5) | `{RootPath}/{proj}/publish/{asset_type}/dprims/{name}/{hash16}/` |
 | `environment` | `{category}` | `{RootPath}/{proj}/publish/environments/{category}/` — **proposed addition, Q3** |
 
 Numbers: version and generation numbers are decimal, zero-padded to **6** digits for sort order; readers **parse the
@@ -113,7 +121,7 @@ whitespace):
 ```json
 {"format":1, "unit":"cor/scene/sc_01",
  "files":[{"path":"sc_01_scene.usda","sha256":"<hex>","size":1234}, ...],
- "requires":[{"unit":"cor/dprim/props/cube","version":1,"manifest":"<hex>"}, ...],
+ "requires":[{"unit":"cor/dprim/props/cube/3f2a9c01d4e5b678","version":1,"manifest":"<hex>"}, ...],
  "exclude_rules":1, "scene_format":3,
  "deps_verified":true}
 ```
@@ -357,7 +365,7 @@ machine holds locks for, so the start-up retry pass does not need to walk the di
 | direction file + derived direction bakes | `{shot}/takes/_direction/...`, `.../_direction/bakes/{layoutVersion}/` (`_route_paths.py:279-288`) | yes |
 | upgrade backups | `{seq}/.theatre_backup/` | excluded (9.3) |
 | skeletal anim caches payloaded by `load_skel_anim_to_layer` | path supplied by the caller (`load_skel_anim_to_layer.py:118`) | **not determined by grep** — the closure check classifies it at run time |
-| dprims | `{RootPath}/{proj}/publish/{type}/dprims/{name}/` (relative payloads) | no → unit `dprim` |
+| dprims | `{RootPath}/{proj}/publish/{type}/dprims/{name}/{hash16}/` for new placements (relative payloads); older flat copies at `dprims/{name}/` stay readable | no → unit `dprim` |
 | previz assemblies | `{RootPath}/{proj}/publish/{props|foliage}/previz/{asset}/` | no → unit `assembly` (doc 113) |
 | local environment assemblies | `{RootPath}/{proj}/publish/environments/{category}/` | no → unit `environment` (proposed, Q3) |
 | style packs | `{RootPath}/{proj}/blockout/styles/` | no; not USD-referenced; known gap (Q4) |
@@ -393,11 +401,21 @@ so the rules live in Python next to `scene_format.find_sequence_dir`.
 
 ### 10.4 dprims
 
-`dprim` units have exactly one version, created with `create_exclusive(head/000001)` (D7: publish-once). At a scene
-check-in, any dprim in `requires` that the store does not have is published first. If the store already has the dprim
-**with a different manifest** (two users copied different kit versions under the same name), check-in refuses with
-both kit versions named; the user's choice is to take the store's copy (their local copy moves to `.orphaned`) — doc
-113 owns the wording. A dprim never changes after publish.
+A `dprim` unit is keyed by **content**: `{proj}/dprim/{asset_type}/{name}/{hash16}` (doc 115 section 19; built in slice B4
+as `UNIT_KINDS["dprim"] = 3` segments, `showsync.worktree.publish.publish_dprim`). It has exactly one valid version,
+`head/000001`, committed **put-if-absent without a lock** (D7: publish-once). The digest is the sha256 of the canonical
+`{format: 1, files: [path, sha256, size]}` over the directory's final bytes, not the manifest hash (the unit name would
+otherwise hold the hash of a file that contains the name). A torn record at `000001` (an empty name left by a loser of
+the create-exclusive race, doc 115 section 18) is stepped over, up to 16 numbers, so a torn `000001` cannot make a dprim
+unpublishable; every valid version holds the same content.
+
+At a scene check-in, any dprim in `requires` that the store does not have is published first. Two users who copied the
+**same** kit bytes get the same unit and the second publish is a no-op. Two users on **different** kit bytes get
+**different units** (different `hash16`), so there is no conflict to refuse and each scene keeps the shape it was blocked
+out against. The old "refuse with both kit versions named" rule no longer applies. The only refusal is an
+`IntegrityError`: an existing version that holds different content from the directory its own digest names, which means
+the digest definitions disagree and is a bug, never something to overwrite. A dprim never changes after publish.
+Nothing calls `publish_dprim` from Theatre or the launcher yet (doc 115 section 20).
 
 ## 11. Check-in protocol (the orchestrator's question 9)
 

@@ -180,6 +180,14 @@ private:
 	/** A seconds field: blank clears Field (back to its default), a number sets it, anything else is refused with a notice. */
 	void CommitUpperSeconds(const FString& ItemName, const TCHAR* Field, const FString& Text, bool bMustBePositive);
 	void RemoveUpperItem(const FString& ItemName);
+
+	// ---- doc 129 "Loosen a group" (STheatreBlockingActorTabLoose.cpp): a character take's pace and START / STOP delays ----
+	/** The take row's "Pace %" field (a character take). Blank / 0 / off removes it. One animlib.set_route_loose = one Ctrl+Z. */
+	TSharedRef<SWidget> MakeLooseRow(const FTheatreRouteTakeView& V);
+	/** Into a mark card's compact row: "leaves +x.xx s" on START and every STOP card (nothing on any other mark). */
+	void AddLooseDelaySlot(const FTheatreRouteTakeView& V, const FTheatreRouteMarkView& Mark, const TSharedRef<SWrapBox>& Row);
+	void CommitLoosePace(const FString& Text);
+	void CommitLooseDelay(const FString& MarkName, const FString& Text);
 	/** ONE edit (one Ctrl+Z): set_route_mark height_mode 'ground' on every mark (bOn), or clear it on every ground mark. */
 	void SetFollowGround(bool bOn);
 	/** set_route_hold: Holder (a cast character's prim) at Joint (empty = keep the hold's joint, hand_r for a new hold). */

@@ -4,6 +4,7 @@
 
 #include "Blocking/TheatreGenAnimDispatch.h"
 #include "TheatreRenderChild.h"
+#include "Usd/TheatreSceneDataSave.h"
 #include "Usd/TheatreUassetExport.h"
 
 #include "Containers/Ticker.h"
@@ -603,6 +604,60 @@ namespace TheatreSceneFormat
 		return false;
 	}
 
+#if USE_USD_SDK
+	namespace
+	{
+		/** A master layer's theatre:sceneFormat: LegacyVersion when absent, INDEX_NONE (logged) when not an int. */
+		int32 StampOfMasterLayer(const pxr::SdfLayerHandle& Layer)
+		{
+			const pxr::VtDictionary Data = Layer->GetCustomLayerData();
+			const auto It = Data.find(StampKey);
+			if (It == Data.end())
+			{
+				return LegacyVersion;
+			}
+			const pxr::VtValue& Value = It->second;
+			if (Value.IsHolding<int>())
+			{
+				return Value.UncheckedGet<int>();
+			}
+			if (Value.IsHolding<int64_t>())
+			{
+				return static_cast<int32>(Value.UncheckedGet<int64_t>());
+			}
+			UE_LOG(LogTheatreSceneFormat, Warning, TEXT("%s: %s is not an int (%s)"),
+				UTF8_TO_TCHAR(Layer->GetIdentifier().c_str()), UTF8_TO_TCHAR(StampKey), UTF8_TO_TCHAR(Value.GetTypeName().c_str()));
+			return INDEX_NONE;
+		}
+	}
+#endif	  // USE_USD_SDK
+
+	int32 ReadSequenceFormat(const FString& PathInSequence, FString* OutMasterPath)
+	{
+		const FString SequenceDir = TheatreSceneData::FindSequenceDir(PathInSequence);
+		if (SequenceDir.IsEmpty())
+		{
+			return INDEX_NONE;
+		}
+		const FString MasterPath = SequenceDir / TEXT("master") / (FPaths::GetCleanFilename(SequenceDir) + TEXT("_master.usda"));
+		if (OutMasterPath)
+		{
+			*OutMasterPath = MasterPath;
+		}
+#if USE_USD_SDK
+		FScopedUsdAllocs UsdAllocs;
+		// FindOrOpen: the layer this process already holds (a stage's master, with any in-memory stamp) when open.
+		const pxr::SdfLayerRefPtr Layer = pxr::SdfLayer::FindOrOpen(TCHAR_TO_UTF8(*MasterPath));
+		if (!Layer)
+		{
+			return INDEX_NONE;
+		}
+		return StampOfMasterLayer(Layer);
+#else
+		return INDEX_NONE;
+#endif	  // USE_USD_SDK
+	}
+
 	int32 ReadSceneFormat(const AUsdStageActor& StageActor, FString* OutMasterPath)
 	{
 #if USE_USD_SDK
@@ -853,6 +908,49 @@ namespace TheatreSceneFormat
 		}
 	}
 
+	void RelockReadOnlyLayers(AUsdStageActor& StageActor)
+	{
+		FString MasterPath;
+		ReadSceneFormat(StageActor, &MasterPath);
+		if (MasterPath.IsEmpty() || !IsPathInReadOnlySequence(MasterPath))
+		{
+			return;
+		}
+#if USE_USD_SDK
+		const int32 NumLocked = LockSequenceLayers(StageActor, SequenceDirOfMaster(MasterPath));
+		if (NumLocked > 0)
+		{
+			UE_LOG(LogTheatreSceneFormat, Log, TEXT("%s is READ-ONLY: %d layer(s) composed since it was opened locked against saving."),
+				*MasterPath, NumLocked);
+		}
+#endif	  // USE_USD_SDK
+	}
+
+#if WITH_DEV_AUTOMATION_TESTS
+	void SetSequenceReadOnlyForTests(const FString& SequenceDir, bool bReadOnly)
+	{
+		FString Dir = NormalisePath(SequenceDir);
+		while (Dir.EndsWith(TEXT("/")))
+		{
+			Dir.LeftChopInline(1);
+		}
+		if (Dir.IsEmpty())
+		{
+			return;
+		}
+		Dir += TEXT("/");	 // SequenceDirOfMaster's form
+		if (bReadOnly)
+		{
+			ReadOnlySequenceDirs().Add(Dir);
+		}
+		else
+		{
+			ReadOnlySequenceDirs().Remove(Dir);
+			ReadOnlyReasons().Remove(Dir);
+		}
+	}
+#endif	  // WITH_DEV_AUTOMATION_TESTS
+
 	FString ExtractUsdOnlyMessage(const FString& PythonError)
 	{
 		static const FString Token = TEXT("USD_ONLY_CONFIRMATION_REQUIRED");
@@ -1067,6 +1165,17 @@ namespace TheatreSceneFormat
 			// Slice C2 save half: no lock. The open timeline was built from the uasset; TheatreSceneData::RefuseStaleUassetSave
 			// refuses its saves (they would be replaced by USD on the next load), and the next scene load with no shot open
 			// builds it from the sidecar, saving to USD from then on.
+
+			// 4.0.1: stamp this machine's uassets from the new sidecar now (the save's own refresh), so the next load does
+			// not report the takes the upgrade registered from layout / disk as "older Theatre data differs". Only when a
+			// scene uasset was exported (ExportFile is still the path; DeleteExport removed the file only). Never fails the
+			// upgrade: a skip or failure is logged and leaves the uassets unstamped, as 4.0.0 did. In-session caveat (the
+			// timeline loads once when its widget is built): see TheatreSceneDataSave.h StampUassetsAfterUpgrade.
+			if (!ExportFile.IsEmpty())
+			{
+				FString NotStampedWhy;
+				TheatreSceneData::StampUassetsAfterUpgrade(StagePath, NotStampedWhy);
+			}
 		}
 		return true;
 	}

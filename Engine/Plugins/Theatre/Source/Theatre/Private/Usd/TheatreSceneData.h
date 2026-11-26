@@ -28,6 +28,13 @@ namespace TheatreSceneData
 	 *  theatre_py compares with os.path.normcase). */
 	FString PathKey(const FString& Path);
 
+	/** A take name as the editor shows and compares it, from one stored in scene data or made by FName::ToString: "None"
+	 *  (any case: FName's None) reads as empty. 4.0.1: applied on READ only, on both sides of every comparison. Every
+	 *  C++ writer still stores "None" for an unnamed take - 4.0.0's theatre_py refuses an empty take name (save and the
+	 *  upgrade export) and 4.0.0's diff compares the stored text with FName::ToString, so writing "" would make a 4.0.0
+	 *  build refuse or report a difference. Pure. */
+	FString TakeNameFromStored(const FString& Stored);
+
 	/** One entry of get_scene_data's "problems", or a note the C++ mapping adds. */
 	struct FProblem
 	{
@@ -168,6 +175,9 @@ namespace TheatreSceneData
 		FString Usd;
 		/** What this machine's uasset has (not shown). */
 		FString Uasset;
+		/** The uasset holds something USD lacks here (a shot, a take or ShotPrims entries only the uasset has): what
+		 *  "Import from older Theatre" could still bring in. Everything else is a value USD already decides. 4.0.1. */
+		bool bUassetOnly = false;
 
 		FString ToString() const;
 	};

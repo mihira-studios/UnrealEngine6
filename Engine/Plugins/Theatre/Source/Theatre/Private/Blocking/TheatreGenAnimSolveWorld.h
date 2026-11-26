@@ -88,6 +88,10 @@ namespace TheatreGenAnimSolveWorld
 		/** Exactly what Solve() was called with (the gait table, corner settings, start yaw, turn rate). */
 		TheatreGenAnimSolver::FSolveParams Params;
 		int32 GaitStyleIndex = 0;
+		/** Doc 129 ("Loosen a group", Route characters only): the take's pace, and the STOCK gait table Params.Gaits was paced from
+		 *  (TheatreRouteSync::PacedGaitTable). Both unset on every solve without a pace - Params.Gaits is then the stock table, untouched. */
+		TOptional<double> PacePercent;
+		TOptional<TheatreGenAnimSolver::FGaitTable> StockGaits;
 
 		TheatreGenAnimSolver::FSolveResult Solved;
 
@@ -261,7 +265,9 @@ namespace TheatreGenAnimSolveWorld
 		double TurnRateDegS, double Leg1StartSpeedCmS, FWorldSolveOutput& Out,
 		TConstArrayView<FTraversalLeg> Traversals = TConstArrayView<FTraversalLeg>(), TConstArrayView<bool> StraightLegInto = TConstArrayView<bool>(),
 		TConstArrayView<FString> RefusedLegInto = TConstArrayView<FString>(), bool bRouteAutoGaitCarry = false,
-		TConstArrayView<FLegApproach> Approaches = TConstArrayView<FLegApproach>());
+		TConstArrayView<FLegApproach> Approaches = TConstArrayView<FLegApproach>(), TOptional<double> PacePercent = TOptional<double>());
+	// PacePercent (doc 129, Route characters only): set = Out.Params.Gaits is the take's paced table (TheatreRouteSync::PacedGaitTable of
+	// the measured one) and Out.StockGaits / Out.PacePercent say so; unset = the measured table untouched (every other solve, byte for byte).
 	// Approaches (doc 95, arrive facing; Route attackers only): see FLegApproach. Non-empty = the traversal stitch (identical to the plain
 	// stitch on every leg without a traversal / approach) and Out.Approaches; empty = the solve every caller has always had, byte for byte.
 	// bRouteAutoGaitCarry (route-baker/11): TheatreGenAnimSolver::FSolveParams::bAutoGaitCarriesThroughPass - true on Route solves only
@@ -273,5 +279,6 @@ namespace TheatreGenAnimSolveWorld
 	 * CDO's, as it always did). GenAnim bakes, the solve spike and every determinism re-run use this, exactly as before the split.
 	 */
 	void SolveOnWorldNavmesh(UWorld* World, const TArray<TheatreGenAnimSolver::FMarkInput>& Marks, double StartYawDeg,
-		double TurnRateDegS, const FBox& SearchBox, FWorldSolveOutput& Out, bool bRouteAutoGaitCarry = false);
+		double TurnRateDegS, const FBox& SearchBox, FWorldSolveOutput& Out, bool bRouteAutoGaitCarry = false,
+		TOptional<double> PacePercent = TOptional<double>());
 }

@@ -1,6 +1,7 @@
 // Copyright 2026 Mihira Visual Labs
 
 #include "Blocking/TheatreGenAnimCacheWriter.h"
+#include "Usd/TheatreSceneFormat.h"
 
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
@@ -608,6 +609,13 @@ namespace TheatreGenAnim
 	bool WriteCache(const USkeletalMeshComponent& Target, const UE::FUsdStage& Stage, const FBindingInfo& Binding,
 		const FCalibration& Cal, const FWriteParams& Params, TArray<FString>& OutLog)
 	{
+		// Read-only sequence (newer format or show sync, slice D1): this cache is a NEW layer, created after the open hook
+		// locked the sequence's layers, so only this check keeps it out of a tree this session may not write.
+		if (TheatreSceneFormat::IsPathInReadOnlySequence(Params.CacheFilePath))
+		{
+			THEATRE_SAY(Error, TEXT("WriteCache: %s is inside a sequence open READ-ONLY this session. Nothing written."), *Params.CacheFilePath);
+			return false;
+		}
 		const int32 NumFrames = Params.Frames.Num();
 		const int32 NumBones = Cal.TargetBoneNames.Num();
 		const USkeletalMesh* TargetMesh = Target.GetSkeletalMeshAsset();

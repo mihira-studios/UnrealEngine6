@@ -18,6 +18,12 @@ class FTheatreBlockingTieService;
 class SWidget;
 class UTheatreShots;
 
+namespace TheatreRouteGroup
+{
+	/** Doc 129 "Loosen a group" (declared in Blocking/TheatreRouteGroup.h). */
+	enum class ELoosenAction : uint8;
+}
+
 /** Why a Blocking mode ended. Only User/Shutdown restore nothing special; see FTheatreBlockingMode::ExitInternal. */
 enum class ETheatreBlockingExitReason : uint8
 {
@@ -97,6 +103,12 @@ struct FTheatreBlockingShellState
 
 	/** Row spacing between centres, cm (ruling 1; default 100). Always > 0. */
 	double RowSpacingCm = TheatreRouteRow::GDefaultSpacingCm;
+
+	/**
+	 * Doc 129: the Cast view's "Show all" toggle. False (default): with two or more characters together the Cast view lists ONLY them
+	 * (leader first, then the order ticked); true: the whole cast, as before. UI only - not persisted, like FocusedPrim.
+	 */
+	bool bCastShowAll = false;
 
 	/** Two or more selected: the group tools apply. */
 	bool IsGroup() const { return SelectedGroup.Num() >= 2; }
@@ -258,6 +270,17 @@ public:
 	bool SetGroupLeader(const FString& PrimPath);
 	void SetSyncPolicy(TheatreRouteRow::ESyncPolicy Policy);
 	bool SetRowSpacingCm(double SpacingCm);
+
+	/** Doc 129: the Cast view's "Show all" toggle (UI only, not persisted). Broadcasts OnStateChanged only when it changed. */
+	void SetCastShowAll(bool bShowAll);
+
+	/**
+	 * Doc 129 "Loosen a group": one press of Loosen / more / less / clear on the characters selected together (leader = the shell's
+	 * GroupLeader). ONE group-service batch = one Ctrl+Z; a plain Loosen then switches SyncPolicy to "stops" (the batch's row sync
+	 * already applied it; ratified: clear does NOT revert it). False = refused whole (a toast + the service's refusal say why).
+	 * Console twin: Theatre.Blocking.Group.Loosen [more|less|clear].
+	 */
+	bool LoosenGroup(TheatreRouteGroup::ELoosenAction Action);
 
 	/** Short display name for a prim path (its last segment). */
 	static FString GetPrimDisplayName(const FString& PrimPath);

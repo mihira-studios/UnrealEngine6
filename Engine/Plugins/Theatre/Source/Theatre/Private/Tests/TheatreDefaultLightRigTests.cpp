@@ -12,6 +12,7 @@
 #include "TheatreDefaultLightRig.h"
 #include "TheatreLevelEnvironment.h"
 #include "TheatreSky.h"
+#include "Usd/TheatreSceneFormat.h"
 
 #if USE_USD_SDK && WITH_DEV_AUTOMATION_TESTS
 
@@ -569,6 +570,48 @@ bool FTheatreSkyOrientationTest::RunTest(const FString&)
 	TheatreSky::WriteHdri(H.Stage, Dome, FString());
 	TheatreSky::ReadState(H.Stage, Dome, 0.0, State);
 	TestTrue(TEXT("cleared HDRI"), State.HdriFile.IsEmpty());
+
+	H.Teardown();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FTheatreSyncReadOnlySkyBakeTest,
+	"Theatre.Sync.ReadOnlyScene.SkyBakeWritesNothing",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+bool FTheatreSyncReadOnlySkyBakeTest::RunTest(const FString&)
+{
+	// Opening a scene bakes the rig dome's gradient image next to master (AddToEditorScene). On a READ-ONLY sequence
+	// (newer format or show sync) that file would be an untracked write into a tree the user may not change: the bake
+	// must write nothing there, and must still write for a writable one.
+	using namespace TheatreDefaultLightRigTestsImpl;
+	FHarness H;
+	if (!Build(H, *this))
+	{
+		H.Teardown();
+		return false;
+	}
+	H.Stage.SetEditTarget(H.Master);
+	const TArray<ULightComponentBase*> LevelLights = {H.Sun, H.Sky};
+	TheatreDefaultLightRig::AddToMaster(H.Stage, LevelLights, TEXT("sq01"));
+	const FString Dome = TheatreSky::FindRigDome(H.Stage);
+	TestFalse(TEXT("rig dome found"), Dome.IsEmpty());
+
+	const FString SequenceDir = FPaths::GetPath(H.Master.GetRealPath());
+	const FString ImageDir = FPaths::Combine(SequenceDir, TEXT("lights"));
+	TestFalse(TEXT("fixture: writable before it is marked"), TheatreSceneFormat::IsPathInReadOnlySequence(H.Master.GetRealPath()));
+
+	TheatreSceneFormat::SetSequenceReadOnlyForTests(SequenceDir, true);
+	TestTrue(TEXT("read-only now"), TheatreSceneFormat::IsPathInReadOnlySequence(H.Master.GetRealPath()));
+	const FString Skipped = TheatreSky::BakeMasterGradient(H.Stage, Dome);
+	TestTrue(TEXT("read-only: no bake"), Skipped.IsEmpty());
+	TestFalse(TEXT("read-only: no lights/ folder written"), IFileManager::Get().DirectoryExists(*ImageDir));
+	TestFalse(TEXT("read-only: dome not pointed at a file"), TheatreSky::HasTexture(H.Stage, Dome));
+	TheatreSceneFormat::SetSequenceReadOnlyForTests(SequenceDir, false);
+
+	const FString Baked = TheatreSky::BakeMasterGradient(H.Stage, Dome);
+	TestTrue(TEXT("writable: baked as before"), !Baked.IsEmpty() && FPaths::FileExists(Baked));
 
 	H.Teardown();
 	return true;

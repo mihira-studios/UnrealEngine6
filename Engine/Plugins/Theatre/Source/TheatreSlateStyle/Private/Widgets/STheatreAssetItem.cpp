@@ -140,4 +140,12 @@ void STheatreAssetItem::Construct(const FArguments& Args)
 	}
 }
 
+void STheatreAssetItem::SetIconTexture(UTexture2D* InTexture)
+{
+	// Same NoDrawType rule as Construct: a brush with no resource draws a white fill, not nothing.
+	IconBrush.SetResourceObject(InTexture);
+	IconBrush.DrawAs = InTexture ? ESlateBrushDrawType::Image : ESlateBrushDrawType::NoDrawType;
+	Invalidate(EInvalidateWidgetReason::Paint);
+}
+
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION

@@ -18,6 +18,7 @@
 #include "Blocking/TheatreGenAnimEdit.h"
 #include "Blocking/TheatreRouteKinematic.h"
 #include "Blocking/TheatreRouteSit.h"
+#include "Blocking/TheatreRouteTiming.h"
 #include "Blocking/TheatreUpperBody.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
@@ -29,6 +30,7 @@
 #include "Systems/TheatreTimeline.h"
 #include "TimelineObjects/TheatreGenAnimTake.h"
 #include "TimelineObjects/TheatreShots.h"
+#include "Sync/TheatreSyncAccess.h"
 #include "USDStageActor.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreRouteTake, Log, All);
@@ -785,6 +787,11 @@ namespace TheatreRoute
 						// bench clips reads the take out of date. Every other take: unchanged.
 						const bool bSat = TheatreGenAnim::RouteFingerprintHasSit(Take->GetBakeSolverFingerprint());
 						CurrentFull = TheatreGenAnim::WithRouteSitPart(CurrentFull, bSat, bSat ? TheatreRouteSit::CurrentSitFingerprintValue() : FString());
+						// Doc 129 ("Loosen a group"): a take that CARRIES a Loose value (its view's "loose" object, omitted when it has none)
+						// carries ";loose=" (a CODE key), OUTERMOST - after the sit part, the baker's order. Read from the TAKE, as the upper
+						// part: a recorded take that gains its first value shows the code key appearing (beside its INPUT_CHANGED). Others:
+						// unchanged.
+						CurrentFull = TheatreGenAnim::WithRouteLoosePart(CurrentFull, TheatreRouteTiming::TakeCarriesLoose(*TakeView));
 						const TheatreGenAnim::FSolverDrift Drift = TheatreGenAnim::CompareSolverFingerprints(Take->GetBakeSolverFingerprint(), CurrentFull);
 						Take->ApplySolverDrift(Drift.bDrift, Drift.bBakeCodeChanged, Drift.Reason);
 						NumDrifted += Drift.bDrift ? 1 : 0;
@@ -1017,6 +1024,13 @@ namespace TheatreRoute
 		if (!Shot)
 		{
 			OutError = TEXT("ActivateTake: null shot");
+			return false;
+		}
+		// A read-only scene: refused before anything changes (activation writes lay), one notice + this error.
+		OutError = TheatreSync::RefuseTakeSwitchIfReadOnly(Shot->GetUsdStageActor().Get(), Shot->GetShotLayoutLayerPath(),
+			FString::Printf(TEXT("switching to Route take %s in shot %s"), *TakePath, *Shot->ShotName.ToString()));
+		if (!OutError.IsEmpty())
+		{
 			return false;
 		}
 

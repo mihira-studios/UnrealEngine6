@@ -445,6 +445,22 @@ namespace TheatreGenAnim
 
 	namespace
 	{
+		/** Doc 129 ("Loosen a group"): the Loose code key (CODE, CompareSolverFingerprints). */
+		const TCHAR* const RouteLooseFingerprintKey = TEXT("loose");
+	}
+
+	FString WithRouteLoosePart(const FString& Fingerprint, bool bLoose)
+	{
+		return bLoose ? FString::Printf(TEXT("%s;%s=%s"), *Fingerprint, RouteLooseFingerprintKey, TheatreShotSim::GRouteLooseCodeVersion) : Fingerprint;
+	}
+
+	bool RouteFingerprintHasLoose(const FString& Fingerprint)
+	{
+		return Fingerprint.Contains(FString::Printf(TEXT(";%s="), RouteLooseFingerprintKey));
+	}
+
+	namespace
+	{
 		/** "key=value;key=value;..." -> ordered keys + map. A part with no '=' is its own key with an empty value (e.g. "genanim-fp/1"). */
 		void SplitFingerprint(const FString& Fingerprint, TArray<FString>& OutKeys, TMap<FString, FString>& OutValues)
 		{
@@ -494,6 +510,7 @@ namespace TheatreGenAnim
 			TEXT("fall"), // fall: fall v1 (stays down), every take that baked a fall beat (2026-11-11)
 			TEXT("vaultdrop"), // vaultdrop: every take that baked a vault / hurdle over a lower far side (2026-11-11)
 			TEXT("sit"), // sit: every take that baked a sit (the seat montage, seated to the end; 2026-11-11)
+			TEXT("loose"), // loose: doc 129, every character take carrying a Loose value (departure delay / pace; 2026-11-23)
 			TEXT("faceoff") }; // faceoff: a marks-driven prop take with a face offset (yaw / pitch / roll on its heading; 2026-11-17)
 		auto IsCodeKey = [](const FString& Key)
 		{

@@ -48,6 +48,7 @@
 #include "Usd/TheatreSceneFormat.h"
 #include "Usd/TheatreSceneDataLoad.h"
 #include "Usd/TheatreSceneDataSave.h"
+#include "Systems/TheatreShotsFromCatalog.h"
 
 
 namespace TheatreTimelineShotFolders
@@ -1084,7 +1085,7 @@ UTheatreShots* UTheatreTimeline::CreateNewShotAsset(const UTheatreShots* Draft, 
 	return NewShot;
 }
 
-UTheatreShots* UTheatreTimeline::DraftAddShot(const FName& ShotName, float DurationSeconds, FText* OutError)
+UTheatreShots* UTheatreTimeline::DraftAddShot(const FName& ShotName, float DurationSeconds, FText* OutError, const FString* KnownDefaultCamera)
 {
 	auto Fail = [OutError](const FText& Reason) -> UTheatreShots*
 	{
@@ -1125,7 +1126,8 @@ UTheatreShots* UTheatreTimeline::DraftAddShot(const FName& ShotName, float Durat
 	NewShot->ShotName = ShotName;
 	// Whole frames only, so the stored length, the USD end frame and every later reader agree.
 	NewShot->SetFrameCount(FMath::Max(2, FMath::RoundToInt(DurationSeconds * TargetFrameRate) + 1));
-	NewShot->ActiveCamera = FindDefaultActiveCamera();
+	// FindDefaultActiveCamera lists the whole stage; a batch (shots from the catalog) passes the one answer in.
+	NewShot->ActiveCamera = KnownDefaultCamera ? *KnownDefaultCamera : FindDefaultActiveCamera();
 
 	BeginSceneDraft();
 	TArray<TObjectPtr<UTheatreShots>> DraftShots = CurrentScene->GetShots();
@@ -1133,6 +1135,51 @@ UTheatreShots* UTheatreTimeline::DraftAddShot(const FName& ShotName, float Durat
 	CurrentScene->ReplaceShots(DraftShots);
 	DraftNewShots.Add(NewShot);
 	OnSceneDraftEdited();
+	return NewShot;
+}
+
+UTheatreShots* UTheatreTimeline::DraftAddCatalogShot(const FName& ShotName, int32 FrameCount, const FString& CatalogShotId, FText* OutError,
+	const FString* KnownDefaultCamera)
+{
+	auto Fail = [OutError](const FText& Reason) -> UTheatreShots*
+	{
+		if (OutError)
+		{
+			*OutError = Reason;
+		}
+		return nullptr;
+	};
+	// The uuid lives in the shot's scene-data record; a format-2 scene has none, so it would be silently lost there.
+	if (!CurrentScene || !TheatreSceneData::FindSceneDataSession(CurrentScene))
+	{
+		return Fail(NSLOCTEXT("TheatreTimeline", "CatalogShotNotSceneData", "shots from the catalog can only be created on a scene whose timeline is stored in USD (scene format 3)."));
+	}
+	if (FrameCount < 2)
+	{
+		return Fail(FText::Format(NSLOCTEXT("TheatreTimeline", "CatalogShotTooShort", "{0} would be {1} frame(s) long; a shot needs at least 2."),
+			FText::FromName(ShotName), FText::AsNumber(FrameCount)));
+	}
+	if (CatalogShotId.IsEmpty())
+	{
+		return Fail(FText::Format(NSLOCTEXT("TheatreTimeline", "CatalogShotNoId", "{0} has no catalog shot id."), FText::FromName(ShotName)));
+	}
+	// DraftAddShot stores round(seconds x fps) + 1 frames (both ends included), so FrameCount frames = (FrameCount - 1) / fps
+	// seconds - the Theatre.Shot.Create conversion (TheatreShotsFromCatalog::DraftSecondsForFrames).
+	UTheatreShots* NewShot = DraftAddShot(ShotName, TheatreShotsFromCatalog::DraftSecondsForFrames(FrameCount, TargetFrameRate), OutError,
+		KnownDefaultCamera);
+	if (!NewShot)
+	{
+		return nullptr;
+	}
+	if (NewShot->GetFrameCount() != FrameCount)
+	{
+		// Never a silently different length: take the shot back out of the draft and refuse.
+		const int32 Got = NewShot->GetFrameCount();
+		DraftDeleteShot(NewShot);
+		return Fail(FText::Format(NSLOCTEXT("TheatreTimeline", "CatalogShotFrames", "{0}: asked for {1} frames, the draft made {2}."),
+			FText::FromName(ShotName), FText::AsNumber(FrameCount), FText::AsNumber(Got)));
+	}
+	DraftCatalogShotIds.Add(FObjectKey(NewShot), CatalogShotId);
 	return NewShot;
 }
 
@@ -1172,6 +1219,7 @@ void UTheatreTimeline::EndSceneDraft()
 	DraftNewShots.Reset();
 	DraftRenames.Reset();
 	DraftSplitOffsets.Reset();
+	DraftCatalogShotIds.Reset();
 }
 
 int32 UTheatreTimeline::GetSceneDraftEditCount() const
@@ -1986,6 +2034,16 @@ bool UTheatreTimeline::ApplySceneDraft(FText* OutError)
 	{
 		return true;
 	}
+	// Read-only scene (newer format, or show sync: not checked out by this user, slice D1): shot add / delete / rename /
+	// duplicate / move / resize write folders, layers and uassets. Refused before any of it; the draft is kept.
+	if (TheatreSceneFormat::RefuseSaveIfReadOnly(TEXT("UTheatreTimeline::ApplySceneDraft (shot edits)")))
+	{
+		if (OutError)
+		{
+			*OutError = NSLOCTEXT("TheatreTimeline", "ApplyDraftReadOnly", "this scene is open READ-ONLY, so shot edits cannot be applied. The edits are still pending.");
+		}
+		return false;
+	}
 	// Beta blocker 2: a scene whose timeline is stored in USD (scene format 3) writes its draft through the sidecar.
 	// Every other scene (format 2) takes the path below, unchanged.
 	if (TheatreSceneData::FindSceneDataSession(CurrentScene))
@@ -2388,6 +2446,7 @@ bool UTheatreTimeline::ApplySceneDraftToSceneData(FText* OutError)
 		else if (DraftNewShots.Contains(Shot))
 		{
 			Entry.Kind = EDraftShotKind::New;
+			Entry.CatalogShotId = DraftCatalogShotIds.FindRef(FObjectKey(Shot));	 // doc 136; empty for a manual Add Shot
 		}
 		else
 		{
@@ -3245,6 +3304,11 @@ int32 UTheatreTimeline::RebuildSceneClips(FString& OutError)
 		OutError = TEXT("no USD stage actor loaded");
 		return -1;
 	}
+	// 4.0.1: refused on a scene that keeps its shots in USD (scene format 3; doc 117 risk 9). The one shared gate.
+	if (TheatreSceneData::RefuseUassetShotTool(TEXT("Theatre.RebuildSceneClips"), StageActor->RootLayer.FilePath, &OutError))
+	{
+		return -1;
+	}
 
 	// The same values ExitToSceneView hands exit_shot for each shot.
 	const FString StagePath = StageActor->RootLayer.FilePath;
@@ -3305,6 +3369,11 @@ static FAutoConsoleCommand GTheatreRepairShotCamerasCmd(
 
 		FString StagePath = Args[0];
 		FPaths::NormalizeFilename(StagePath);
+		// 4.0.1: it walks /Game shot uassets - refused on a scene that keeps its shots in USD (scene format 3).
+		if (TheatreSceneData::RefuseUassetShotTool(TEXT("Theatre.RepairShotCameras"), StagePath))
+		{
+			return;
+		}
 		const FString SeqName = FPaths::GetCleanFilename(FPaths::GetPath(StagePath));
 		const FString PreferredCamera = Args.IsValidIndex(1) ? Args[1] : FString();
 

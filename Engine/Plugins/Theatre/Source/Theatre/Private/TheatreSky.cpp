@@ -2,6 +2,8 @@
 
 #include "TheatreSky.h"
 
+#include "Usd/TheatreSceneFormat.h"
+
 #include "Containers/Ticker.h"
 #include "Editor.h"
 #include "Engine/Texture2D.h"
@@ -382,7 +384,18 @@ namespace TheatreSky
 		Gradient.Ground = ToColor(Color);
 		ReadMasterDefault(Master, Path, BlendAttr, Gradient.Blend);
 
-		const FString MasterDir = FPaths::GetPath(UsdToUnreal::ConvertString(Master->GetRealPath()));
+		const FString MasterRealPath = UsdToUnreal::ConvertString(Master->GetRealPath());
+		// A READ-ONLY sequence (newer format or show sync): the image exists for other apps reading the SAVED master, and
+		// nothing this session authors is saved, so the file would only be an untracked write into a tree this user may
+		// not change (a "local edit" to show sync's scan, which blocks refreshes). Theatre draws the gradient from the
+		// dome's inputs, not from this file. Opening a scene bakes for a rig dome with no image (AddToEditorScene).
+		if (TheatreSceneFormat::IsPathInReadOnlySequence(MasterRealPath))
+		{
+			UE_LOG(LogTheatreSky, Display, TEXT("Not baking the sky gradient for %s: its scene is open READ-ONLY."), *DomePath);
+			return FString();
+		}
+
+		const FString MasterDir = FPaths::GetPath(MasterRealPath);
 		const FString FileName = UsdToUnreal::ConvertString(Path.GetName()) + TEXT("_gradient.exr");
 		const FString FilePath = FPaths::Combine(MasterDir, TEXT("lights"), FileName);
 		constexpr int32 Width = 512;

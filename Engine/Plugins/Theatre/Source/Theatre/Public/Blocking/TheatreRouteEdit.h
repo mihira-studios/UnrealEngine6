@@ -217,6 +217,16 @@ struct THEATRE_API FTheatreRouteSyncView
 	/** > 0 only for an amber shortfall over one frame. */
 	double LateSeconds = 0.0;
 	double EarlySeconds = 0.0;
+
+	// ---- doc 129 "Loosen a group": the preview's loose_* fields (present only on a loosened follower; absent = not loose) ----
+	/** The solve preview reported at least one loose_* field for this mark's sync. */
+	bool bLoose = false;
+	/** The follower's own natural arrival and the allowance the loose rule gave it, seconds (unset = not reported). */
+	TOptional<double> LooseNaturalSeconds;
+	TOptional<double> LooseAllowanceSeconds;
+	/** The allowance was clamped to the cap (the card says "(loose, capped at 0.80 s)"). */
+	bool bLooseCapped = false;
+	TOptional<double> LooseCapSeconds;
 };
 
 /** On a LEADER's mark: one other take's mark that arrives with it (get_route_take marks[].followed_by) - "Manny2 arrives with this mark". */
@@ -283,6 +293,9 @@ struct THEATRE_API FTheatreRouteMarkView
 	/** Doc 100 G5, Follow ground: the preview's `ground.marks[].ground_z` - where the prop's origin sits on the terrain at this mark
 	 *  (UE cm). The mark's stored Z is ignored on a ground mark, so its ring is drawn here. Unset = not a ground take / no preview. */
 	TOptional<double> PreviewGroundZ;
+
+	/** Doc 129 (get_route_take marks[].depart_delay_seconds, only when stored): START / STOP only - "leaves +x.xx s". Unset = none. */
+	TOptional<double> DepartDelaySeconds;
 
 	int32 NumEvents = 0;
 	/** The leg INTO this mark's events, in order along the leg (NumEvents == Events.Num()). The tray authors at most ONE (the mark's
@@ -416,6 +429,21 @@ struct THEATRE_API FTheatreRouteArmsView
 	TArray<FString> Actions;
 };
 
+/** Doc 129 "Loosen a group" (get_route_take top-level `loose`, ABSENT when the take carries none): the take's stored looseness. */
+struct THEATRE_API FTheatreRouteLooseView
+{
+	/** The take reported a `loose` block. False = no pace, no delays. */
+	bool bSet = false;
+	/** Percent faster (+) / slower (-) than natural (theatre:route:loose:pacePercent; gait speeds x (1 + pace / 100)); unset = no pace stored. */
+	TOptional<double> PacePercent;
+	/** Mark spec name -> seconds the character leaves AFTER the group's clock (START / STOP marks only). */
+	TMap<FString, double> DepartDelays;
+	/** The most the loose rule will ever add to a follower, seconds (0 = not reported). */
+	double CapSeconds = 0.0;
+
+	bool HasValues() const { return bSet && (PacePercent.IsSet() || DepartDelays.Num() > 0); }
+};
+
 struct THEATRE_API FTheatreRouteTakeView
 {
 	bool bValid = false;
@@ -452,6 +480,8 @@ struct THEATRE_API FTheatreRouteTakeView
 	/** Doc 94: the view this was parsed from carried the resolved "Arrive with" (get_route_take). An edit's returned view does not:
 	 *  the leader names and FollowedBy are then carried over from the previous view (RteCarrySyncAuthored). */
 	bool bSyncResolved = false;
+	/** Doc 129: the take's stored looseness (every route atomic's returned view carries it like clearance_cm; absent = none). */
+	FTheatreRouteLooseView Loose;
 
 	// ---- preview ----
 	/** True while the merged prediction predates the last edit (it is re-run after the debounce). */
@@ -758,9 +788,12 @@ public:
 	static void AppendRepinStepsForView(const AUsdStageActor* StageActor, const FTheatreRouteTakeView& After, const TArray<FString>& MarkNames,
 		const FString& TakePath, TArray<FTheatreRouteEditStep>& InOutSteps);
 	/** S-C (doc 94 15.9 R2, one handle owner at a time): suppressed, this service draws no mark handles (the path line and discs stay).
-	 *  Nothing calls it with true until slice 6 gives the group service handles of its own (main agent's call 2026-10-25: else a saved
-	 *  group would leave the director with no draggable marks and no reason shown). */
-	void SetHandlesSuppressed(bool bSuppressed);
+	 *  The group service calls it with true in group mode (it draws the members' handles itself).
+	 *  2026-11-24 (lead on a fresh sc_02 sh001: "i can't seem to move marks after placing them; the proxy meshes aren't displayed"): suppression
+	 *  applies ONLY to the prims the group service draws handles for (OwnedPrims = the selected members). A tab outside the group (a
+	 *  camera, a character not ticked) keeps its own ghosts - before, a remembered pair restored on Enter left every other take with no
+	 *  draggable marks and no reason shown. */
+	void SetHandlesSuppressed(bool bSuppressed, const TArray<FString>& OwnedPrims = TArray<FString>());
 	bool AreHandlesSuppressed() const { return bHandlesSuppressed; }
 	/** The take-view parser every reader shares (get_route_take, or a route atomic's return value). False = not a take view. */
 	static bool ParseTakeView(const TSharedPtr<FJsonObject>& Root, FTheatreRouteTakeView& Out);
@@ -888,6 +921,8 @@ private:
 	TSharedPtr<IInputProcessor> PlacementInput;
 	/** S-C: the group service owns the handles (SetHandlesSuppressed). */
 	bool bHandlesSuppressed = false;
+	/** The prims whose handles the group service owns while suppressed (empty = none). */
+	TArray<FString> HandlesOwnedPrims;
 	/** SetMarkLock: "<take path>|<mark>" -> the reason a drag is refused. */
 	TMap<FString, FString> MarkLocks;
 };

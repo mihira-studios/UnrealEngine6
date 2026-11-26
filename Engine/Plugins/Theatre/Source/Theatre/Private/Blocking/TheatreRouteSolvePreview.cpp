@@ -510,6 +510,12 @@ namespace TheatreRouteSolvePreview
 			return Emit(MakeFailure(TEXT("input"), TimingError));
 		}
 		TheatreRouteSit::ApplyToTimingMarks(SitPlan, TimingMarks); // nothing on a take without a sit
+		// Doc 129 ("Loosen a group"): THE Loose parse the bake runs too (TheatreRouteTiming::ParseLooseJson) - each START / STOP departure
+		// delay stood after its beats (DepartureHoldSeconds), the pace on the request's gait table. An INVALID value is shown and applied
+		// nowhere (the bake refuses the take); a take with no Loose value finds nothing and plans exactly as before.
+		TheatreRouteTiming::FLooseValues Loose;
+		TheatreRouteTiming::ParseLooseJson(Root, *MarkValues, Loose);
+		TheatreRouteTiming::ApplyLooseDelays(Loose, TimingMarks);
 		// Doc 95: theatre_py sends the character's placed yaw ("start_yaw_deg", the slot's rig-convention facing - the bake measures its own)
 		// ONLY for a take with a paired beat, so the victim's pose at a START takedown is known. Every other take: START's facing stays
 		// unknown here, exactly as before.
@@ -657,6 +663,7 @@ namespace TheatreRouteSolvePreview
 		Request.TurnRateDegS = TurnRateDegS;
 		Request.Leg1StartSpeedCmS = 0.0;
 		Request.SearchBox = TheatreGenAnimSolveWorld::ComputeSearchBox(SolverMarks, RunUpGrowthCm);
+		Request.PacePercent = Loose.PacePercent; // doc 129: unset on every take without a pace (the measured table, untouched)
 		// Review fix 9: a jump's flight is a whole number of the BAKE's steps, 1 / (fps x GSubsteps) - the shot's own rate, not an assumed
 		// 24: the payload's "fps" when the caller sends it, else the timeline's frame rate (the shot the editor plays); 0 = the 24 fps default.
 		double Fps = 0.0;
@@ -953,6 +960,15 @@ namespace TheatreRouteSolvePreview
 		if (!PairSlowNote.IsEmpty())
 		{
 			Warnings.AddUnique(PairSlowNote);
+		}
+		// Doc 129: a Loose value that is INVALID (the bake refuses it) or ignored (a delay on a PASS / GOAL), with its code.
+		for (const FString& W : Loose.Invalid)
+		{
+			Warnings.AddUnique(FString::Printf(TEXT("INVALID %s"), *W));
+		}
+		for (const FString& W : Loose.Warnings)
+		{
+			Warnings.AddUnique(W);
 		}
 		if (bStandingTake)
 		{

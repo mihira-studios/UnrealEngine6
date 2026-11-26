@@ -58,6 +58,7 @@ namespace TheatreRouteSyncPreview
 			O.TravelSeconds.Init(-1.0, N);
 			O.GaitName.SetNum(N);
 			O.ElasticSlackSeconds.Init(0.0, N);
+			O.LooseDelayAdjustSeconds.Init(0.0, N);
 			for (int32 I = 0; I < N && I < Retime.Marks.Num(); ++I)
 			{
 				const TheatreGenAnimSolver::FMarkInput& Authored = Follower.Marks[I];
@@ -69,6 +70,7 @@ namespace TheatreRouteSyncPreview
 					O.GaitName[I] = Fed.GaitName;
 				}
 				O.ElasticSlackSeconds[I] = Retime.ElasticSlackSeconds.IsValidIndex(I) ? Retime.ElasticSlackSeconds[I] : 0.0;
+				O.LooseDelayAdjustSeconds[I] = Retime.LooseDelayAdjustSeconds.IsValidIndex(I) ? Retime.LooseDelayAdjustSeconds[I] : 0.0;
 			}
 			return O;
 		}
@@ -172,12 +174,14 @@ namespace TheatreRouteSyncPreview
 
 	bool FOverrides::HasAny() const
 	{
-		return bLegChanged.Contains(true) || ElasticSlackSeconds.ContainsByPredicate([](double S) { return S > 0.0; });
+		return bLegChanged.Contains(true) || ElasticSlackSeconds.ContainsByPredicate([](double S) { return S > 0.0; })
+			|| LooseDelayAdjustSeconds.ContainsByPredicate([](double S) { return S != 0.0; });
 	}
 
 	bool FOverrides::SameAs(const FOverrides& Other) const
 	{
-		if (bLegChanged != Other.bLegChanged || ElasticSlackSeconds.Num() != Other.ElasticSlackSeconds.Num())
+		if (bLegChanged != Other.bLegChanged || ElasticSlackSeconds.Num() != Other.ElasticSlackSeconds.Num()
+			|| LooseDelayAdjustSeconds.Num() != Other.LooseDelayAdjustSeconds.Num())
 		{
 			return false;
 		}
@@ -191,6 +195,13 @@ namespace TheatreRouteSyncPreview
 		for (int32 I = 0; I < ElasticSlackSeconds.Num(); ++I)
 		{
 			if (FMath::Abs(ElasticSlackSeconds[I] - Other.ElasticSlackSeconds[I]) > RspSameSeconds)
+			{
+				return false;
+			}
+		}
+		for (int32 I = 0; I < LooseDelayAdjustSeconds.Num(); ++I)
+		{
+			if (FMath::Abs(LooseDelayAdjustSeconds[I] - Other.LooseDelayAdjustSeconds[I]) > RspSameSeconds)
 			{
 				return false;
 			}
@@ -260,6 +271,7 @@ namespace TheatreRouteSyncPreview
 		// ---- 2. the pure re-time on the plain solve's path / pieces, then ONE verify on the real planner.
 		TheatreRouteSync::FRetimeResult Pure = TheatreRouteSync::RetimeForSyncs(Plain.Follower, Requests, Options);
 		Result.PureSolveCalls += Pure.SolveCalls;
+		Result.Notes.Append(Pure.Notes); // doc 129: empty unless a loosened follower's reference solve failed
 		if (!Pure.bOk)
 		{
 			for (FMarkOutcome& O : Result.Marks)
@@ -301,6 +313,10 @@ namespace TheatreRouteSyncPreview
 			{
 				TheatreRouteSync::FRetimeResult Corrected = TheatreRouteSync::RetimeForSyncs(Verify.Follower, Requests, Options);
 				Result.PureSolveCalls += Corrected.SolveCalls;
+				for (const FString& Note : Corrected.Notes)
+				{
+					Result.Notes.AddUnique(Note);
+				}
 				const FOverrides Second = Corrected.bOk ? RspOverridesFrom(Verify.Follower, Corrected) : FOverrides();
 				if (!Corrected.bOk)
 				{
@@ -344,6 +360,17 @@ namespace TheatreRouteSyncPreview
 				O.Status = EStatus::Refused;
 				O.Message = PureOutcome ? PureOutcome->Message : FString::Printf(TEXT("%s is not a mark of this take"), *O.Sync.MarkName);
 				continue;
+			}
+			if (PureOutcome->bLoose)
+			{
+				// Doc 129: a loosened follower aims at leader + offset + its allowance - the reported arrival is judged against that.
+				O.TargetSeconds = PureOutcome->TargetSeconds;
+				O.bLoose = true;
+				O.LooseNaturalSeconds = PureOutcome->LooseNaturalSeconds;
+				O.LooseAllowanceSeconds = PureOutcome->LooseAllowanceSeconds;
+				O.bLooseCapped = PureOutcome->bLooseCapped;
+				O.LooseCapSeconds = PureOutcome->LooseCapSeconds;
+				O.LooseDepartAdjustSeconds = PureOutcome->LooseDepartAdjustSeconds;
 			}
 			FSyncOutcome Shown = *PureOutcome;
 			Shown.ArrivalSeconds = FinalArrivals[M];
@@ -415,6 +442,15 @@ namespace TheatreRouteSyncPreview
 		J->SetNumberField(TEXT("offset_seconds"), O.Sync.OffsetSeconds);
 		J->SetField(TEXT("leader_arrive_seconds"), RspNumOrNull(O.Sync.LeaderArriveSeconds));
 		J->SetField(TEXT("problem_code"), RspStrOrNull(O.Sync.ProblemCode));
+		if (O.bLoose)
+		{
+			// Doc 129, additive: only on a loosened follower's re-timed mark (every other sync object is exactly what it was).
+			J->SetNumberField(TEXT("loose_natural_seconds"), O.LooseNaturalSeconds);
+			J->SetNumberField(TEXT("loose_allowance_seconds"), O.LooseAllowanceSeconds);
+			J->SetBoolField(TEXT("loose_capped"), O.bLooseCapped);
+			J->SetNumberField(TEXT("loose_cap_seconds"), O.LooseCapSeconds);
+			J->SetNumberField(TEXT("loose_depart_adjust_seconds"), O.LooseDepartAdjustSeconds);
+		}
 		return J;
 	}
 

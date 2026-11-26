@@ -21,6 +21,7 @@
 #include "TheatreStageSettings.h"
 #include "TheatreStatics.h"
 #include "TimelineObjects/TheatreShots.h"
+#include "Sync/TheatreSyncAccess.h"
 #include "USDStageActor.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreGenAnimTake, Log, All);
@@ -988,6 +989,13 @@ namespace TheatreGenAnim
 		if (!Shot)
 		{
 			OutError = TEXT("ActivateTake: null shot");
+			return false;
+		}
+		// A read-only scene: refused before anything changes (the payload swap writes lay), one notice + this error.
+		OutError = TheatreSync::RefuseTakeSwitchIfReadOnly(Shot->GetUsdStageActor().Get(), Shot->GetShotLayoutLayerPath(),
+			FString::Printf(TEXT("switching to GenAnim take %s in shot %s"), *TakePrimPath, *Shot->ShotName.ToString()));
+		if (!OutError.IsEmpty())
+		{
 			return false;
 		}
 

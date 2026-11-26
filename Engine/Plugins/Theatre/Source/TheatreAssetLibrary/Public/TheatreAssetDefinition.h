@@ -64,7 +64,28 @@ struct FTheatreAsset
 
 	UPROPERTY()
 	FString Category;
-	
+
+	/**
+	 * Absolute path of the catalog thumbnail PNG, as theatre_py's listing computes it
+	 * (<dir of the asset's layer>/<DisplayName>.png). Empty from an older theatre_py that does not send
+	 * it - UTheatreAssetLibrarySubsystem::ResolveThumbnailPath then derives the same path through
+	 * GetAssetPath, once per asset. Empty on blockout kit rows, which carry their own texture.
+	 */
+	UPROPERTY()
+	FString ThumbnailPath;
+
+	/**
+	 * Where the asset's layer was found, as theatre_py's listing reports it: "published" (on T:), "local" (only in
+	 * this machine's project tree, UTheatreStageSettings::RootPath) or "missing" (catalogued, on neither - shown
+	 * greyed out with "Generate It" instead of a drag). Empty from an older theatre_py, which dropped everything
+	 * not on T: itself, so empty reads as published. Empty on blockout kit rows (always placeable).
+	 */
+	UPROPERTY()
+	FString Availability;
+
+	bool IsMissingOnDisk() const { return Availability == TEXT("missing"); }
+	bool IsLocalOnly() const { return Availability == TEXT("local"); }
+
 	FFilePath SourceFile;
 
 	TSoftObjectPtr<UObject> Asset;

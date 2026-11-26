@@ -1323,6 +1323,286 @@ namespace TheatreRouteGroup
 }
 
 // =========================================================================================================
+// Doc 129 "Loosen a group": the pure planner + the lane / header text (Theatre.Route.Row.LoosenSteps.*)
+// =========================================================================================================
+
+namespace TheatreRouteGroup
+{
+	namespace
+	{
+		/** "-3" / "+2.5": sign always shown, a trailing ".0" dropped (a pace is a percent; the director types whole numbers). */
+		FString RloSignedPercent(double Value)
+		{
+			FString Text = FString::Printf(TEXT("%+.1f"), Value);
+			if (Text.EndsWith(TEXT(".0")))
+			{
+				Text.LeftChopInline(2);
+			}
+			return Text;
+		}
+
+		/** Mark name -> stored non-zero delay: the take's `loose.depart_delays`, plus any marks[].depart_delay_seconds it does not list. */
+		TMap<FString, double> RloDelays(const FTheatreRouteTakeView& View)
+		{
+			TMap<FString, double> Out;
+			for (const TPair<FString, double>& Pair : View.Loose.DepartDelays)
+			{
+				if (!FMath::IsNearlyZero(Pair.Value))
+				{
+					Out.Add(Pair.Key, Pair.Value);
+				}
+			}
+			for (const FTheatreRouteMarkView& Mark : View.Marks)
+			{
+				if (Mark.DepartDelaySeconds.IsSet() && !FMath::IsNearlyZero(Mark.DepartDelaySeconds.GetValue()) && !Out.Contains(Mark.Name))
+				{
+					Out.Add(Mark.Name, Mark.DepartDelaySeconds.GetValue());
+				}
+			}
+			return Out;
+		}
+
+		bool RloHasValues(const FTheatreRouteTakeView& View)
+		{
+			return !LoosePaceChip(View.Loose).IsEmpty() || RloDelays(View).Num() > 0;
+		}
+	}
+
+	const TCHAR* LexToString(ELoosenAction Action)
+	{
+		switch (Action)
+		{
+		case ELoosenAction::Loosen: return TEXT("loosen");
+		case ELoosenAction::More: return TEXT("more");
+		case ELoosenAction::Less: return TEXT("less");
+		case ELoosenAction::Clear: return TEXT("clear");
+		}
+		return TEXT("loosen");
+	}
+
+	bool TryParseLoosenAction(const FString& Word, ELoosenAction& OutAction)
+	{
+		for (const ELoosenAction Action : { ELoosenAction::Loosen, ELoosenAction::More, ELoosenAction::Less, ELoosenAction::Clear })
+		{
+			if (Word.Equals(LexToString(Action), ESearchCase::IgnoreCase))
+			{
+				OutAction = Action;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	FLoosenPlan PlanLoosen(const FLoosenInput& In, ELoosenAction Action)
+	{
+		FLoosenPlan Out;
+		const FRowEditInput& Edit = In.Edit;
+		if (!In.bGroupMode || Edit.Members.Num() < 2)
+		{
+			Out.RefusedReason = TEXT("Looseness not changed: select two or more characters together first.");
+			return Out;
+		}
+		if (!Edit.Members.IsValidIndex(Edit.LeaderIndex))
+		{
+			Out.RefusedReason = TEXT("Looseness not changed: no leader is picked (the leader is the clock the others loosen against).");
+			return Out;
+		}
+
+		// Refused as a WHOLE, one sentence naming everyone (the row builder's rule): python writes all members or none, so a member
+		// that cannot be written must stop the press here, plainly, rather than mid-batch.
+		TArray<FString> Problems;
+		TSet<FString> SeenTakes;
+		for (int32 M = 0; M < Edit.Members.Num(); ++M)
+		{
+			const FString Who = RgeWho(Edit, M);
+			const FTheatreRouteTakeView& View = Edit.Members[M].View;
+			const FString ReadError = In.ReadErrors.IsValidIndex(M) ? In.ReadErrors[M] : FString();
+			if (!ReadError.IsEmpty())
+			{
+				Problems.Add(FString::Printf(TEXT("%s's take could not be read (%s)"), *Who, *ReadError));
+			}
+			else if (!View.bValid || View.TakePath.IsEmpty())
+			{
+				Problems.Add(FString::Printf(TEXT("%s has no readable Route take yet"), *Who));
+			}
+			else if (View.Body != TEXT("character"))
+			{
+				Problems.Add(FString::Printf(TEXT("%s is not a character (looseness is for characters only)"), *Who));
+			}
+			else if (SeenTakes.Contains(View.TakePath))
+			{
+				Problems.Add(FString::Printf(TEXT("%s is on a take another selected character is already on"), *Who));
+			}
+			else
+			{
+				SeenTakes.Add(View.TakePath);
+			}
+		}
+		if (Problems.Num() > 0)
+		{
+			Out.RefusedReason = FString::Printf(TEXT("Looseness not changed: %s."), *FString::Join(Problems, TEXT("; ")));
+			return Out;
+		}
+
+		// "more" with nothing stored on ANY member = a plain Loosen (python's own fallback: there is no step to build on, so it loosens
+		// from natural). Planned as exactly that - two steps incl. the "stops" row sync - so C++ and python write the same thing.
+		if (Action == ELoosenAction::More)
+		{
+			bool bAnyLoose = false;
+			for (const FRowEditMember& Member : Edit.Members)
+			{
+				bAnyLoose = bAnyLoose || RloHasValues(Member.View);
+			}
+			if (!bAnyLoose)
+			{
+				Action = ELoosenAction::Loosen;
+				Out.bMoreFellBackToLoosen = true;
+				Out.Notes.Add(TEXT("Nothing is loosened yet, so \"more\" was done as a plain Loosen."));
+			}
+		}
+		Out.EffectiveAction = Action;
+
+		const FString LeaderTake = Edit.Members[Edit.LeaderIndex].View.TakePath;
+		TArray<TSharedPtr<FJsonValue>> TakePaths;
+		TakePaths.Add(MakeShared<FJsonValueString>(LeaderTake)); // the leader first (more / less / clear include its own values), then member order
+		for (int32 M = 0; M < Edit.Members.Num(); ++M)
+		{
+			if (M != Edit.LeaderIndex)
+			{
+				TakePaths.Add(MakeShared<FJsonValueString>(Edit.Members[M].View.TakePath));
+			}
+		}
+		{
+			// NO take_path: apply_route_loosen has no such parameter (like apply_route_row_sync); SubmitSteps leaves this cmd alone.
+			const TSharedRef<FJsonObject> Kw = MakeShared<FJsonObject>();
+			Kw->SetArrayField(TEXT("take_paths"), TakePaths);
+			Kw->SetStringField(TEXT("leader_take_path"), LeaderTake);
+			Kw->SetStringField(TEXT("action"), LexToString(Action));
+			Out.Steps.Add(RgeStep(TEXT("animlib.apply_route_loosen"), Kw));
+		}
+
+		if (Action == ELoosenAction::Loosen)
+		{
+			// A plain Loosen switches the sync to "stops" (ratified): re-apply EVERY row under it as the batch's last step, whatever the
+			// shell's current choice (the caller switches the shell afterwards). Same followers-only-if-unsynced-or-already-this-leader rule
+			// as every other row edit (RgeReapplyRow).
+			FRowEditInput Stops = Edit;
+			Stops.Policy = TheatreRouteRow::ESyncPolicy::StopsAndGoal;
+			TArray<FRgeSyncRow> Rows;
+			for (int32 R = 0; R < Stops.Membership.Rows.Num(); ++R)
+			{
+				FRgeSyncRow Row;
+				if (RgeReapplyRow(Stops, R, TSet<FString>(), Row))
+				{
+					Rows.Add(MoveTemp(Row));
+				}
+			}
+			const int32 Before = Out.Steps.Num();
+			RgeAppendRowSync(Stops, Rows, Out.Steps);
+			if (Out.Steps.Num() == Before)
+			{
+				Out.Notes.Add(TEXT("No row of marks to keep in step yet, so no sync was sent."));
+			}
+		}
+
+		switch (Action)
+		{
+		case ELoosenAction::Loosen: Out.Label = TEXT("Loosen together"); break;
+		case ELoosenAction::More: Out.Label = TEXT("Loosen more"); break;
+		case ELoosenAction::Less: Out.Label = TEXT("Loosen less"); break;
+		case ELoosenAction::Clear: Out.Label = TEXT("Clear looseness"); break;
+		}
+		Out.bOk = true;
+		return Out;
+	}
+
+	FString LoosePaceChip(const FTheatreRouteLooseView& Loose)
+	{
+		if (!Loose.bSet || !Loose.PacePercent.IsSet() || FMath::IsNearlyZero(Loose.PacePercent.GetValue()))
+		{
+			return FString();
+		}
+		return FString::Printf(TEXT("pace %s %%"), *RloSignedPercent(Loose.PacePercent.GetValue()));
+	}
+
+	FString LooseStartDelayChip(const FTheatreRouteTakeView& View)
+	{
+		if (View.Marks.Num() < 2) // none, or a one-mark (standing) take: its lone START has no departure, a stored delay is ignored
+		{
+			return FString();
+		}
+		const TMap<FString, double> Delays = RloDelays(View);
+		const double* Delay = Delays.Find(View.Marks[0].Name);
+		return Delay ? FString::Printf(TEXT("leaves %+.2f s"), *Delay) : FString();
+	}
+
+	TArray<FString> LooseDelayParts(const FTheatreRouteTakeView& View)
+	{
+		TArray<FString> Parts;
+		const TMap<FString, double> Delays = RloDelays(View);
+		const FString StartName = View.Marks.Num() > 0 ? View.Marks[0].Name : FString();
+		const double* Start = (StartName.IsEmpty() || View.Marks.Num() < 2) ? nullptr : Delays.Find(StartName);
+		if (Start)
+		{
+			Parts.Add(FString::Printf(TEXT("leaves %+.2f s"), *Start));
+		}
+		TArray<FString> Names;
+		for (const TPair<FString, double>& Pair : Delays)
+		{
+			if (Pair.Key != StartName)
+			{
+				Names.Add(Pair.Key);
+			}
+		}
+		Names.Sort();
+		for (const FString& Name : Names)
+		{
+			Parts.Add(FString::Printf(TEXT("leaves %+.2f s at %s"), Delays[Name], *Name));
+		}
+		return Parts;
+	}
+
+	FString LooseSummaryLine(const TArray<FRowEditMember>& Members, int32 LeaderIndex)
+	{
+		const FRowEditMember* Leader = Members.IsValidIndex(LeaderIndex) ? &Members[LeaderIndex] : nullptr;
+		const FString LeaderName = Leader ? Leader->DisplayName : FString(TEXT("?"));
+		if (Leader && RloHasValues(Leader->View))
+		{
+			TArray<FString> Parts = LooseDelayParts(Leader->View);
+			const FString Pace = LoosePaceChip(Leader->View.Loose);
+			if (!Pace.IsEmpty())
+			{
+				Parts.Add(Pace);
+			}
+			return FString::Printf(TEXT("%s leads and is loosened (%s): the group moves with it."), *LeaderName, *FString::Join(Parts, TEXT(", ")));
+		}
+		int32 NumLoose = 0;
+		for (int32 M = 0; M < Members.Num(); ++M)
+		{
+			NumLoose += (M != LeaderIndex && RloHasValues(Members[M].View)) ? 1 : 0;
+		}
+		return FString::Printf(TEXT("Loose: %d of %d - leader %s is the clock"), NumLoose, Members.Num(), *LeaderName);
+	}
+
+	FString LooseDumpText(const FTheatreRouteTakeView& View)
+	{
+		TArray<FString> Parts;
+		const FString Pace = LoosePaceChip(View.Loose);
+		if (!Pace.IsEmpty())
+		{
+			Parts.Add(Pace);
+		}
+		Parts.Append(LooseDelayParts(View));
+		FString Text = Parts.Num() > 0 ? FString::Join(Parts, TEXT(", ")) : FString(TEXT("none"));
+		if (View.Loose.bSet && View.Loose.CapSeconds > 0.0)
+		{
+			Text += FString::Printf(TEXT(", cap %.2f s"), View.Loose.CapSeconds);
+		}
+		return FString::Printf(TEXT("loose: %s"), *Text);
+	}
+}
+
+// =========================================================================================================
 // Service helpers (Rgs-prefixed: the Blocking .cpp files share unity blobs)
 // =========================================================================================================
 
@@ -1568,6 +1848,8 @@ namespace
 					M.View.Marks.Num(), Last ? *Last->Name : TEXT("-"),
 					(Last && Last->Sync.bSet) ? *FString::Printf(TEXT(" (arrives with %s %s, %+.2f s)"), *Last->Sync.LeaderCharacter, *Last->Sync.LeaderMark, Last->Sync.OffsetSeconds) : TEXT(""),
 					*TheatreRouteGroup::PredictMarkName(M.View.NextSerial));
+				// Doc 129: each member's stored looseness (pace, depart delays, the cap).
+				UE_LOG(LogTheatreRouteGroup, Display, TEXT("  %s: %s"), *M.DisplayName, *TheatreRouteGroup::LooseDumpText(M.View));
 			}
 			Service->RequestReadAll();
 		}));
@@ -2023,7 +2305,7 @@ void UTheatreRouteGroupService::ApplyGroupMode()
 	// owner, no double commit); deselecting down to one character gives the edit service its handles back.
 	if (UTheatreRouteEditService* Edit = UTheatreRouteEditService::Get())
 	{
-		Edit->SetHandlesSuppressed(bGroup);
+		Edit->SetHandlesSuppressed(bGroup, Selection.Members); // only the members' handles move here; any other take keeps its own (2026-11-24)
 	}
 	if (!bGroup)
 	{
@@ -3275,6 +3557,64 @@ void UTheatreRouteGroupService::ChangeLeader(const FString& NewLeaderPrim)
 		return;
 	}
 	SubmitPlanned(P.Steps, P.Label, P.Notes);
+}
+
+// ---- doc 129 "Loosen a group" -------------------------------------------------------------------------------
+
+bool UTheatreRouteGroupService::CanLoosen(FString& OutWhyNot) const
+{
+	OutWhyNot.Reset();
+	if (!IsGroupMode())
+	{
+		OutWhyNot = TEXT("select two or more characters together first");
+		return false;
+	}
+	const UTheatreRouteEditService* Edit = UTheatreRouteEditService::Get();
+	if (!Edit)
+	{
+		OutWhyNot = TEXT("the route edit service is not available");
+		return false;
+	}
+	if (bReadInFlight || ReadQueue.Num() > 0 || bAwaitingWrite || Edit->IsBusy())
+	{
+		OutWhyNot = TEXT("the characters' takes are still being read or written - try again in a moment");
+		return false;
+	}
+	return true;
+}
+
+bool UTheatreRouteGroupService::LoosenGroup(TheatreRouteGroup::ELoosenAction Action, TheatreRouteGroup::ELoosenAction* OutEffectiveAction)
+{
+	const TCHAR* ActionWord = TheatreRouteGroup::LexToString(Action);
+	const FString Names = FString::JoinBy(Members, TEXT(", "), [](const FTheatreRouteGroupMember& M) { return M.DisplayName; });
+	if (!CanEditNow(TEXT("Looseness not changed")))
+	{
+		UE_LOG(LogTheatreRouteGroup, Log, TEXT("LOOSEN %s [%s] REFUSED: %s"), ActionWord, *Names, *LastRefusal);
+		return false;
+	}
+	TheatreRouteGroup::FLoosenInput In;
+	In.Edit = RgsEditInput(*this);
+	In.bGroupMode = IsGroupMode();
+	for (const FTheatreRouteGroupMember& M : Members)
+	{
+		In.ReadErrors.Add(M.ReadError);
+	}
+	const TheatreRouteGroup::FLoosenPlan P = TheatreRouteGroup::PlanLoosen(In, Action);
+	if (!P.bOk)
+	{
+		UE_LOG(LogTheatreRouteGroup, Log, TEXT("LOOSEN %s [%s] REFUSED: %s"), ActionWord, *Names, *P.RefusedReason);
+		RefuseEdit(P.RefusedReason);
+		return false;
+	}
+	if (OutEffectiveAction)
+	{
+		*OutEffectiveAction = P.EffectiveAction;
+	}
+	UE_LOG(LogTheatreRouteGroup, Log, TEXT("LOOSEN %s [%s] leader %s: submitted %d step(s)%s%s"), ActionWord, *Names, *RgsLastSegment(Selection.Leader),
+		P.Steps.Num(), P.bMoreFellBackToLoosen ? TEXT(" (nothing stored on any member: planned as a plain loosen, sync stops)") : TEXT(""),
+		P.Notes.Num() > 0 ? *FString::Printf(TEXT(" (%s)"), *FString::Join(P.Notes, TEXT("; "))) : TEXT(""));
+	SubmitPlanned(P.Steps, P.Label, P.Notes);
+	return true;
 }
 
 // =========================================================================================================

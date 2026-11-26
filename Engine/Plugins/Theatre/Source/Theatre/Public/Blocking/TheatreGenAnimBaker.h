@@ -165,6 +165,15 @@ namespace TheatreGenAnim
 	/** True when a recorded Route fingerprint carries the sit part (";sit="). */
 	THEATRE_API bool RouteFingerprintHasSit(const FString& Fingerprint);
 
+	/** Doc 129 ("Loosen a group"): Fingerprint + ";loose=<GRouteLooseCodeVersion>" when bLoose (the take CARRIES at least one Loose value -
+	 *  a departure delay or a pace, applied or not), else Fingerprint unchanged. Appended OUTERMOST (after the sit part), so every take
+	 *  without a Loose value keeps its exact string. "loose" is a CODE key. The projection appends it when the TAKE carries a value (its
+	 *  view's "loose"), not only when the record does. */
+	THEATRE_API FString WithRouteLoosePart(const FString& Fingerprint, bool bLoose);
+
+	/** True when a recorded Route fingerprint carries the Loose part (";loose="). */
+	THEATRE_API bool RouteFingerprintHasLoose(const FString& Fingerprint);
+
 	/** CompareSolverFingerprints' answer. */
 	struct FSolverDrift
 	{

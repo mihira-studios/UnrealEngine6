@@ -274,7 +274,7 @@ namespace TheatreSceneData
 					W.Key(TEXT("type"));
 					W.String(Type);
 					W.Key(TEXT("name"));
-					W.String(Take->GetTakeName().ToString());
+					W.String(Take->GetTakeName().ToString());	 // "None" for an unnamed take, kept: 4.0.0's reader refuses "" (4.0.1)
 					W.Key(TEXT("prim"));
 					W.String(Prim);
 					W.Key(TEXT("is_camera"));

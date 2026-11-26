@@ -39,6 +39,12 @@ class IInputProcessor;
 class ULineBatchComponent;
 class UTheatreShots;
 
+namespace TheatreRouteGroup
+{
+	/** Doc 129 (declared below with the Loosen planner). */
+	enum class ELoosenAction : uint8;
+}
+
 /** The pure half of building a row: members' takes in, slot positions and the ONE batch of steps out. No world, no UObject, no Python. */
 namespace TheatreRouteGroup
 {
@@ -260,6 +266,20 @@ public:
 	bool CanChangeLeader(const FString& NewLeaderPrim, FString& OutWhyNot) const;
 	/** Re-point every row's syncs to NewLeaderPrim's marks (exact offsets). Writes only; the editor pushes the new leader with SetGroup. */
 	void ChangeLeader(const FString& NewLeaderPrim);
+
+	// ---- doc 129 "Loosen a group" (the Cast view's Loosen / more / less / clear and their console twins) ----
+	/** False + why when a press would be refused right now (not together, reads or a write still landing). No side effects: the Cast
+	 *  view greys its buttons with it (the reason in the tooltip). The planner's own refusals (a member unreadable, not a character) are
+	 *  only found by LoosenGroup. */
+	bool CanLoosen(FString& OutWhyNot) const;
+	/**
+	 * ONE press = ONE SubmitSteps batch (one Ctrl+Z) via TheatreRouteGroup::PlanLoosen, leader = the selection's leader. A plain Loosen
+	 * also sends the row sync with policy "stops" over every row - the CALLER (the editor) then switches its shell SyncPolicy to stops
+	 * (this service never owns that state). True = submitted; false = refused whole (GetLastRefusal + a toast say why). Logs one
+	 * `LOOSEN` line per press either way. "more" with nothing stored on any member is planned as a plain Loosen (python's fallback);
+	 * OutEffectiveAction (when given, and the press was submitted) reports what was planned so the caller switches the sync accordingly.
+	 */
+	bool LoosenGroup(TheatreRouteGroup::ELoosenAction Action, TheatreRouteGroup::ELoosenAction* OutEffectiveAction = nullptr);
 
 	// ---- slices 6-8 additions (NOT part of the Cast view contract above) ----
 	/** The last row edit's note - not a refusal: members a row vault left walking around, a ragged row moved alone, a link left broken on
@@ -577,4 +597,81 @@ namespace TheatreRouteGroup
 	 */
 	THEATRE_API FRowEditPlan PlanRowVault(const FRowEditInput& In, int32 RowIndex, const TArray<FString>& SuggestedObstacleByMember,
 		FVaultAcceptFn Accept, FRepinFn Repin);
+}
+
+// =====================================================================================
+// Doc 129 "Loosen a group" - the EDITOR half. The lead's rulings (2026-11-23): the director presses Loosen / more / less / clear on the
+// characters selected together; the LEADER is the clock and is never written by "loosen"; the python atomic animlib.apply_route_loosen
+// writes every member all-or-nothing, and a plain Loosen also switches the row sync to "stops" (ratified: "stops" is NOT reverted by
+// clear). Each press is ONE SubmitSteps batch = one Ctrl+Z.
+//   loosen : [animlib.apply_route_loosen(action="loosen"), animlib.apply_route_row_sync(policy="stops", every row of the membership)]
+//   more / less / clear : [animlib.apply_route_loosen(action=...)]
+// apply_route_loosen has NO take_path parameter (like apply_route_row_sync): the step carries take_paths + leader_take_path + action, and
+// UTheatreRouteEditService::SubmitSteps leaves it alone. Pure: no world, no UObject, no Python. Tested as Theatre.Route.Row.LoosenSteps.*.
+// =====================================================================================
+namespace TheatreRouteGroup
+{
+	enum class ELoosenAction : uint8
+	{
+		Loosen,
+		More,
+		Less,
+		Clear,
+	};
+
+	/** The wire word apply_route_loosen takes: "loosen" | "more" | "less" | "clear". */
+	THEATRE_API const TCHAR* LexToString(ELoosenAction Action);
+	/** Case-insensitive; "" is NOT accepted here (the console maps a bare Loosen to ELoosenAction::Loosen itself). */
+	THEATRE_API bool TryParseLoosenAction(const FString& Word, ELoosenAction& OutAction);
+
+	struct FLoosenInput
+	{
+		/** The members' reads, leader, membership (RgsEditInput's shape). Edit.Policy is ignored: a Loosen always sends "stops". */
+		FRowEditInput Edit;
+		/** Parallel to Edit.Members (may be shorter): the member's get_route_take refusal; empty = it read. */
+		TArray<FString> ReadErrors;
+		/** Two or more characters selected together (UTheatreRouteGroupService::IsGroupMode). */
+		bool bGroupMode = true;
+	};
+
+	struct FLoosenPlan
+	{
+		/** False = RefusedReason and no Steps (the whole press is refused, never partial). */
+		bool bOk = false;
+		FString RefusedReason;
+		/** Not refusals (e.g. "no row to tie, so no sync step was sent"). */
+		TArray<FString> Notes;
+		TArray<FTheatreRouteEditStep> Steps;
+		/** The undo step's name. */
+		FString Label;
+		/** What was actually planned: the requested action, except More with nothing stored on any member = Loosen (python's fallback). */
+		ELoosenAction EffectiveAction = ELoosenAction::Loosen;
+		/** True when More was planned as a plain Loosen (two steps; the caller must also switch the shell's sync to "stops"). */
+		bool bMoreFellBackToLoosen = false;
+	};
+
+	/**
+	 * ONE batch for one press. Refused as a whole when not in group mode (fewer than two members), no leader, or any member has no Route
+	 * take / could not be read / is not read yet / is not a character - one sentence naming everyone. The first step's take_paths lists
+	 * EVERY member (the leader first, then member order: more / less / clear include the leader's own stored values; "loosen" never
+	 * writes it - python's rule) and leader_take_path names the clock. Loosen then appends apply_route_row_sync (leader_take_path, rows =
+	 * every row of the membership re-applied via the shared row-edit rule, policy "stops"), nothing when no row has a follower.
+	 */
+	THEATRE_API FLoosenPlan PlanLoosen(const FLoosenInput& In, ELoosenAction Action);
+
+	// ---- text (pure, tested): the lane chips, the header's one summary line, Row.Dump ----
+
+	/** "pace -3 %" (sign always shown, trailing .0 dropped); empty when the take stores no pace. */
+	THEATRE_API FString LoosePaceChip(const FTheatreRouteLooseView& Loose);
+	/** "leaves +0.25 s": the START mark's stored delay (marks[0]); empty when none. */
+	THEATRE_API FString LooseStartDelayChip(const FTheatreRouteTakeView& View);
+	/** Every stored delay, START first as "leaves +0.30 s", the rest "leaves +0.30 s at m004" in mark-name order. */
+	THEATRE_API TArray<FString> LooseDelayParts(const FTheatreRouteTakeView& View);
+	/**
+	 * The header's one line. Leader carries values: "Manny3 leads and is loosened (leaves +0.30 s, pace -4 %): the group moves with it."
+	 * Else "Loose: 3 of 4 - leader Manny1 is the clock" (non-leader members carrying a pace or a delay, of ALL members).
+	 */
+	THEATRE_API FString LooseSummaryLine(const TArray<FRowEditMember>& Members, int32 LeaderIndex);
+	/** Row.Dump's per-member text: "loose: pace -3 %, leaves +0.25 s, cap 0.80 s" or "loose: none". */
+	THEATRE_API FString LooseDumpText(const FTheatreRouteTakeView& View);
 }

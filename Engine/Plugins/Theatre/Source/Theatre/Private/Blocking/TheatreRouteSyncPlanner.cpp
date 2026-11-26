@@ -43,6 +43,44 @@ namespace TheatreRouteSyncPlanner
 		F.MarkWaypointIndex = Route.Solve.MarkWaypointIndex;
 		F.MaxWalkableRadiusCm = Route.Solve.MaxWalkableRadiusCm;
 		F.Params = Route.Solve.Params;
+
+		// ---- Doc 129 ("Loosen a group"): what the reference solve removes. The Loose part of each hold is measured on the timing plan itself
+		// (the same marks re-planned WITHOUT the Loose delays), never subtracted by hand: a STOP whose beats add no time keeps its epsilon
+		// hold, so the reference stops there exactly as the take would with no delay. Pace: the stock table the solve's was paced from.
+		// A take without a Loose value sets nothing here (no second plan): the re-time is then bit for bit what it was.
+		double MaxDelaySeconds = 0.0;
+		bool bAnyDelay = false;
+		for (int32 I = 0; I < N && I < Timing.Num(); ++I)
+		{
+			if (Timing[I].LooseDepartureSeconds > 0.0)
+			{
+				bAnyDelay = true;
+				MaxDelaySeconds = FMath::Max(MaxDelaySeconds, Timing[I].LooseDepartureSeconds);
+			}
+		}
+		if (bAnyDelay)
+		{
+			TArray<TheatreRouteTiming::FMarkInput> Unloosened = Timing;
+			for (TheatreRouteTiming::FMarkInput& M : Unloosened)
+			{
+				M.DepartureHoldSeconds = FMath::Max(0.0, M.DepartureHoldSeconds - M.LooseDepartureSeconds);
+				M.LooseDepartureSeconds = 0.0;
+			}
+			const TheatreRouteTiming::FTakePlan RefPlan = TheatreRouteTiming::PlanTake(Unloosened, TimingOptions);
+			F.LooseDelaySeconds.Init(0.0, N);
+			for (int32 I = 0; I < N; ++I)
+			{
+				if (Plan.Marks.IsValidIndex(I) && RefPlan.Marks.IsValidIndex(I))
+				{
+					F.LooseDelaySeconds[I] = FMath::Max(0.0, Plan.Marks[I].SolverHoldSeconds - RefPlan.Marks[I].SolverHoldSeconds);
+				}
+			}
+		}
+		F.StockGaits = Route.Solve.StockGaits;
+		if (F.IsLoosened())
+		{
+			F.LooseCapSeconds = TheatreRouteSync::LooseCapSeconds(MaxDelaySeconds, Route.Solve.PacePercent.Get(0.0));
+		}
 		for (const TheatreGenAnimSolver::FMarkResult& M : Route.Solve.Solved.Marks)
 		{
 			Out.ArrivalSeconds.Add(M.ArrivalTimeSec);
@@ -63,6 +101,14 @@ namespace TheatreRouteSyncPlanner
 			if (Over.ElasticSlackSeconds.IsValidIndex(I) && Fed.TimingMarks.IsValidIndex(I))
 			{
 				Fed.TimingMarks[I].ElasticSlackSeconds = Over.ElasticSlackSeconds[I];
+			}
+			// Doc 129 leader-departure rule: the Loose delay this synced STOP still needs (a cut <= 0, never below the delay itself).
+			if (Over.LooseDelayAdjustSeconds.IsValidIndex(I) && Over.LooseDelayAdjustSeconds[I] != 0.0 && Fed.TimingMarks.IsValidIndex(I))
+			{
+				TheatreRouteTiming::FMarkInput& TM = Fed.TimingMarks[I];
+				const double Cut = FMath::Max(Over.LooseDelayAdjustSeconds[I], -TM.LooseDepartureSeconds);
+				TM.DepartureHoldSeconds = FMath::Max(0.0, TM.DepartureHoldSeconds + Cut);
+				TM.LooseDepartureSeconds += Cut;
 			}
 		}
 		return Fed;

@@ -6,11 +6,14 @@
 
 #include "CoreMinimal.h"
 #include "EditorSubsystem.h"
+#include "Containers/Ticker.h"
 #include "TheatreAssetDefinition.h"
 #include "TheatreBlockoutKit.h"
 #include "TheatreAssetLibrarySubsystem.generated.h"
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FAssetSelectionListChangedDelegate, TArray<TSharedPtr<struct FTheatreAssetDefinition>> /*Asset*/);
+
+class FTheatreThumbnailCache;
 
 
 UCLASS()
@@ -23,7 +26,35 @@ public:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
+	/**
+	 * Refresh the catalog listing. CACHE FIRST: installs theatre_py's last cached listing at once (no network,
+	 * no T:), then starts a background fetch and polls it from an FTSTicker; the fresh listing replaces the shown
+	 * one only if it differs (hash of its JSON), so an unchanged refresh rebuilds nothing.
+	 *
+	 * Falls back to the old synchronous fetch_assets when theatre_py lacks fetch_assets_cached / _begin (an older
+	 * theatre_py: the dispatch raises "unknown command"). A call while a background fetch is running is ignored.
+	 * Also forgets every loaded thumbnail, so the refresh button re-reads changed PNGs.
+	 */
 	void RebuildAssetLibrary();
+
+	/** True while a background listing fetch is being polled. */
+	bool IsCatalogRefreshInFlight() const { return FetchPollHandle.IsValid(); }
+
+	/** The last refresh's failure, one line; empty after a successful refresh. Shown by the shelf as a notice. */
+	const FString& GetLastCatalogRefreshError() const { return LastCatalogRefreshError; }
+
+	/** True once any listing (cached or fetched) has been installed this session. */
+	bool HasCatalogListing() const { return bHasInstalledListing; }
+
+	/**
+	 * Absolute thumbnail PNG path for a CATALOG row: Asset.ThumbnailPath when theatre_py sent it, else the path
+	 * the shelf always derived (GetAssetPath's directory + DisplayName.png) - a Python call, made once per asset
+	 * and memoized, and only when a tile for it is generated. Empty for a row with no DisplayName.
+	 */
+	FString ResolveThumbnailPath(const FTheatreAsset& Asset);
+
+	/** Streams catalog thumbnails (see FTheatreThumbnailCache). Null before Initialize / after Deinitialize. */
+	TSharedPtr<FTheatreThumbnailCache, ESPMode::ThreadSafe> GetThumbnailCache() const { return ThumbnailCache; }
 
 	TArray<FTheatreAssetType> GetProjectAssets() const { return ProjectAssetList; }
 
@@ -80,6 +111,23 @@ protected:
 	/** Rebuilds AssetTypes/AssetCategories from ProjectAssetList. Shared by the rebuild and the test seam. */
 	void RebuildDerivedCatalogIndices();
 
+	/** The pre-cache path, verbatim: synchronous fetch_assets on the game thread. Older theatre_py only. */
+	void RebuildAssetLibrarySync();
+
+	/** Cached listing + background fetch. False when theatre_py lacks the commands (caller falls back to sync). */
+	bool TryBeginCachedRefresh();
+
+	/** Replace ProjectAssetList, rebuild the indices from EMPTY, broadcast OnAssetsListUpdated. */
+	void InstallListing(TArray<FTheatreAssetType>&& Types, uint64 Hash);
+
+	/** FTSTicker callback: one fetch_assets_poll. Returns false (ticker removed) when the fetch is over. */
+	bool PollCatalogFetch(float DeltaTime);
+
+	/** End a background fetch with an error: keep the shown list, log, surface the notice. */
+	void FailCatalogFetch(const FString& Error);
+
+	void StopCatalogFetchPolling();
+
 protected:
 
 	// There is no GlobalAssetList counterpart: global assets were never populated (the list was only
@@ -118,4 +166,22 @@ protected:
 private:
 	
 	FSimpleDelegate OnAssetsListUpdated;	
+
+	/** Whether theatre_py has the cache-first listing commands. Learned on the first refresh, kept for the session. */
+	enum class EAsyncListingSupport : uint8 { Unknown, Supported, Unsupported };
+	EAsyncListingSupport AsyncListingSupport = EAsyncListingSupport::Unknown;
+
+	FTSTicker::FDelegateHandle FetchPollHandle;
+	double FetchBeganSeconds = 0.0;
+
+	uint64 InstalledListingHash = 0;
+	bool bHasInstalledListing = false;
+
+	FString LastCatalogRefreshError;
+
+	/** Category|Type|DisplayName -> derived thumbnail path, for rows from an older theatre_py (no ThumbnailPath). */
+	TMap<FString, FString> LegacyThumbnailPaths;
+
+	/** Owns the catalog thumbnail textures (FGCObject, never AddToRoot). Kit thumbnails stay in KitThumbnails. */
+	TSharedPtr<FTheatreThumbnailCache, ESPMode::ThreadSafe> ThumbnailCache;
 };

@@ -224,6 +224,26 @@ TArray<FString> STheatreBlockingCastView::GetLanes()
 	return Lanes;
 }
 
+TArray<FString> STheatreBlockingCastView::GetVisibleLanes()
+{
+	const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+	if (Mode && Mode->GetState().IsGroup() && !Mode->GetState().bCastShowAll)
+	{
+		const FTheatreBlockingShellState& State = Mode->GetState();
+		TArray<FString> Lanes;
+		if (State.SelectedGroup.Contains(State.GroupLeader))
+		{
+			Lanes.Add(State.GroupLeader);
+		}
+		for (const FString& Prim : State.SelectedGroup)
+		{
+			Lanes.AddUnique(Prim);
+		}
+		return Lanes;
+	}
+	return GetLanes();
+}
+
 const FTheatreRouteMarkView* STheatreBlockingCastView::FindPreviewMark(const FString& TakePath, const FString& MarkName)
 {
 	const UTheatreRouteEditService* Edit = UTheatreRouteEditService::Get();
@@ -244,7 +264,7 @@ void STheatreBlockingCastView::Rebuild()
 	SpacingBox.Reset();
 	TravelBox.Reset();
 
-	const TArray<FString> Lanes = GetLanes();
+	const TArray<FString> Lanes = GetVisibleLanes();
 	const FTheatreBlockingShellState& State = Mode->GetState();
 	const UTheatreRouteGroupService* Group = UTheatreRouteGroupService::Get();
 
@@ -649,7 +669,8 @@ TSharedRef<SWidget> STheatreBlockingCastView::MakeTogetherHeader()
 			}, Group != nullptr, bArmed)
 	];
 	TSharedRef<SVerticalBox> Header = SNew(SVerticalBox)
-		+ SVerticalBox::Slot().AutoHeight()[ Line1 ];
+		+ SVerticalBox::Slot().AutoHeight()[ Line1 ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.f, 2.f, 0.f, 0.f))[ MakeLoosenBar() ];
 
 	// What "Together" means for THIS selection (lead 2026-10-25: "what if i pick up paler and scaler?") - never silent. Tray round 2 (lead:
 	// "too verbose"; the old lines repeated the tie text three times): ONE short line ("+ Row will tie paler_1 to scaler_1" amber, "already
@@ -737,6 +758,102 @@ TSharedRef<SWidget> STheatreBlockingCastView::MakeTogetherHeader()
 		[
 			Header
 		];
+}
+
+// =========================================================================================================
+// Loosen a group (doc 129): the header's buttons and its one summary line
+// =========================================================================================================
+
+TSharedRef<SWidget> STheatreBlockingCastView::MakeLoosenBar()
+{
+	const FTheatreBlockingMode* Mode = FTheatreBlockingMode::Get();
+	const UTheatreRouteGroupService* Group = UTheatreRouteGroupService::Get();
+	if (!Mode)
+	{
+		return SNullWidget::NullWidget;
+	}
+	const FTheatreBlockingShellState& State = Mode->GetState();
+
+	FString WhyNot;
+	const bool bCan = Group && Group->CanLoosen(WhyNot);
+	// A greyed button says why in its tooltip (a read or write still landing, or not together).
+	auto Tip = [&WhyNot, bCan](const FText& Base)
+	{
+		return bCan ? Base : FText::Format(LOCTEXT("LoosenGreyTip", "{0}\nNot now: {1}."), Base, FText::FromString(WhyNot));
+	};
+	auto Press = [](TheatreRouteGroup::ELoosenAction Action)
+	{
+		return [Action]()
+		{
+			if (FTheatreBlockingMode* M = FTheatreBlockingMode::Get())
+			{
+				M->LoosenGroup(Action);
+			}
+		};
+	};
+
+	TSharedRef<SWrapBox> Line = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(6.f, 4.f));
+	Line->AddSlot().VAlign(VAlign_Center)
+	[
+		MakePill(LOCTEXT("LoosenPill", "Loosen"),
+			Tip(LOCTEXT("LoosenTip", "Fills only blanks, at the base level (no stored level). Never touches the leader. Switches the sync to stops and goal. One Ctrl+Z.")),
+			Press(TheatreRouteGroup::ELoosenAction::Loosen), bCan)
+	];
+	Line->AddSlot().VAlign(VAlign_Center)
+	[
+		MakePill(LOCTEXT("LoosenMorePill", "more"),
+			Tip(LOCTEXT("LoosenMoreTip", "Loosen a step more (the leader's own stored values move too, if it has any). One Ctrl+Z.")),
+			Press(TheatreRouteGroup::ELoosenAction::More), bCan)
+	];
+	Line->AddSlot().VAlign(VAlign_Center)
+	[
+		MakePill(LOCTEXT("LoosenLessPill", "less"),
+			Tip(LOCTEXT("LoosenLessTip", "Loosen a step less (the leader's own stored values move too, if it has any). One Ctrl+Z.")),
+			Press(TheatreRouteGroup::ELoosenAction::Less), bCan)
+	];
+	Line->AddSlot().VAlign(VAlign_Center)
+	[
+		MakePill(LOCTEXT("LoosenClearPill", "clear"),
+			Tip(LOCTEXT("LoosenClearTip", "Remove the stored pace and start delays. The sync stays as it is (stops and goal). One Ctrl+Z.")),
+			Press(TheatreRouteGroup::ELoosenAction::Clear), bCan, false, true)
+	];
+	Line->AddSlot().VAlign(VAlign_Center).Padding(FMargin(6.f, 0.f, 0.f, 0.f))
+	[
+		MakePill(LOCTEXT("ShowAllPill", "Show all"),
+			LOCTEXT("ShowAllTip", "On: list the whole cast. Off: list only the characters together."),
+			[bShowAll = State.bCastShowAll]()
+			{
+				if (FTheatreBlockingMode* M = FTheatreBlockingMode::Get())
+				{
+					M->SetCastShowAll(!bShowAll);
+				}
+			}, true, State.bCastShowAll)
+	];
+
+	// The one summary line: how many of the others are loose, or - when the leader itself carries values - that the whole row moves with it.
+	if (Group)
+	{
+		TArray<TheatreRouteGroup::FRowEditMember> Rows;
+		for (const FTheatreRouteGroupMember& M : Group->GetMembers())
+		{
+			TheatreRouteGroup::FRowEditMember Row;
+			Row.DisplayName = M.DisplayName;
+			if (M.View.bValid)
+			{
+				Row.View = M.View;
+			}
+			Rows.Add(MoveTemp(Row));
+		}
+		const int32 Leader = Group->GetMembers().IndexOfByPredicate([&State](const FTheatreRouteGroupMember& M) { return M.PrimPath == State.GroupLeader; });
+		Line->AddSlot().VAlign(VAlign_Center).Padding(FMargin(6.f, 0.f, 0.f, 0.f))
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(TheatreRouteGroup::LooseSummaryLine(Rows, Leader)))
+			.Font(CastFont(TEXT("Theatre.Font.Small")))
+			.ColorAndOpacity(CastColour(TEXT("Theatre.Colours.TextSecondary")))
+		];
+	}
+	return Line;
 }
 
 // =========================================================================================================
@@ -1033,6 +1150,27 @@ TSharedRef<SWidget> STheatreBlockingCastView::MakeLaneHeader(const FString& Prim
 		}
 	}
 
+	// Doc 129: this take's stored looseness as small chips under the name ("pace -3 %", "leaves +0.25 s"); nothing when it has none.
+	FString LooseChips;
+	if (const UTheatreRouteGroupService* LooseGroup = UTheatreRouteGroupService::Get())
+	{
+		if (const FTheatreRouteGroupMember* Read = LooseGroup->FindRead(Prim); Read && Read->View.bValid)
+		{
+			TArray<FString> Chips;
+			const FString Pace = TheatreRouteGroup::LoosePaceChip(Read->View.Loose);
+			const FString Leaves = TheatreRouteGroup::LooseStartDelayChip(Read->View);
+			if (!Pace.IsEmpty())
+			{
+				Chips.Add(Pace);
+			}
+			if (!Leaves.IsEmpty())
+			{
+				Chips.Add(Leaves);
+			}
+			LooseChips = FString::Join(Chips, TEXT("  "));
+		}
+	}
+
 	return SNew(SBox)
 		.HeightOverride(CastCellHeight)
 		[
@@ -1103,6 +1241,15 @@ TSharedRef<SWidget> STheatreBlockingCastView::MakeLaneHeader(const FString& Prim
 							.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
 							.Font(CastFont(TEXT("Theatre.Font.Small")))
 							.ColorAndOpacity(FSlateColor(TieColour.Get(FLinearColor::White)))
+						]
+						+ SVerticalBox::Slot().AutoHeight()
+						[
+							SNew(STextBlock)
+							.Visibility(LooseChips.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible)
+							.Text(FText::FromString(LooseChips))
+							.ToolTipText(LOCTEXT("LooseChipsTip", "This character's stored looseness: a pace faster (+) or slower (-) than natural (pace +3 % walks 3 % faster, pace -3 % walks 3 % slower), and how long it leaves after the leader's clock."))
+							.Font(CastFont(TEXT("Theatre.Font.Small")))
+							.ColorAndOpacity(CastColour(TEXT("Theatre.Colours.Warning")))
 						]
 					]
 				]

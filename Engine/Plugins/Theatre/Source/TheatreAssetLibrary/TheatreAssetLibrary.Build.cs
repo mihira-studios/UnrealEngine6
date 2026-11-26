@@ -27,6 +27,8 @@ public class TheatreAssetLibrary : ModuleRules
 			new string[]
 			{
 				"Core",
+				// Public: TheatreAssetGenerate.h (public) includes Dom/JsonObject.h.
+				"Json",
 				// ... add other public dependencies that you statically link with here ...
 			}
 			);
@@ -64,6 +66,8 @@ public class TheatreAssetLibrary : ModuleRules
 				"HTTP",
 				"TheatreSlateStyle",
 				"StatusBar",
+				"ImageCore",           // FImage: thumbnail decode + downscale on a worker (FTheatreThumbnailCache)
+				"ImageWrapper",        // IImageWrapperModule: loaded on the game thread before any worker decodes
 			}
 			);
 		

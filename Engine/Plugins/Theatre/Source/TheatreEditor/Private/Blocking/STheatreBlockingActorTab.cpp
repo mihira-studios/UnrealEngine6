@@ -635,6 +635,7 @@ void STheatreBlockingActorTab::Rebuild()
 		{
 			Body->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ MakeHoldsLine().ToSharedRef() ];
 			Body->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ MakeArmsRow(V) ];
+			Body->AddSlot().AutoHeight().Padding(FMargin(0.f, 4.f, 0.f, 0.f))[ MakeLooseRow(V) ]; // doc 129: Pace %
 		}
 		else if (V.Body == TEXT("camera"))
 		{
@@ -1239,8 +1240,9 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 		Stop.Action = [this, MarkName]() { SetEndBehavior(MarkName, FString()); };
 		EndItems.Add(MoveTemp(Stop));
 		FMenuItem Walk;
-		Walk.Label = LOCTEXT("EndWalkOn", "Walk on");
-		Walk.Tooltip = LOCTEXT("EndWalkOnTip", "The character keeps walking past this mark. Refused while the mark has beats.");
+		// 2026-11-20: the Route bake refuses a walk-on last mark (the solver always stops on it) - say so here, as the prop's does.
+		Walk.Label = LOCTEXT("EndWalkOn", "Walk on  (won't record yet)");
+		Walk.Tooltip = LOCTEXT("EndWalkOnTip", "The character keeps walking past this mark. Stored, but Play / Record refuse it for now: the bake always stops on the last mark. Refused while the mark has beats.");
 		Walk.bChecked = Mark.EndBehavior == TEXT("walkOn");
 		Walk.Action = [this, MarkName]() { SetEndBehavior(MarkName, TEXT("walkOn")); };
 		EndItems.Add(MoveTemp(Walk));
@@ -1290,6 +1292,7 @@ TSharedRef<SWidget> STheatreBlockingActorTab::MakeMarkCard(const FTheatreRouteTa
 				MoveTemp(LeaveItems), true, false)
 		];
 	}
+	AddLooseDelaySlot(V, Mark, Buttons); // doc 129: "leaves +x.xx s" on START and every STOP card
 	// Doc 94 S5: "Arrive with" (every non-START mark) + its short status + the leader-side note, in the same compact row.
 	AddSyncItems(Mark, Buttons);
 

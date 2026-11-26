@@ -99,7 +99,7 @@ namespace TheatreSceneData
 				return false;
 			}
 			Out.Id = GuidOf(StringField(Obj, TEXT("id")));
-			Out.Name = StringField(Obj, TEXT("name"));
+			Out.Name = TakeNameFromStored(StringField(Obj, TEXT("name")));	 // the stored "None" of an unnamed take reads as empty
 			Out.File = ResolveSequencePath(SequenceDir, StringField(Obj, TEXT("file")));
 			Out.bFileExists = BoolField(Obj, TEXT("file_exists"));
 			Out.bActive = BoolField(Obj, TEXT("active"));
@@ -253,6 +253,11 @@ namespace TheatreSceneData
 		FPaths::NormalizeFilename(Out);
 		FPaths::CollapseRelativeDirectories(Out);
 		return Out.ToLower();
+	}
+
+	FString TakeNameFromStored(const FString& Stored)
+	{
+		return Stored.Equals(TEXT("None"), ESearchCase::IgnoreCase) ? FString() : Stored;
 	}
 
 	bool ParseSceneData(const FJsonObject& Root, FSceneData& Out, FString& OutError)
@@ -526,7 +531,7 @@ namespace TheatreSceneData
 		{
 			if (!Usd.ContainsByPredicate([&Old](const FShotModel& M) { return M.Name == Old.Name; }))
 			{
-				Out.Add({Old.Name, TEXT("shot"), TEXT("not in the sequence"), TEXT("present")});
+				Out.Add({Old.Name, TEXT("shot"), TEXT("not in the sequence"), TEXT("present"), /*bUassetOnly*/ true});
 			}
 		}
 		for (const FShotModel& New : Usd)
@@ -568,7 +573,7 @@ namespace TheatreSceneData
 				}
 				if (OnlyUsd.Num() > 0 || OnlyOld.Num() > 0)
 				{
-					Out.Add({New.Name, TEXT("prims in the shot"), JoinOrDash(OnlyUsd), JoinOrDash(OnlyOld)});
+					Out.Add({New.Name, TEXT("prims in the shot"), JoinOrDash(OnlyUsd), JoinOrDash(OnlyOld), /*bUassetOnly*/ OnlyOld.Num() > 0});
 				}
 			}
 
@@ -612,7 +617,7 @@ namespace TheatreSceneData
 			});
 			Match([](const FTheatreSceneDataTake& A, const FTakeSnapshot& B)
 			{
-				return A.Prim == B.Prim && A.Type == B.Type && A.Name == B.Name;
+				return A.Prim == B.Prim && A.Type == B.Type && TakeNameFromStored(A.Name) == TakeNameFromStored(B.Name);
 			});
 			// Stable report order: matched pairs in USD order (the keys point into New.Takes, so address order is its order).
 			Pairs.Sort([](const TPair<const FTheatreSceneDataTake*, const FTakeSnapshot*>& A, const TPair<const FTheatreSceneDataTake*, const FTakeSnapshot*>& B)
@@ -624,7 +629,7 @@ namespace TheatreSceneData
 				const FTheatreSceneDataTake& A = *Pair.Key;
 				const FTakeSnapshot& B = *Pair.Value;
 				const FString Label = DescribeTake(A.Type, A.Prim, A.Name);
-				if (A.Name != B.Name)
+				if (TakeNameFromStored(A.Name) != TakeNameFromStored(B.Name))	 // "None" == "" (4.0.1)
 				{
 					Out.Add({New.Name, Label + TEXT(": name"), A.Name, B.Name});
 				}
@@ -648,7 +653,7 @@ namespace TheatreSceneData
 			}
 			for (const FTakeSnapshot* Take : OldTakes)
 			{
-				Out.Add({New.Name, DescribeTake(Take->Type, Take->Prim, Take->Name), TEXT("not in the scene data"), TEXT("present")});
+				Out.Add({New.Name, DescribeTake(Take->Type, Take->Prim, Take->Name), TEXT("not in the scene data"), TEXT("present"), /*bUassetOnly*/ true});
 			}
 		}
 		return Out;

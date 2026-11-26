@@ -63,6 +63,13 @@ namespace TheatreShotSim
 	 *  GenAnim take never carry the key and never flip. Bump it whenever the re-time's semantics change. */
 	inline constexpr const TCHAR* GRouteSyncCodeVersion = TEXT("route-sync/1 2026-10-24");
 
+	/** Doc 129 ("Loosen a group"): the HAND-BUMPED code version of the Loose values' semantics - the departure delay stood after a mark's
+	 *  beats, the paced gait table, and the loose sync allowance inside the arrive-with re-time (reference solve, carried + clamped cap).
+	 *  Printed as ";loose=<this>" ONLY into the fingerprints of takes that CARRY a Loose value (TheatreGenAnim::WithRouteLoosePart),
+	 *  appended OUTERMOST (after the sit part); "loose" is a CODE key in CompareSolverFingerprints. Every other take - and every GenAnim
+	 *  take - never carries it, so neither this addition nor a later bump flips them. Bump it whenever those semantics change. */
+	inline constexpr const TCHAR* GRouteLooseCodeVersion = TEXT("route-loose/2 2026-11-23");
+
 	/** Doc 95: the HAND-BUMPED code version of the directed-contact bake (paired beats). Printed as ";pair=<this>;pairs=<md5 of the
 	 *  parsed beat_clips.json pairs section>" ONLY into the fingerprints of takes that baked a paired beat (TheatreGenAnim::
 	 *  WithRoutePairsPart). "pair" is a CODE key, "pairs" a settings key (a catalogue edit reads "solver settings changed (pairs)").
@@ -99,7 +106,7 @@ namespace TheatreShotSim
 	 *  (TheatreGenAnim::WithRouteUpperPart), appended LAST (after the stride part); "upper" is a CODE key, "upperclips" a settings key.
 	 *  Every other take - and every GenAnim take - never carries either, so neither this addition nor a later bump flips them. A take that
 	 *  HAS items / a perform beat but whose record LACKS the key (an older build ignored them) reads BAKE CODE CHANGED by the code-key rule. */
-	inline constexpr const TCHAR* GRouteUpperCodeVersion = TEXT("route-upper/5 2026-11-11"); // /2: additive slot; /3: support-hand orientation from the prop; /4: grip into UE's bone frame; /5: support goal corrected for the sim->visible retarget
+	inline constexpr const TCHAR* GRouteUpperCodeVersion = TEXT("route-upper/6 2026-11-20"); // /2: additive slot; /3: support-hand orientation from the prop; /4: grip into UE's bone frame; /5: support goal corrected for the sim->visible retarget; /6: a stance from the shot start / to the take end is held through the recording's edges (HoldOpenStanceEdges)
 
 	/** Fall v1 (stays down, 2026-11-11): the HAND-BUMPED code version of the Route fall - the ragdoll started on the fall beat's start
 	 *  (no clip, the motion it had handed to the bodies) and recorded to the end of the take. Printed as ";fall=<this>" ONLY into the

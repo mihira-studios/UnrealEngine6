@@ -304,6 +304,10 @@ proper backwards compatibility for all usds generated, esp for stuff like choreo
   **`carry` is held back** (lead 2026-11-19, until visual sign-off): it has no stance clip, so motion matching's unarmed arms get
   both hands IK'd onto the weapon (warped). Not offered by the tray or the skill (the agent's default stance is `hip`); still
   read and baked, so takes that already have one keep playing. Re-enable = add it back to `OFFERED_STANCES` + the skill.
+  **Open stance edges are held** (2026-11-20, unbuilt; `TheatreUpperBody::HoldOpenStanceEdges`, `route-upper/6`): a stance from the
+  shot start (no mark, start <= 0) starts at the recording's first second with no blend-in, and one that runs to the take end lasts
+  to the hard cap with no blend-out - before, the gun hold blended to the plain walk / idle on the shot's first and last 0.25 s.
+  Bake only: the resolved times (preview, Python) are unchanged. Stance takes read BAKE CODE CHANGED until re-recorded.
 
 ### Route takes and the Route bake
 
@@ -386,7 +390,9 @@ crossing lines pass through each other (the clearance check, `TheatreRouteCleara
   time on a follower never flexes, so it would switch its sync off), + Beat (idle only; elastic on followers optional), accept vault
   (per member through the shared `ComputeSuggestedPassAccept`; misses listed), change leader (a star only; offsets re-expressed).
 - **"Move together while selected", no stored group** (lead's pick): with the same characters selected, dragging one row mark moves
-  the row; with one selected, its marks are its own. Rows, leader, sync choice and spacing are shell-state UI only
+  the row; with one selected, its marks are its own. Only the MEMBERS' handles move to the group service; a tab outside the group (a camera,
+  an unticked character) keeps its own ghosts (2026-11-24, unbuilt: a remembered pair restored on Enter - the together selection is kept
+  per scene + shot NAME in `Saved/Config/TheatreBlockingCast.ini`, so it survives a wiped and rebuilt sc_02 - hid every take's handles). Rows, leader, sync choice and spacing are shell-state UI only
   (`FTheatreBlockingShellState`: `SelectedGroup`, `GroupLeader`, `SyncPolicy`, `RowSpacingCm`).
 - **Sync choice every / stops** (lead: *"both 1 and 2; this is the director's choice"*; default every mark is the main agent's call):
   re-applied by EVERY group edit, in Python, as the batch's last step: `animlib.apply_route_row_sync` (in `_MANUAL_CMDS`, no proposal
@@ -407,6 +413,27 @@ crossing lines pass through each other (the clearance check, `TheatreRouteCleara
   `INPUT_CHANGED`. The **fingerprint** gets `;sync=<GRouteSyncCodeVersion>` (`route-sync/1 2026-10-24`, hand-bumped in
   `TheatreShotSimCommon.h`) ONLY on takes that baked at least one Arrive-with mark; `sync` is a CODE key, so bumping it reads those
   takes BAKE CODE CHANGED and nothing else. Unsynced Route takes and GenAnim are untouched.
+- **Loosen** (cast-view header, 2+ together; design doc 129, lead ratified 2026-11-23; ALL UNBUILT at the time of writing): breaks the
+  "marching band". Two optional attributes, additive, no schema / scene-format bump, absent = byte-identical:
+  `theatre:route:loose:departDelaySeconds` on a START / STOP mark spec (s, 0 < v <= 3, step 0.01; "leaves +x s" after its beats and any
+  elastic slack, a plain hold; never on PASS / GOAL or a one-mark take's START - ignored with `LOOSE_DELAY_IGNORED`) and
+  `theatre:route:loose:pacePercent` on the take (%, -15..15, step 0.1, + = faster; scales each gait's cruise inside its own band, band
+  edges unscaled, sprint never above stock; no effect on a leg with an authored travel time). 0 is never written. INVALID:
+  `LOOSE_VALUE_RANGE`, `LOOSE_DELAY_WITH_PRESHOT`. **Loosen fills blanks only** (ranked + jittered from sha256 of takeId + mark name:
+  delays 0-0.5 s, pace +/-5 %), never writes the leader (the group's clock), and switches the sync to "stops"; **more / less** = x / ÷1.5
+  on every value incl. the leader's (less drops delay < 0.15 s and |pace| < 1.5 %; stale delays are removed); **clear** removes all;
+  "stops" is never reverted. Each press = one batch, one Ctrl+Z: `animlib.apply_route_loosen` (+ `apply_route_row_sync` stops for plain
+  Loosen; "more" with nothing stored acts as Loosen). Agent path: `querylib.plan_route_loosen` then `propose_set_route_loose` in one
+  `propose_ops` batch. **Re-time** (`TheatreRouteSync::RetimeForSyncs`, the one function for preview and bake): follower target = leader
+  arrival + offset + allowance A; A carried across synced marks = own lateness vs a reference solve (no delays, stock gaits),
+  hard-clamped (beyond 1 us) to cap = biggest applied delay + 10 s x |pace|/100. **Leader departure** (lead 2026-11-23, "go with leader departure"): a synced STOP's delay d counts from the LEADER's departure - arriving A late, the follower keeps clamp(d - A, 0, d) (never more: no extra wait); before, every stop's delay piled up past the cap and leg 2 was re-timed faster (sh008: a -3.9 % follower walked 3 % faster than its leader). Re-time `LooseDelayAdjustSeconds` -> preview override -> fed timing marks; preview `loose_depart_adjust_seconds`, log `... | leaves after the leader: delay cut`. Absolute rule: a loosened leader moves the group with it. Preview
+  JSON `marks[].sync` gains `loose_natural_seconds`, `loose_allowance_seconds`, `loose_capped`, `loose_cap_seconds` (`target_seconds`
+  includes A); bake log key `LOOSE SYNC`. Fingerprint `;loose=route-loose/2 2026-11-23` (/2 = leader departure) (CODE key `loose`, outermost, only on takes
+  carrying a value); values enter the input hash through the normal spec walk, no new sync token. Cast view shows only the selected
+  characters while 2+ are together ("Show all" toggles). Tray: take-row Pace %, "leaves +x s" on START / STOP cards. Console:
+  `Theatre.Blocking.Group.Loosen [more|less|clear]`, `.Group.ShowAll 0|1`, `Theatre.Blocking.Loose.Pace <name> <percent|off>`,
+  `.Loose.Delay <name> <mark> <seconds|off>`; `Theatre.Route.Row.Dump` prints pace / delays / cap. Check: `.crew/scripts/loose_check.py`
+  (setup / group / snapshot / measure; stride-phase drift >= 0.15 cycle with a baseline control).
 - **Console**: `Theatre.Blocking.Group.Set <name|prim|all> ...` (first named leads), `.Clear`, `.Leader <name>`, `.Sync every|stops`,
   `.Spacing <cm>`; `Theatre.Route.Row.Arm [0|1]`, `.BuildAt <x> <y> <z>`, `.Dump` (prints each row's index), `.Delete <row>`,
   `.ReLay <row>`, `.Gait <row> <auto|walk|run|sprint>`, `.Travel <row> <seconds|clear>`, `.Beat <row> <kind> <dur> [elastic]`,
@@ -527,7 +554,10 @@ Design: docs 89 (+ its "Lead rulings" block) and 89a; code `TheatreRouteCrossing
   `.crew/RUNSHEET-2026-10-12.md` block 1 with `Theatre.GenAnim.Bake.LegacyRange 1` before the Bake line, then
   `py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py"`. The per-step root CSV must be byte-identical
   to **md5 `5bc2920f`** (lead ACCEPTED 2026-11-04 after the doc 104 stop-decel change; replaces `a0384c7a`, which replaced `5ec6733d`). Any work that must not change GenAnim proves it here.
-- **Test shot** for everything else: cor **`sc_02` sh002** (fresh when chosen), set in ONE place,
+- **The gate's scene no longer lives at cor sc_02** (2026-11-23: the lead cleared sc_02 and rebuilds it with one shot). The
+  gate's data (old sc_02 incl. `genAnim_9d16accf` + its uassets) is archived at
+  `C:/projects/_archive/cor_sc_02_genanim_gate_2026-11-23/`; running the gate means restoring that copy over sc_02 first.
+- **Test shot** for everything else: cor **`sc_02` sh001** (2026-11-23: sc_02 rebuilt by the lead with a single shot), set in ONE place,
   `.crew/scripts/test_target.py` (`STAGE`, `SHOT`); live scripts read it. bb3 is no longer special (lead
   2026-11-19: "don't consider making any exceptions for it"; the old "never bb3 sq01" is lifted).
 
@@ -755,7 +785,7 @@ The Python code is split across two locations. **The dispatchable handler libs d
 | `stagelib/` | Stage & layer ops — create/open layers, sublayers, scopes, shots, clips, metadata, master skel binding; `_manifest_utils.py` (non-dispatchable) holds the shared manifest filter/normalize helpers |
 | `animlib/` | Anim takes — create/activate/version, save animation, load skel anim to layer (payload-only) |
 | `querylib/` | Read-only queries — bounds, distances, raycast, LOS, camera scoring/placement, scene snapshot, skel-root detection |
-| `assetlib/` | HTTP asset-catalog queries (types, categories, assets, paths) |
+| `assetlib/` | Studio asset paths, dprim copy, previz publish; catalog stubs until the warehouse (see Key Patterns) |
 | `utils/` | Non-dispatchable shared helpers |
 
 - `config.py` — `get_context()` returns a `Context` dataclass populated from MVL environment variables (`proj_root`, `proj`, `ast_type`, `scope`, `container`, `task`, `step`). Most handlers call this; it raises if required vars are missing. (Lives in `theatre_py/python/`.)
@@ -768,36 +798,31 @@ Third-party Python packages (requests, numpy, dateutil, etc.) are bundled in `Co
 ## Key Patterns
 
 - **USD layer operations** are always done at the SdfLayer level (not via the stage API) when modifying sublayer lists — see `remove_sublayer.py` for the pattern.
-- **Asset library** queries go through HTTP to the **imaginarium generic CRUD API**
-  (`https://v5djr21csh.execute-api.us-east-1.amazonaws.com/beta`, env-overridable via
-  `MVL_IMAGINARIUM_RECORDS_API`) — migrated 2026-09-17 off the retired `theatre-api-dev`
-  (`hvsklzerl7.../dev/api/v1`), whose resource-per-entity routes (`/projects`, `/asset-types`,
-  `/assets`) do not exist on imaginarium. Everything is addressed through one `/records` route
-  plus a `table` param, against a fixed server-side entity allowlist. The client is
-  `assetlib/_records.py` (non-dispatchable); `fetch_from_api.py` remains only as a generic
-  escape hatch and **does not page**. The asset path root is still `T:` (network drive) and
-  `get_asset_path` is unchanged.
-  Four things that bite:
-  - **Everything is paged and there is no total.** `count` is just the page length, and the
-    server clamps `limit` to its own `MAX_LIMIT` *silently* — a caller who asks for 1000 and
-    gets 200 cannot tell "that's all of them" from "that's all you're getting". `_records`
-    derives the page size from the first response and pages until a short page; the old 200-row
-    ceiling would otherwise have dropped 306 of 506 assets with no error anywhere.
-  - **The API is deployed with NO authorizer** ("by request" — see the note in the lambda's
-    `index.py`). What guards the DB is structural: a fixed table allowlist, per-table
-    read/write column allowlists, forced `asset_type_id` scoping, parameterised values, and
-    `users` (plaintext BYOK keys) not exposed at all. That covers injection and secrets; it does
-    **not** cover confidentiality or integrity — anyone can read every project/asset and POST/PUT
-    to them. `_records` still attaches the launcher's Cognito IdToken when one can be minted, so
-    attaching an authorizer is a no-op on Theatre's side.
-  - **Asset types are global; asset categories are PER-PROJECT by design.** ~97 category rows
-    resolve to ~30 distinct names because each project owns its own copy (16 projects each own a
-    `hero`). Every category read must be scoped by `project_id` or the caller gets `hero` sixteen
-    times — that scoping, not name-deduplication, is the fix.
-  - **`table=assets` returns 500** on beta: its `read` list names `user_prompt` /
-    `locked_*_version`, which live in the `user_prompts` / `locked_concepts` /
-    `locked_perspectives` TABLES, not on `assets`. A POST through it inserts the row and *then*
-    500s on the read-back. Use the `assets_core` alias instead, which reads only real columns.
+- **Asset library = warehouse thin client** (slice 1e, 2026-11-25; contract `.crew/design/134-contract-launcher-theatre-warehouse.md`
+  section 3; the records API client was deleted in slice 0). `assetlib/_warehouse.py` makes ONE call,
+  `POST {MVL_WAREHOUSE_URL}/http/catalog/get_asset_browser_listing {"project_id": MVL_PROJECT_ID}` with a Cognito ID
+  token minted by `assetlib/_auth.py` from the launcher's DPAPI-stored refresh token (REFRESH_TOKEN_AUTH against
+  `MVL_COGNITO_REGION` / `MVL_COGNITO_CLIENT_ID`). All four variables are injected by the launcher; a missing one is an
+  error naming it - no defaults, hostnames, pool / client ids or table names in theatre_py (a test greps for them). 401 =
+  re-mint once + retry once; connect 5 s / read 20 s; the response is cached 30 s per process. `fetch_assets`,
+  `fetch_categories_for_type`, `fetch_assets_for_type` (called by C++ by name, signatures and shapes unchanged) derive
+  from it; the disk check stays client-side on `DisplayName` but NO LONGER DROPS anything (lead 2026-11-26):
+  every record carries `Availability` = `published` (on `T:`), `local` (only under `local_root` =
+  `UTheatreStageSettings::RootPath`, passed by C++) or `missing`; the browser greys out `local` / `missing` tiles,
+  refuses their drag, and offers "Generate It" (AI Genesis, PREVIEW: badge + notification only, nothing sent) for
+  `missing` and "publish it to place it" for `local` (a local-only drop would author a path only that machine has).
+  `fetch_assets_for_type` (New Stage dialog) still returns only what exists on `T:`; `proj_code` args are only cross-checked against
+  the listing's project (a mismatch raises). Categories come from the listing, so an EMPTY registered category is no
+  longer listed. `fetch_assets` records also carry `ThumbnailPath`, and every successful fetch writes the final listing
+  to `listing_<MVL_ENV>_<project_id>.json` under `MVL_ASSET_CACHE_DIR` (else `%LOCALAPPDATA%/MihiraTheatre/asset_cache`).
+  Editor-only extras: `fetch_assets_cached()` (that file, no network), `fetch_assets_begin()` / `fetch_assets_poll()`
+  (one daemon-thread fetch, poll returns `{state, listing, error, seconds}` once). All are agent-refused: agents use the
+  warehouse's own catalog tools. `get_asset_path` / `get_type_for_asset` are studio-layout rules with no network.
+  `ensure_dprim` is `write-asset` + agent-refused (`add_asset` calls it in-process).
+  **Generate It** (doc 135; unbuilt at the time of writing): `generate_session_open` / `_version_begin` / `_version_finish` /
+  `_discard_all` / `_approve` (all agent-refused, JSON strings; shared code `assetlib/_generate.py`, the one
+  `GENERATABLE_TYPES` list and the one T: writer `publish_to_site`); description via `_warehouse.get_asset_detail`. The agent
+  builds into the version's draft with `create_assembly_draft(..., draft_layer=...)` + `add_assembly_part`.
 - **Nanite stage meshes collide at full resolution** (2026-11-16): UE builds a Nanite mesh's complex collision from its FALLBACK
   mesh, which the engine reduces heavily, so characters stood on a coarse surface the viewport does not draw (cor sc_05 desert:
   131k-triangle tiles, Nanite above the stage actor's `NaniteTriangleThreshold=7500`; floating over dips, sinking into rises).

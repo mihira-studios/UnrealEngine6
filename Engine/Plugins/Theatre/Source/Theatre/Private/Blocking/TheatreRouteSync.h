@@ -78,6 +78,11 @@ namespace TheatreRouteSync
 	 *  Bounded: never a loop. When the budget runs out unsettled the card never claims "even at a sprint". */
 	inline constexpr int32 GMaxRefineRounds = 4;
 
+	/** Doc 129 s2.3 ("Loosen a group"): the seconds of walking a follower's pace is allowed to drift it by before the cap bites - the
+	 *  cap C = max(largest departure delay, 0) + this x |pacePercent| / 100 (Neutral: 5 % pace alone = 0.5 s). ONE constant, tuned on
+	 *  the lead's first look (doc 129 question 4). */
+	inline constexpr double GLoosePaceHorizonSeconds = 10.0;
+
 	// ---- input -------------------------------------------------------------------------------------------------------------------
 
 	/**
@@ -103,6 +108,19 @@ namespace TheatreRouteSync
 
 		/** Parallel to Marks (optional): the mark spec names ("m005") for the card sentences; empty = "mark <index>". */
 		TArray<FString> MarkNames;
+
+		// ---- doc 129 "Loosen a group" (all empty / unset / 0 on a follower with no Loose value: no reference solve, no allowance, the
+		// re-time bit for bit what it was).
+
+		/** Parallel to Marks (empty = none): the part of each HoldSeconds that is the follower's Loose departure delay. */
+		TArray<double> LooseDelaySeconds;
+		/** The STOCK gait table, set only when the follower is paced (Params.Gaits is then the paced copy, PacedGaitTable). */
+		TOptional<TheatreGenAnimSolver::FGaitTable> StockGaits;
+		/** The allowance cap C (LooseCapSeconds of the follower's own stored values). Read only when the follower is loosened. */
+		double LooseCapSeconds = 0.0;
+
+		/** The follower carries an applied Loose value: RetimeForSyncs runs the reference solve and the allowance. */
+		bool IsLoosened() const { return LooseDelaySeconds.Num() > 0 || StockGaits.IsSet(); }
 	};
 
 	/** One "Arrive with" on one of the follower's marks. */
@@ -173,10 +191,24 @@ namespace TheatreRouteSync
 		ESyncStatus Status = ESyncStatus::Refused;
 		/** Refused only: why, in one sentence. */
 		FString RefusedReason;
+
+		/** Doc 129 (a LOOSENED follower only; false / 0 otherwise): the natural lateness N = loose plain arrival - reference arrival, the
+		 *  carried + clamped allowance A (TargetSeconds = the request's target + A), whether the clamp bit, and the cap C. */
+		bool bLoose = false;
+		double LooseNaturalSeconds = 0.0;
+		double LooseAllowanceSeconds = 0.0;
+		bool bLooseCapped = false;
+		double LooseCapSeconds = 0.0;
+		/** Doc 129 leader-departure rule (2026-11-23, lead: "go with leader departure"): the change to this synced STOP's Loose departure
+		 *  delay d. The follower leaves d after where the LEADER leaves (its own beats assumed the leader's), so after arriving A late it
+		 *  still needs clamp(d - A, 0, d): Adjust = that - d (<= 0; never > 0 - an early follower never waits extra, lead: "let them be
+		 *  amber"). 0 on a mark with no delay. */
+		double LooseDepartAdjustSeconds = 0.0;
 		/** The window's anchor (START, the previous STOP, or the previous synced mark). INDEX_NONE when refused. */
 		int32 AnchorMarkIndex = INDEX_NONE;
 		FString AnchorMarkName;
 
+		/** What the knobs aimed at: the request's target + LooseAllowanceSeconds (exactly the request's target on an unloosened follower). */
 		double TargetSeconds = 0.0;
 		/** The arrival before this sync's knobs (after earlier syncs'), and after them. */
 		double PlainArrivalSeconds = 0.0;
@@ -215,10 +247,15 @@ namespace TheatreRouteSync
 		TArray<TheatreGenAnimSolver::FMarkInput> Marks;
 		/** Per mark: the elastic slack added to its hold (0 almost everywhere). */
 		TArray<double> ElasticSlackSeconds;
+		/** Per mark: the leader-departure change to its Loose departure delay (FSyncOutcome::LooseDepartAdjustSeconds; <= 0, 0 almost
+		 *  everywhere). Marks[i].HoldSeconds already includes it; S4 hands it to the timing plan (DepartureHoldSeconds, LooseDepartureSeconds). */
+		TArray<double> LooseDelayAdjustSeconds;
 
 		/** The final pure solve with Marks (the fixed-piece prediction; S4's planner verify may still move a clip - doc 94 K1). */
 		TheatreGenAnimSolver::FSolveResult Solved;
 		int32 SolveCalls = 0;
+		/** Plain sentences (doc 129: the reference solve of a loosened follower failed, so no allowance was given). Empty almost always. */
+		TArray<FString> Notes;
 	};
 
 	/**
@@ -252,4 +289,18 @@ namespace TheatreRouteSync
 	 *  With FollowerName set the shortfall lines begin "Manny2 is ...". Seconds always with two decimals: a shortfall over one frame never
 	 *  prints as 0.0. */
 	FString DescribeOutcome(const FSyncOutcome& Outcome, const FString& FollowerName);
+
+	// ---- doc 129 "Loosen a group" (pure) ---------------------------------------------------------------------------------------------
+
+	/**
+	 * The take's PACED gait table (doc 129 s2.2): each NominalCruiseCmS x (1 + PacePercent / 100), then clamped inside its own band so the
+	 * gait index never changes: walk <= RunFromCmS - GBandEdgeMarginCmS (no floor: a pace below stock walk is allowed, lead ruling);
+	 * run in [RunFromCmS, SprintFromCmS - margin]; sprint in [SprintFromCmS, the stock sprint] (never faster than stock). Band edges, accels
+	 * and decels are NOT scaled. A row whose own band is empty (floor above ceiling) keeps its stock value. Callers apply it only when the take
+	 * HAS a pace - never x 1.0 (the stock table stays untouched, bit for bit).
+	 */
+	TheatreGenAnimSolver::FGaitTable PacedGaitTable(const TheatreGenAnimSolver::FGaitTable& Stock, double PacePercent);
+
+	/** The allowance cap C = max(InMaxDelaySeconds, 0) + GLoosePaceHorizonSeconds x |InPacePercent| / 100 (doc 129 s2.3, item 4). */
+	double LooseCapSeconds(double InMaxDelaySeconds, double InPacePercent);
 }

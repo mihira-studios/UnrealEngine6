@@ -839,3 +839,197 @@ missing sidecar + rebuild (byte-size identical to the original).
   it round-trips); a future fix must read "None" == empty. First take click after an import saved twice (harmless).
 - **Untested:** 1->3 on a format-1 sequence WITH shots (sc_01 / sc_04); a take click while the sidecar is missing
   (the REFUSED line; same guard as the stale-timeline refusal, which was seen).
+
+## 22. Docs reconciled 2026-11-20
+
+The design docs now describe Theatre 4.0.0. Each carries "Updated 2026-11-20 to match Theatre 4.0.0" in its header. The
+"out of date" notes in sections 14, 16, 19, 20 and 21 above are fixed as follows (the notes themselves are left as written).
+
+| Out-of-date note | Fixed in |
+|---|---|
+| Doc 112: 5.1 file handoff, Shots list, in-memory first; 5.4 `waypoint_payloads` -> `waypoint_paths_not_exported`; 5.5 golden has no waypoint payload; 6.2 / S3 newer -> read-only built in A0; section 1 `LastImportedTakeFilePath`; F7 float durations; 3.1 row 2; 3.3; 3.4; S4; 5.3 usd-only stores no ActiveCamera / ShotPrims (section 19 deviation) | Doc 112, rewritten (sections 1, 3, 4, 5, 6; its last table maps each note) |
+| Doc 112 sections 1, 2.3, 2.4, anim take note, 7 (the section 16 edits) | Doc 112, sections 1, 2 and 11 |
+| Doc 113: section 5 stamp vs final-bytes hash, R6 manifest hash; section 6 adoption as version 0 vs store versions from 1, and the 16-hex subfolder exclusion for D3; section 4 `allow_older`, undo is D2's; section 3 back-refs per version interface; section 7 no local store index; section 6 fixture (a) assumes D3 | Doc 113, rewritten (sections 2-7 and 9). Its final section 12 is reserved for the D2 / D3 "As built" notes |
+| Doc 111: unit table, 10.4 (dprim key, `head/000001`); sections 9.5, 11, 14 (C4) | Doc 111: unit table, 4.1 example, 10.1, 10.4 and the status line fixed now. 9.5, 11 and 14 already carried the C4 corrections (checked) |
+| Doc 117: beta blockers (`ApplySceneDraftToSceneData`, `PlanShotStructureApply`, the shot-record handlers, risks 6, 9, 10, 12, `Theatre.Shot.Create`); `RebuildSceneClips` / `RepairShotCameras` being changed to refuse on format-3 scenes (4.0.1) | Doc 117, rewritten (sections 2, 5, 6) |
+| Section 14 items 2, 11, 12, 13 and the `RunUpgrade` reword | Done in code (section 21); described in doc 112 sections 3 and 4 |
+
+Not changed: docs 119 and 120, `.crew/RUN-STATE.md`, CLAUDE.md, `theatre_tools.json`, any code. The agent skills needed no
+change: `theatre_py/skills/assembly-publish` already branches on `versioned_layout_enabled`, and no skill describes scene
+data, shot creation or camera take registration. The plugin's `.claude/skills/assembly-publish/SKILL.md` is an older copy
+without that branch (correct for 4.0.0's default, out of step with theatre_py's).
+
+Contradictions found while reconciling (each is listed in the doc it affects): the timeline model is still keyed on
+`MVL_SCOPE` (doc 112 section 9, doc 117 risk 6); `TakeUsdPath` is a live field, not "no reader" (doc 112 section 1); the
+shot file tools are still not agent-refused (doc 117 risk 7); the store cannot commit a legacy previz tree as "version 0"
+(doc 113 section 2); comments in `upgrade_scene_format.py`, `_scene_data_upgrade.py` and `theatre_compat.py` still say the
+format is 2 and MIN is 1.
+
+## 23. Lead rulings 2026-11-20 (recorded by the main agent)
+
+- **4.0.0 is deployed** (format 3 by default). `Theatre.uplugin` `VersionName` = "4.0.1" for the next build; `Version`
+  = 3 (main agent: 4.0.1 changes a C++ -> Python call, `import_camera_take register_take`; theatre_py MIN = MAX = 3, so a
+  4.0.0 / 4.0.1 mix is refused at load instead of failing on camera takes).
+- **4.0.1 =** Rebuild / Repair refused on format 3; uassets stamped at upgrade; "None" take names read as empty; one
+  save after an import; `import_camera_take` registered at format 3; run sheet incl. missing-sidecar click and cor sc_01
+  1->3 with shots.
+- **Stop writing uassets = 4.1.0** (one-way per scene; also needs the `MVL_SCOPE` uasset fallback in `LoadSceneFromUsd`
+  gone first, docs pass finding 2).
+- **Previz (D2, D3, store wiring) and sync go ahead now.**
+- **The new Valkyrie = showsync** ("use showsync itself for the transfers"). Not a third package.
+- **AWS:** final form = studio and offsite at once. v1: no S3 (locks maybe later, behind the service). v1.1: client
+  delivery. v2: remote artists + offsite copy.
+- **Write service (E2) is v1** (lead: "prefer service"), Windows service under a gMSA, no password anywhere; this
+  supersedes "service mode out of v1" (section 9 ruling 2). IT setup spec: doc 127. Locks stay on the NAS behind the
+  service, so a later move of locks to AWS changes the service, not clients.
+- **Old Valkyrie service-account password: not rotated now** (lead's call; it is in git beside its key).
+
+- **Built 2026-11-20 (C++ unbuilt; Python, showsync, launcher tested):** 4.0.1 fixes; previz D2 / D3 / store wiring / F3
+  (switch still OFF; converter re-pins byte-identical adopted placements to v001); D1 Theatre read-only + session (+ no
+  file written while viewing a read-only scene); E2 write service (showsync_service, stdlib HTTPS, gMSA); E1 launcher
+  (mvl_launcher `services/sync/`). Run sheets `.crew/RUNSHEET-2026-11-20-{4.0.1,previz,sync-d1,launcher-e1}.md`.
+- **Main-agent decisions 2026-11-20 (two-way unless noted):** build number 3 (4.0.1 changes a C++ -> Python call);
+  `time_offset` ignored with a warning until implemented; machine id = Windows `MachineGuid` (ONE-WAY at the first real
+  lock; cloned VMs must be sysprepped); lock-free dprim publish through the service (content digest must match the
+  unit name; a torn `000001` is stepped over); 50 GiB per-blob cap, no quota / GC in v1; "Abandon import" releases the
+  lock and keeps every file; an abandoned unit's `unit.json` stays and a unit with no version and no lock reads as
+  unmanaged, so anyone may re-import that name (amends doc 111 section 15 "a second importer is told who imported it").
+- **Go-live order:** existing scenes reference legacy dprims / previz drafts, so previz must be switched on and the
+  layout converter run before they can be imported into sync. Until then only gen63 / gen63a `sc050` is clean.
+
+## 24. Interim store for the first test release (lead 2026-11-25, recorded by the main agent)
+
+Lead: "for the first test release: put the store in T:\.theatre-store <- everyone has write access here and it will make
+on-floor testing possible faster ... everything else remains the same." IT builds the real deployment (doc 127) in
+parallel.
+
+- **Store:** `T:\.theatre-store`, **trusted mode** (`store.json` `mode: trusted`; doc 111 section 16). Clients write
+  directly; there is no write service. The admin check on a lock break is in the launcher UI only (D6 accepted this).
+- **Launcher** (`mvl_launcher/services/sync/settings.py`): an empty `showsync.store_root` now means
+  `INTERIM_STORE_ROOT` (`T:\.theatre-store`), so the release turns sync on for every machine, including ones whose
+  `config.json` was seeded before; `off` (config or `MVL_SHOWSYNC_STORE`) turns it off. `check_store_root` still refuses
+  every path under `PROJECTS_ROOT_DIR` except exactly `<root>\.theatre-store`. Tests updated (393 passed).
+- **Amends doc 111 section 4** ("not under the `T:` published asset tree") for this one folder, for the interim only.
+- **Before the release (lead):** `python scripts\showsync_site.py init T:\.theatre-store` once (creates `store.json`,
+  trusted mode).
+- **Going to service mode later (my recommendation, not yet ruled):** keep the store where it is. Deploy the
+  service, flip `store.json` `mode` to `service`, and break ACL inheritance on `T:\.theatre-store` (gMSA Modify,
+  artists Read). Doc 111 section 16: no data migration. Moving it to a new share instead means copying the folder and
+  re-pinning every launcher to the new root.
+- **Risks accepted for the test:**
+  - Any artist can delete or edit store files from Explorer. Immutability depends on people leaving it alone.
+  - The two-machine race test (doc 114) has run from ONE machine only (section 18). The floor test is the first
+    multi-machine run.
+  - The launcher does NOT yet check Offline Files (doc 111's CSC row says it should). Offline caching of `T:` on a
+    laptop can let two machines both "win" the same lock. IT must confirm caching is off for the `T:` share.
+- **Lead answers 2026-11-25:** "no one caches T: for offline use" (Offline Files risk closed for the interim; the
+  launcher check is still owed before any site that does cache). Deletions: "a risk i'm willing to live with for the
+  alpha release". Sync on by default for every launcher user: "fine with this". Still open: running the two-machine
+  race test before the release, which is optional.
+
+## 25. Previz go-live tooling, all projects (2026-11-25, built by the main agent's crew, NOT RUN on real data)
+
+Census (read-only, all of C:\projects): 7 of 20 sequences ready (all empty ones); 391 drafts behind 616 placements
+(cor 370); none ever published; every draft flattens. The layout converter never touched drafts, so a new handler was needed.
+
+- **Built:** `utils/sync_readiness.py` + `.crew/scripts/sync_readiness.py` (read-only report + `approvals.json`: per
+  scene rows pin each draft's content hash, per-draft rows override); `utils/previz_golive.py` +
+  `.crew/scripts/previz_publish_drafts.py` / `previz_convert_scenes.py` (dry run by default; `--apply` refuses while
+  Unreal/Theatre runs, with the switch OFF, on managed scenes, unsaved master, the un-adopted v000 order trap, or a
+  draft edited since approval); new `stagelib.promote_draft_placements` (agent-refused; master only; draft -> `v{NNN}`,
+  blockoutState placeholder; proof = same gprims + world bound within 0.1 cm (main agent's tolerance), else master
+  restored). Classifier fixes in `utils/sync_deps.py`: relative paths anchored to their layer; Route bake provenance
+  lists are info, never a refusal; published-root test by real path (UNC / drive spelling).
+- **Rehearsal on copies** (cor sc_01, bb3 sq01, gen63 sc02): 23 drafts published + promoted, 0.0 cm bound change,
+  re-runs no-ops. 26 new tests; theatre_py suite 3718 passed, 1 pre-existing failure (a CRLF style json).
+- **Lead order:** flip `PREVIZ_VERSIONED_LAYOUT_ON` in shipped theatre_py -> readiness + approve -> publish -> convert.
+- **Findings:** bb3 sq01's local catalog copies are NOT twins of T: (12 of 13 differ; some depend on `P:`), so it waits
+  for the catalog unit kind (doc 133 8c). Flattened shot clips and masters hold absolute `C:/projects/...` paths inside
+  the scene: sync works only while every machine's RootPath is `C:/projects`.
+
+## 26. Dev override `-TheatreDevNoLocks` (lead 2026-11-26, built by the main agent, UNBUILT C++)
+
+Lead: devs run Theatre without the launcher and need a command-line override (like `-showprojectpath=`) that turns the
+lock / read-only checks off.
+
+- **Scope:** only MANAGED scenes (`.theatre_sync/` present) were ever read-only without the launcher; unmanaged scenes
+  were always writable. With the flag, a managed scene that would open read-only for a show sync reason opens WRITABLE,
+  reason `dev_override`, amber viewport badge, one warning per sequence in `LogTheatreSync`.
+- **Nothing reaches the launcher (my call):** under the override Theatre writes NOTHING into `.theatre_sync/` - no
+  session.json, no clean-close marker, no deps.json (Theatre.Sync.Prepare writes to `Saved/Theatre/Sync/` instead), no
+  "save before check-in" close prompt, no lock-lost watcher. So the launcher never checks dev edits in and never sees
+  the session. Consequence: a launcher started while such a Theatre is open does not know it is open.
+- **Not bypassed (my call):** a scene made with a newer Theatre stays read-only (writing it with older code corrupts it,
+  which is a different safety); previz ASSEMBLY publishes into a managed assembly stay refused (a local-only `v{NNN}`
+  takes a number the store will give someone else: pins diverge across machines).
+- **Code:** C++ `TheatreSync::IsDevLockOverride()` (`Public/Sync/TheatreSyncAccess.h`, `FParse::Param`, read once);
+  `TheatreSync.cpp` Evaluate / EnsureSession / badge / Poll / close guard / Prepare. theatre_py
+  `utils/sync_access.dev_lock_override()` reads the same token from `unreal.SystemLibrary.get_command_line()`; tests in
+  `tests/test_sync_access.py` (5 new).
+- **Risk the lead owns:** a dev's edits to a managed scene under the flag diverge from the store; the next launcher
+  refresh / import of that scene may overwrite or orphan them. The badge says so.
+- **Badge moved to the window title bar (lead 2026-11-26, UNBUILT):** the show sync badge (green / red / amber) now sits
+  in Theatre.exe's main-window title bar, left of the window buttons, via the stock `IWindowTitleBar::
+  UpdateBackgroundContent` on `FGlobalTabmanager::GetRootWindow()` - plugin-only, no launcher (Theatre.exe) change. Falls
+  back to the old viewport overlay only when the window has no Slate title bar.
+
+## 27. Locally generated assets: AI Genesis meshes, terrain builder chunks (lead 2026-11-26, recorded by the main agent, NOT BUILT)
+
+Lead: AI Genesis (tripo / fal / ...) and the coming terrain builder write finished-format assets into the LOCAL
+`publish/` tree; they are not on `T:` at first (maybe never), and show sync must carry them. Today such a path is
+`outside_unit` in `utils/sync_deps.py`, so a scene using one is REFUSED at check-in.
+
+- **Lead answers:** (1) references are relative; the lead is moving `T:` references to relative ones, downloading the
+  asset locally when it is missing (= doc 132 section 8 copy-on-add). (2) Names come from the warehouse. (3) Size: ~200 MB
+  of mesh, a few GB with shaders and textures.
+- **My call: no new unit kind. Generated assets use the `catalog` kind already designed in doc 132 section 8.3 / doc 133
+  slice 8c** (content-addressed `publish/{type}/{category}/{asset}/{hash16}/` + `theatre_catalog.json`, publish-once, no
+  lock). A different content is a different directory, so two users can never collide on one name and nothing is ever
+  overwritten; a re-generation is a new `{hash16}`. My earlier proposal (a fifth kind with assembly rules + a lock) is
+  withdrawn: it duplicated this.
+- **What the generators must do:** write into that exact layout through the same staging + one-rename finalize
+  (`assetlib.catalog_copy`, doc 133 8a), with the digest from `utils/content_digest` (golden vector shared with
+  showsync; a re-implementation must pass it), and a `theatre_catalog.json` carrying the warehouse `asset_id` /
+  `version_ids` (register in the warehouse first). Every dependency inside `{hash16}/` (closure check), relative.
+- **Terrain (checked 2026-11-26 on `C:/projects/gen63/publish/environments/desert`): it is an ENVIRONMENT, not a
+  catalog asset.** The exporter writes `environments/{cat}/{cat}/{cat}.usda` (the `ensure_env_assembly` root shape: one
+  `prepend payload` + `xformOp:translate` per chunk) plus one studio-layout asset per chunk (`dtchnk_XXYY/`, variant
+  `terrType=base`, `geo/v001/*.usdc`); desert = 16 chunks, 113 MB, mesh only. Scenes reference it relatively
+  (`../../../environments/desert/desert/desert.usda`, gen63 sc01 / sc02). So it is the existing `environment` unit
+  (`{proj}/environment/desert`, whole category = one unit, so a fetch can never mix chunks of two exports). My
+  `publish/terrain/` proposal is withdrawn.
+- **Gap found: the environment unit is only half built.** theatre_py `sync_deps` emits the `environment` dep (version
+  null) and the store knows the kind, but showsync `worktree/previz.py` turns any `environment` dep into
+  `unsupported_dep`: a scene that uses an environment (gen63 sc01 / sc02 today) is REFUSED at check-in. No pin either:
+  ruling 7 (section 9) says environments follow the assembly rules incl. scene pins; as built a fetch would take head.
+- **My calls for the environment slice:** (a) scenes PIN the environment version they were checked in against, like
+  previz (a re-export moves the ground under every recorded take, feet / clearance / nav: silent wrong output);
+  updating is an explicit step. (b) ~~The exporter writes a whole export into staging and swaps it in with one rename~~
+  WITHDRAWN 2026-11-26 (lead: "this is almost like a dcc export for us; i don't think we need an export to temp for
+  this": a separate app, sporadic manual exports once v1 is locked). A torn export checked in is a bad version that the
+  next export replaces (two-way). What the exporter MUST still do, written in place: (b1) keep
+  `environments/{cat}/.theatre_sync/` - wiping it makes a managed terrain unmanaged and every re-export is then refused
+  `environment_differs` (no base = can't tell a re-export from someone's divergent copy); (b2) delete chunk dirs the new
+  split no longer has, or they are checked in as part of the terrain.
+  (c) `ensure_env_assembly` must not reconcile a terrain root: mid-export it would add a chunk payload with no translate
+  (at the origin) and save the builder's file; the builder owns `{cat}.usda`.
+- **Environment unit BUILT 2026-11-26 (main agent; lead: "go for environment changes"; not run on real data):**
+  showsync `worktree/environment.py`: `commit_environment` at a scene check-in (unchanged -> pin its version; unmanaged
+  + not in store -> import v1; unmanaged + same bytes as head -> adopt; changed -> next version under the environment
+  lock, taken directly (a held checkout would re-materialise and orphan the re-export), released at once; refusals:
+  `environment_locked`, `environment_behind` (store moved past this tree's base), `environment_differs`, `missing`)
+  and `fetch_environment` on open (materialise where none, clean tree FORWARD to the pin, never backward:
+  `newer_kept` / `local_changes` / `local_differs` / `locked_here` are launcher notes, not refusals). The pin is a
+  record + check: one directory holds one version per machine. Launcher `services/sync/engine.py`
+  `_commit_environments` (environment rows split off before the previz resolver, any refusal refuses the scene
+  check-in with the scene lock kept) + `_fetch_environments`. theatre_py `ensure_env_assembly` never reconciles a
+  managed category (`{cat}/.theatre_sync/`) - my call (c) above. Tests: showsync `tests/worktree/test_environment.py`
+  (16), launcher `tests/test_sync_environments.py` (4, real fake-Theatre), theatre_py `test_env_assembly.py` (+2),
+  `test_sync_deps_environment.py` (1). Suites: showsync 726 passed / 129 skipped, launcher 479 passed.
+  NOT done: the exporter's (b1) + (b2), the terrain builder's to build. No environment
+  checkout UI: a re-export is checked in only with a scene that uses it.
+- **Size:** the store's blobs are content-addressed, so textures shared between versions upload once. Costs that remain:
+  check-in copies changed files into the local blob cache (a second local copy of each new asset), every artist holds
+  every asset their sequences use (doc 132 section 19), and a few GB per new asset over the VPN.
+- **Order:** doc 132 decision 11 (approve the `catalog` kind; default approve) -> doc 133 8a + 8c. 8c can ship before
+  the copy-on-add UI (8b / 9): it is only the store kind + the `_classify_publish` rule.

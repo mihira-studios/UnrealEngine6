@@ -757,6 +757,44 @@
       "x-mutation-scope": "write-stage"
     },
     {
+      "name": "apply_route_loosen",
+      "description": "The tray's Loosen / More / Less / Clear for a group: plan the action (querylib.plan_route_loosen: same rules, same numbers) and\nwrite each take's change with animlib.set_route_loose. Only takes whose numbers change are touched, so a second `loosen` writes\nnothing. It does NOT touch \"Arrive with\": the group service follows a plain Loosen with animlib.apply_route_row_sync\n(policy=\"stops\") in the same manual-edit batch.\n\nAll or nothing: if any take is refused (not a readable character Route take of this shot, an out-of-range value on it, a mark the\nplan names that is gone, ...) every file is rolled back exactly and nothing is written. Writes only the selected takes' route\nfiles - the leader's too for more / less / clear (never for loosen). save=False authors in memory only.\nThere is deliberately NO take_path argument: the group service injects none (same rule as apply_route_row_sync).\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_paths:       The selected takes' composed paths, the leader included when it is selected.\n    leader_take_path: The leader's composed take path.\n    action:           \"loosen\" | \"more\" | \"less\" | \"clear\" (see querylib.plan_route_loosen).\n    save:             True = write the changed route files now. False = author in memory only.\n\nReturns:\n    {\"action\", \"leader_take_path\", \"changed\": bool, \"plan\": [the plan row of every selected take, see\n     querylib.plan_route_loosen], \"takes\": [the updated take view of every selected take, in the order given]}",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_paths": {
+            "type": "array"
+          },
+          "leader_take_path": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_paths",
+          "leader_take_path",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib",
+      "x-mutation-scope": "write-stage"
+    },
+    {
       "name": "apply_route_row_sync",
       "description": "Side-by-side rows: make each follower's row mark \"arrive with\" the leader's row mark, or not, per the director's sync\nchoice -- \"every\" = every row mark is synced; \"stops\" = only a follower mark that is a STOP or the GOAL right now\n(pass-through marks run loosely). Run it as the LAST step of a group edit's batch (animlib.apply_manual_route_edit\n`steps`): mark kinds are derived and change as a route grows (adding a row turns the old GOAL into a pass-through mark;\na beat turns a pass-through mark into a STOP), so the choice is re-evaluated from the kinds as the earlier steps left\nthem, and a mark that no longer qualifies has its sync CLEARED.\n\nPer follower mark it calls animlib.set_route_mark_sync (same refusals, same validity rules, same attributes):\n  * synced -> leader = (leader_take_path, the row's leader_mark). Offset: if the mark ALREADY arrives with that very\n    leader mark at a non-zero offset, that offset is KEPT (re-applying never resets a director's \"0.5 s after\");\n    otherwise the row's offset_seconds (default 0 = together) is written.\n  * not synced -> its sync is cleared (whatever leader it named).\nNever a group, moment or island: both stay solo takes (a group joins an island, which does not bake).\n\nRefused (nothing written, every file rolled back): policy not \"every\" / \"stops\"; a malformed row; a follower named\ntwice; anything set_route_mark_sync refuses -- the leader take not a readable Route take of this shot, a leader mark\nnot in it (so in a batch the leader's add_route_mark must come BEFORE this step), a follower mark not in its take.\nWrites only the followers' route files; never the leader's. save=False authors in memory only.\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    leader_take_path: Composed take path of the LEADER take, '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    rows:             [{\"leader_mark\": \"m004\", \"followers\": [{\"take_path\": ..., \"mark_name\": \"m006\",\n                      \"offset_seconds\": 0.0}, ...]}, ...]. offset_seconds is optional (default 0); follower minus\n                      leader arrival, seconds (+ = after).\n    policy:           \"every\" (sync every row mark) | \"stops\" (only STOP / GOAL follower marks).\n    save:             True = write the changed route files now. False = author in memory only.\n\nReturns:\n    {\"leader_take_path\", \"policy\",\n     \"rows\": [{\"leader_mark\", \"followers\": [{\"take_path\", \"mark_name\", \"kind\", \"synced\", \"offset_seconds\" | None,\n               \"offset_kept\"}]}],\n     \"takes\": [<updated take view of each follower take, in first-mention order>]}",
       "parameters": {
@@ -1585,7 +1623,7 @@
     },
     {
       "name": "import_camera_take",
-      "description": "Args:\n    layout_layer_path: Target shot's layout (`lay`) layer .usda, under\n                       .../sequences/{seq}/{shot}/ and in the shape\n                       `utils/shot_layout_shape.py` owns (spelled by\n                       `layout_path_shape()`).\n    prim_path:         EXISTING Theatre camera prim path receiving the\n                       animation. Forwarded verbatim to\n                       import_camera_animation.\n    source_file_path:  External USD file containing the DCC camera\n                       export. Forwarded verbatim to\n                       import_camera_animation.\n    shot_start:        Target shot's LOCAL frame range start, as a raw\n                       USD frame number (matches import_camera_animation's\n                       own shot_start contract -- the C++ call site casts\n                       this straight from FFrameNumber.Value, the same\n                       raw-frame-number convention already used\n                       elsewhere at this boundary, e.g. FTheatreShot's\n                       \"shot_start\" JSON field).\n    prefix:            Take-family/version-folder prefix. Forwarded\n                       verbatim to import_camera_animation. Default\n                       \"import\".\n\nReturns:\n    Absolute path to the created take .usda (import_camera_animation's\n    own return value).\n\nRaises:\n    RuntimeError: layout_layer_path does not sit at the depth the shared\n                 layout shape documents (`utils/shot_layout_shape.py`), so\n                 the derived stage_path does not exist on disk (fails\n                 here, loudly, rather than handing a bad stage_path down\n                 to import_camera_animation for a less clear failure);\n                 source_file_path contains zero camera prims; or\n                 source_file_path contains more than one camera prim\n                 (explicit selection is required and no picker UI exists\n                 yet -- see the multi-camera RuntimeError below). Also\n                 propagates any RuntimeError import_camera_animation\n                 itself raises (bad target prim_path, bad source prim,\n                 non-identity scale on the source xform, source authors\n                 nothing promotable, etc.).",
+      "description": "Args:\n    layout_layer_path: Target shot's layout (`lay`) layer .usda, under\n                       .../sequences/{seq}/{shot}/ and in the shape\n                       `utils/shot_layout_shape.py` owns (spelled by\n                       `layout_path_shape()`).\n    prim_path:         EXISTING Theatre camera prim path receiving the\n                       animation. Forwarded verbatim to\n                       import_camera_animation.\n    source_file_path:  External USD file containing the DCC camera\n                       export. Forwarded verbatim to\n                       import_camera_animation.\n    shot_start:        Target shot's LOCAL frame range start, as a raw\n                       USD frame number (matches import_camera_animation's\n                       own shot_start contract -- the C++ call site casts\n                       this straight from FFrameNumber.Value, the same\n                       raw-frame-number convention already used\n                       elsewhere at this boundary, e.g. FTheatreShot's\n                       \"shot_start\" JSON field).\n    prefix:            Take-family/version-folder prefix. Forwarded\n                       verbatim to import_camera_animation. Default\n                       \"import\".\n    register_take:     On a scene-format-3 sequence, register the new\n                       take on its shot (animlib.register_camera_take,\n                       one section spanning the shot, named after the\n                       version folder) so the timeline shows it. Default\n                       True. The editor's camera Animation take passes\n                       False (it is the take's timeline row). Ignored\n                       below format 3.\n\nReturns:\n    Absolute path to the created take .usda (import_camera_animation's\n    own return value).\n\nRaises:\n    RuntimeError: layout_layer_path does not sit at the depth the shared\n                 layout shape documents (`utils/shot_layout_shape.py`), so\n                 the derived stage_path does not exist on disk (fails\n                 here, loudly, rather than handing a bad stage_path down\n                 to import_camera_animation for a less clear failure);\n                 source_file_path contains zero camera prims; or\n                 source_file_path contains more than one camera prim\n                 (explicit selection is required and no picker UI exists\n                 yet -- see the multi-camera RuntimeError below). Also\n                 propagates any RuntimeError import_camera_animation\n                 itself raises (bad target prim_path, bad source prim,\n                 non-identity scale on the source xform, source authors\n                 nothing promotable, etc.).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1604,6 +1642,10 @@
           "prefix": {
             "type": "string",
             "default": "import"
+          },
+          "register_take": {
+            "type": "boolean",
+            "default": true
           }
         },
         "required": [
@@ -3942,6 +3984,46 @@
       "x-mutation-scope": "proposal"
     },
     {
+      "name": "propose_set_route_loose",
+      "description": "PROPOSAL op -- records `animlib.set_route_loose` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.set_route_loose` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Every body: character, prop\nand camera takes (the lead lifted \"characters only\" 2026-11-05). There is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.set_route_loose (the real atomic; its `save` and its Returns do not apply here) --------\nSet, change or remove the LOOSE timing of one Character take. Two independent things, both optional, both stored as plain\nnumbers the director may edit:\n\n  * pace_percent: how much faster (+) or slower (-) the whole take walks than the gait's stock cruise speed, percent. -15..15,\n    not 0, rounded to 0.1. None = leave the take's pace as it is; 0 = REMOVE it (back to stock).\n  * depart_delays: {mark_name: seconds} - how long the character waits AFTER its beats end before leaving that mark. Only a\n    START or a STOP mark (a mark that waits for beats) can carry one: a delay on a pass-through mark or the goal is refused.\n    0 < seconds <= 3, rounded to 0.01. 0 = REMOVE that mark's delay (allowed on any mark of the take, to clean up a stale one).\n    A START delay is refused on a take whose START leaves before the shot (a pre-shot start): there is no shot time to wait in.\nA value of exactly 0 is never stored; a non-zero value that would round to 0 (|pace| < 0.05, delay < 0.005) is refused - pass 0\nto remove, or a real value. Rounding is on write.\n\nThe take's input hash moves with these values (they are ordinary route attributes); an absent value changes nothing.\n\nRefused (ValueError, nothing written): a take whose body is not a character (prop / camera); a pace outside -15..15; a delay\noutside 0..3 s; a mark that is not in the take; a delay on a mark that is not START / STOP; a START delay on a pre-shot start or on a one-mark take (it never leaves its START);\na non-number value or a non-bool save. Everything else (a delay on a mark that LATER stops being a STOP, ...) is validity, not a\nrefusal: the take shows LOOSE_DELAY_IGNORED and the delay is ignored.\nWrites ONLY the take's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path:    SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:          Shot id, e.g. 'sh001'.\n    take_path:     Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    pace_percent:  -15..15 (not 0), None = leave, 0 = remove.\n    depart_delays: {mark name: seconds}, e.g. {\"m001\": 0.18, \"m003\": 0.3}; 0 = remove that mark's delay. None = leave all.\n    save:          True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view; a take with any loose value carries `loose` = {pace_percent | None, depart_delays: {mark: s},\n    cap_seconds} and each such mark carries `depart_delay_seconds` (no key at all on a take / mark without one).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "pace_percent": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "depart_delays": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib",
+      "x-mutation-scope": "proposal"
+    },
+    {
       "name": "propose_set_route_mark",
       "description": "PROPOSAL op -- records `animlib.set_route_mark` in the shot's OPEN Blocking proposal. NOTHING is written: the user\naccepts or rejects the whole proposal in the Blocking tray (open one first with animlib.open_blocking_proposal).\n\nThe call is replayed through the real `animlib.set_route_mark` in memory together with every earlier op of the proposal, so it\nis refused here exactly when that write would be refused -- and then it is NOT recorded. Every body: character, prop\nand camera takes (the lead lifted \"characters only\" 2026-11-05). There is no `save` argument.\n\nHANDLES: things this proposal creates (takes, marks, beats, events, moments, places, groups) are re-minted on every\nreplay. The response's `handle` (e.g. @take1, @mark2, @place1, @moment1) names the new thing; use it in later ops\nwherever its id / name / take_path / take_id goes (`place:@place1` works as a beat target). The ids inside `result`\nare transient and are refused as input.\n\nReturns {proposal_id, revision, seq, handle, op, result (the real atomic's return, from the replay), integrity,\naccept_ready, accept_blockers, changes, note}.\n\n-------- animlib.set_route_mark (the real atomic; its `save` and its Returns do not apply here) --------\nEdit one mark of a Route take. Every None argument is left unchanged; `clear`\nnames fields to remove (back to their default). The whole take is validated\nper BODY before anything is written; a field the body does not allow is an\nerror, never ignored.\n\nFields (leg fields describe the leg INTO this mark, so none applies to START):\n  height_mode     'ground' | 'free'. Character: 'ground' only. Prop/Camera default 'free'.\n  leg_path        'navmesh' | 'direct'. Character default 'navmesh'; Prop/Camera: 'direct' only.\n  travel_seconds  > 0, seconds for the leg; cleared = natural pace.\n  gait            Character only: 'auto' | 'walk' | 'run' | 'sprint'. 'auto' with no travel_seconds walks after START\n                  or a mark with beats, and keeps the gait the character arrives with after a pass-through mark.\n  ease            Prop/Camera only: 'none' (default) | 'easeIn' | 'easeOut' | 'easeInOut'.\n  orient          Prop only: 'faceTravel' | 'fixed'.\n  face_offset     Prop only: [yaw, pitch, roll] degrees (each -180..180) layered on how the prop faces on the leg into\n                  this mark (its heading under faceTravel, its own rotation under fixed). yaw + = turns it to the right\n                  (a drift / crab angle; Follow Ground lays its footprint that way), pitch + = nose up, roll + = right\n                  side down, both about the prop's own axes (forward = rig +Y). It changes during a hold at a mark\n                  between legs with different offsets (a one-frame snap, with a warning, when there is no hold).\n                  [0, 0, 0] clears it.\n  hold_seconds    Prop/Camera only, >= 0 (a Character waits through beats instead).\n  end_behavior    LAST mark (elsewhere: accepted, the take reads INVALID until fixed), Character/Prop: 'stop' (default) | 'walkOn'. walkOn is\n                  refused when the last mark has beats or a hold.\n  start_seconds   START mark of a Character take only: a PRE-SHOT START - the shot second START is LEFT at, < 0 and\n                  >= -2.0 (e.g. -0.5 = leaves half a second before the shot's first frame, so the character is already in\n                  stride at the first frame). Clear it to leave at the first frame (0 is never stored). A START with beats,\n                  an \"Arrive with\" or a takedown in the same take reads INVALID (PRESHOT_*); the solve preview refuses a\n                  start so early that mark 2 would be reached before the shot (PRESHOT_PAST_MARK).\nA mark's kind (START/PASS/STOP/GOAL/GOAL_PASS) is derived, never stored.\nWrites ONLY the take's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path:     SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:           Shot id, e.g. 'sh001'.\n    take_path:      Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:      e.g. 'm003'.\n    location:       [x, y, z] UE world cm, Z-up.\n    height_mode:    See above.\n    leg_path:       See above.\n    travel_seconds: See above.\n    gait:           See above.\n    ease:           See above.\n    orient:         See above.\n    face_offset:    See above.\n    hold_seconds:   See above.\n    end_behavior:   See above.\n    start_seconds:  See above.\n    clear:          Field names to clear, from: height_mode, leg_path, travel_seconds, gait,\n                    ease, orient, face_offset, hold_seconds, end_behavior, start_seconds. Not combinable with setting the same field.\n    save:           True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
       "parameters": {
@@ -5997,6 +6079,50 @@
       "x-mutation-scope": "write-stage"
     },
     {
+      "name": "set_route_loose",
+      "description": "Set, change or remove the LOOSE timing of one Character take. Two independent things, both optional, both stored as plain\nnumbers the director may edit:\n\n  * pace_percent: how much faster (+) or slower (-) the whole take walks than the gait's stock cruise speed, percent. -15..15,\n    not 0, rounded to 0.1. None = leave the take's pace as it is; 0 = REMOVE it (back to stock).\n  * depart_delays: {mark_name: seconds} - how long the character waits AFTER its beats end before leaving that mark. Only a\n    START or a STOP mark (a mark that waits for beats) can carry one: a delay on a pass-through mark or the goal is refused.\n    0 < seconds <= 3, rounded to 0.01. 0 = REMOVE that mark's delay (allowed on any mark of the take, to clean up a stale one).\n    A START delay is refused on a take whose START leaves before the shot (a pre-shot start): there is no shot time to wait in.\nA value of exactly 0 is never stored; a non-zero value that would round to 0 (|pace| < 0.05, delay < 0.005) is refused - pass 0\nto remove, or a real value. Rounding is on write.\n\nThe take's input hash moves with these values (they are ordinary route attributes); an absent value changes nothing.\n\nRefused (ValueError, nothing written): a take whose body is not a character (prop / camera); a pace outside -15..15; a delay\noutside 0..3 s; a mark that is not in the take; a delay on a mark that is not START / STOP; a START delay on a pre-shot start or on a one-mark take (it never leaves its START);\na non-number value or a non-bool save. Everything else (a delay on a mark that LATER stops being a STOP, ...) is validity, not a\nrefusal: the take shows LOOSE_DELAY_IGNORED and the delay is ignored.\nWrites ONLY the take's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path:    SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:          Shot id, e.g. 'sh001'.\n    take_path:     Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    pace_percent:  -15..15 (not 0), None = leave, 0 = remove.\n    depart_delays: {mark name: seconds}, e.g. {\"m001\": 0.18, \"m003\": 0.3}; 0 = remove that mark's delay. None = leave all.\n    save:          True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view; a take with any loose value carries `loose` = {pace_percent | None, depart_delays: {mark: s},\n    cap_seconds} and each such mark carries `depart_delay_seconds` (no key at all on a take / mark without one).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_path": {
+            "type": "string"
+          },
+          "pace_percent": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "default": null
+          },
+          "depart_delays": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          },
+          "save": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "animlib",
+      "x-mutation-scope": "write-stage"
+    },
+    {
       "name": "set_route_mark",
       "description": "Edit one mark of a Route take. Every None argument is left unchanged; `clear`\nnames fields to remove (back to their default). The whole take is validated\nper BODY before anything is written; a field the body does not allow is an\nerror, never ignored.\n\nFields (leg fields describe the leg INTO this mark, so none applies to START):\n  height_mode     'ground' | 'free'. Character: 'ground' only. Prop/Camera default 'free'.\n  leg_path        'navmesh' | 'direct'. Character default 'navmesh'; Prop/Camera: 'direct' only.\n  travel_seconds  > 0, seconds for the leg; cleared = natural pace.\n  gait            Character only: 'auto' | 'walk' | 'run' | 'sprint'. 'auto' with no travel_seconds walks after START\n                  or a mark with beats, and keeps the gait the character arrives with after a pass-through mark.\n  ease            Prop/Camera only: 'none' (default) | 'easeIn' | 'easeOut' | 'easeInOut'.\n  orient          Prop only: 'faceTravel' | 'fixed'.\n  face_offset     Prop only: [yaw, pitch, roll] degrees (each -180..180) layered on how the prop faces on the leg into\n                  this mark (its heading under faceTravel, its own rotation under fixed). yaw + = turns it to the right\n                  (a drift / crab angle; Follow Ground lays its footprint that way), pitch + = nose up, roll + = right\n                  side down, both about the prop's own axes (forward = rig +Y). It changes during a hold at a mark\n                  between legs with different offsets (a one-frame snap, with a warning, when there is no hold).\n                  [0, 0, 0] clears it.\n  hold_seconds    Prop/Camera only, >= 0 (a Character waits through beats instead).\n  end_behavior    LAST mark (elsewhere: accepted, the take reads INVALID until fixed), Character/Prop: 'stop' (default) | 'walkOn'. walkOn is\n                  refused when the last mark has beats or a hold.\n  start_seconds   START mark of a Character take only: a PRE-SHOT START - the shot second START is LEFT at, < 0 and\n                  >= -2.0 (e.g. -0.5 = leaves half a second before the shot's first frame, so the character is already in\n                  stride at the first frame). Clear it to leave at the first frame (0 is never stored). A START with beats,\n                  an \"Arrive with\" or a takedown in the same take reads INVALID (PRESHOT_*); the solve preview refuses a\n                  start so early that mark 2 would be reached before the shot (PRESHOT_PAST_MARK).\nA mark's kind (START/PASS/STOP/GOAL/GOAL_PASS) is derived, never stored.\nWrites ONLY the take's route file; with save=False nothing is written to disk.\n\nArgs:\n    stage_path:     SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:           Shot id, e.g. 'sh001'.\n    take_path:      Composed take path '/world/{scope}/takes/{slotKey}/rt_<8hex>'.\n    mark_name:      e.g. 'm003'.\n    location:       [x, y, z] UE world cm, Z-up.\n    height_mode:    See above.\n    leg_path:       See above.\n    travel_seconds: See above.\n    gait:           See above.\n    ease:           See above.\n    orient:         See above.\n    face_offset:    See above.\n    hold_seconds:   See above.\n    end_behavior:   See above.\n    start_seconds:  See above.\n    clear:          Field names to clear, from: height_mode, leg_path, travel_seconds, gait,\n                    ease, orient, face_offset, hold_seconds, end_behavior, start_seconds. Not combinable with setting the same field.\n    save:           True = write the route file now. False = author in memory only.\n\nReturns:\n    The updated take view.",
       "parameters": {
@@ -6393,200 +6519,6 @@
       },
       "x-lib": "assetlib",
       "x-mutation-scope": "write-asset"
-    },
-    {
-      "name": "ensure_dprim",
-      "description": "Ensure a blockout dprim exists in the project's local tree; copy it once.\n\nArgs:\n    proj_name:      Project code, e.g. 'bb3'.\n    asset_type:     Kit item type segment, e.g. 'props'.\n    asset_name:     Kit item name / layer stem, e.g. 'cube'.\n    proj_root:      Absolute LOCAL project root (UTheatreStageSettings::\n                    RootPath). Required and explicit -- never derived from\n                    get_context().\n    kit_source_dir: Absolute path to the kit item's DIRECTORY inside the UE\n                    plugin. Supplied by the C++ caller. When omitted, falls\n                    back to `${THEATRE_BLOCKOUT_KIT_DIR}/{asset_type}/\n                    {asset_name}`. The kwarg wins when both are present.\n\nReturns:\n    {\"path\": str, \"copied\": bool, \"kit_version\": str}\n    plus, once the content-addressed layout is on (see below),\n    \"content_hash\": str (full sha256) and \"unit\": str\n    (\"{proj}/dprim/{type}/{name}/{hash16}\", the store unit it is).\n\n    `kit_version` is always read back off the FINAL file on disk, never\n    taken from the shipped kit.json -- on the skip path and on the\n    lost-the-race path the file's own stamp is the only truthful answer.\n\nCONTENT-ADDRESSED LAYOUT (doc 113 section 5, slice B4). Off until the\nscene format reaches 3 (`_wrapper_layers.previz_versioned_layout_enabled`;\na dprim path is authored into master, so it moves with the format bump).\nWhen on, every call stages the kit item, stamps it, and names the copy by\nthe content digest of its final bytes:\n`{proj_root}/{proj}/publish/{type}/dprims/{name}/{hash16}/{name}.usda`.\nThe same bytes always get the same directory (an existing one is\nverified, never rewritten); a different kit gets a different directory,\nso every placed scene keeps the shape it was blocked out against. A\nlegacy flat copy (`dprims/{name}/{name}.usda`) is never written again and\nstays readable forever; new placements do not reuse it.\n\nRaises:\n    DprimRootCollisionError: the dprim root resolves to the managed publish\n        store. Nothing is written.\n    RuntimeError / OSError: the kit item or the kit manifest could not be\n        read, the staged copy could not be renamed into place (see\n        _publish_tmp_dir), or the resulting dprim failed verification. Loud\n        is deliberate -- an unverified dprim becomes an unresolvable payload\n        that add_payload would report as success.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "proj_name": {
-            "type": "string"
-          },
-          "asset_type": {
-            "type": "string"
-          },
-          "asset_name": {
-            "type": "string"
-          },
-          "proj_root": {
-            "type": "string"
-          },
-          "kit_source_dir": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          }
-        },
-        "required": [
-          "proj_name",
-          "asset_type",
-          "asset_name",
-          "proj_root"
-        ],
-        "additionalProperties": false
-      },
-      "x-lib": "assetlib"
-    },
-    {
-      "name": "fetch_asset_categories",
-      "description": "Docstring for fetch_asset_categories\n\n:param proj_code: The project code to fetch categories for. Falls back to\n    the MVL_PROJECT env var (context.proj) when not given.\n:return: The project data as a dictionary.\n:rtype: dict",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "proj_code": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          }
-        },
-        "required": [],
-        "additionalProperties": false
-      },
-      "x-lib": "assetlib"
-    },
-    {
-      "name": "fetch_assets",
-      "description": "Fetch assets for a given project code.\n\nArgs:\n    proj_code: The project code to fetch assets for. Falls back to the\n        MVL_PROJECT env var (context.proj) when not given.\n\nReturns:\n    Parsed JSON response containing asset data.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "proj_code": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          }
-        },
-        "required": [],
-        "additionalProperties": false
-      },
-      "x-lib": "assetlib"
-    },
-    {
-      "name": "fetch_assets_for_type",
-      "description": "Return sorted asset codes for the given asset type that exist on disk.\n\nArgs:\n    asset_type: Asset type name as it appears in the API (e.g. 'environments', 'characters').\n    proj_code: The project code to fetch assets for. Falls back to the\n        MVL_PROJECT env var (context.proj) when not given.\n\nReturns:\n    Sorted list of asset code strings.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "asset_type": {
-            "type": "string"
-          },
-          "proj_code": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          }
-        },
-        "required": [
-          "asset_type"
-        ],
-        "additionalProperties": false
-      },
-      "x-lib": "assetlib"
-    },
-    {
-      "name": "fetch_categories_for_type",
-      "description": "Return sorted category names for the given asset type (e.g. 'environments', 'characters').\n\nproj_code falls back to the MVL_PROJECT env var (context.proj) when not given.\n\nCategories are per-project BY DESIGN upstream: the table holds ~97 rows that\nresolve to ~30 distinct names because each project carries its own copy\n(16 projects each own a 'hero'). Scoping to the project is therefore what\nmakes this list meaningful \u2014 without it the caller gets 'hero' sixteen times.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "asset_type": {
-            "type": "string"
-          },
-          "proj_code": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          }
-        },
-        "required": [
-          "asset_type"
-        ],
-        "additionalProperties": false
-      },
-      "x-lib": "assetlib"
-    },
-    {
-      "name": "fetch_from_api",
-      "description": "Fetch data from the imaginarium REST API.\n\nRetargeted 2026-09-17 off the retired theatre-api (``hvsklzerl7\u2026/dev/api/v1``),\nwhose resource-per-entity routes (``/projects``, ``/asset-types``, ``/assets``)\ndo not exist on imaginarium. The current target is the generic CRUD API, which\naddresses every entity through one ``/records`` route plus a ``table`` param::\n\n    fetch_from_api(params={\"table\": \"projects\"})\n    fetch_from_api(params={\"table\": \"asset_categories\", \"assetTypeId\": \"<uuid>\"})\n\nThis stays a thin, general-purpose escape hatch with its original signature, so\nthe agent tool surface is unchanged. **The assetlib handlers do not use it** \u2014\nthey go through :mod:`assetlib._records`, which adds the paging this does not do.\nPrefer that for anything that can return more than one page: the API silently\nclamps ``limit`` to its own ceiling, so a single call here can return a partial\nresult set that looks exactly like a complete one.\n\nAuth is best-effort: the endpoint currently has no authorizer, so an\n``Authorization`` header is attached only when the launcher's remembered login\ncan mint one, and its absence is not an error. On a 401/403 the token is\nrefreshed once and the request retried.\n\nArgs:\n    endpoint_url: Base URL of the API (``target`` is appended as a path segment).\n    target: Resource path segment \u2014 ``\"records\"`` for every entity on this API.\n    headers: Optional HTTP headers. A caller-supplied ``Authorization`` is\n        respected; otherwise one is injected automatically when available.\n    params: Query parameters. Must include ``table`` for this API.\n    method: HTTP method (GET, POST, etc.)\n    data: Optional request body for POST/PUT requests.\n\nReturns:\n    Parsed JSON response from the API \u2014 ``{\"table\", \"count\", \"items\"}`` for a\n    list, ``{\"table\", \"item\"}`` for a single record.\n\nRaises:\n    requests.exceptions.RequestException: If the API request fails.\n    json.JSONDecodeError: If the response is not valid JSON.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "endpoint_url": {
-            "type": "string",
-            "default": "https://v5djr21csh.execute-api.us-east-1.amazonaws.com/beta"
-          },
-          "target": {
-            "type": "string",
-            "default": "records"
-          },
-          "headers": {
-            "nullable": true,
-            "default": null
-          },
-          "params": {
-            "nullable": true,
-            "default": null
-          },
-          "method": {
-            "type": "string",
-            "default": "GET"
-          },
-          "data": {
-            "nullable": true,
-            "default": null
-          }
-        },
-        "required": [],
-        "additionalProperties": false
-      },
-      "x-lib": "assetlib"
-    },
-    {
-      "name": "fetch_project",
-      "description": "Docstring for fetch_project\n\n:param proj_code: The project code who's data you want to fetch. Usually got through MVL_PROJECT env var.\n:type proj_code: str\n:return: The project data as a dictionary.\n:rtype: dict",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "proj_code": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "proj_code"
-        ],
-        "additionalProperties": false
-      },
-      "x-lib": "assetlib"
-    },
-    {
-      "name": "fetch_types",
-      "description": "Docstring for fetch_types\n\n:param proj_code: Accepted for signature compatibility; asset types are\n    currently GLOBAL (six rows shared by every project), and the records API\n    exposes no projectId filter on them, so this is not used to scope the\n    query. Kept so callers and the tool spec are unchanged, and so scoping\n    can be added here alone if types ever become per-project.\n:return: The project data as a dictionary.\n:rtype: dict",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "proj_code": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null
-          }
-        },
-        "required": [],
-        "additionalProperties": false
-      },
-      "x-lib": "assetlib"
     },
     {
       "name": "get_asset_path",
@@ -7944,6 +7876,28 @@
         "additionalProperties": false
       },
       "x-lib": "querylib"
+    },
+    {
+      "name": "check_previz_pins",
+      "description": "The on-open previz report for the sequence holding `stage_path`.\n\nArgs:\n    stage_path: Any layer of the sequence (scene root, shot root, master), or its directory.\n    force:      Run even while the versioned previz layout is off (read-only either way).\n\nReturns:\n    {\"enabled\": bool, \"checked\": bool,\n     -- when checked:\n     \"sequence\", \"master\",\n     \"lock\": {\"access\", \"reason\", \"managed\", \"unit\"},\n     \"can_update\": bool, \"update_blocked_reason\": str | None,\n     \"alarms\": [{\"severity\": \"error\"|\"warning\"|\"info\", \"kind\", \"asset_type\", \"asset_name\", \"label\",\n                 \"prims\", \"layers\", \"message\"}],\n     \"offers\": [{\"key\", \"asset_type\", \"asset_name\", \"to_version\", \"to_label\",\n                 \"from\": [{\"version\", \"label\", \"prims\"}], \"prims\", \"count\",\n                 \"size_from\": {label: [x, y, z] | None}, \"size_to\": [x, y, z] | None, \"message\"}],\n     \"legacy\": {\"layout_version\", \"previz_pins\": [...], \"dprim_placements\": [...], \"upgrade_available\",\n                \"message\"}}\n    Alarm kinds: \"missing_version\" (error), \"incomplete_version\" (error), \"unsupported_layout\" (error),\n    \"pin_outside_master\" (warning), \"update_target_unusable\" (warning), \"draft_placement\" (info),\n    \"unreadable_layer\" (warning), \"not_a_pin\" (warning).\n    `key` = \"{asset_type}/{asset_name}@{to_label}\": the editor asks once per key per session.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib",
+      "x-mutation-scope": "read"
     },
     {
       "name": "do_raycast",
@@ -9351,6 +9305,40 @@
       "x-lib": "querylib"
     },
     {
+      "name": "plan_route_loosen",
+      "description": "What would \"make them less robotic\" do to a group? Computes, for each selected CHARACTER take, the loose numbers (a pace in\npercent and a departure delay in seconds on its START / each STOP mark) the action would leave, and which marks change.\nNOTHING is written. Plan first, then write the numbers with animlib.propose_set_route_loose (agents) or let the tray apply them.\n\nActions (the LEADER is the take in `leader_take_path`; the followers are the other selected takes):\n  loosen  fills in values ONLY where a follower has none: its pace, its START delay and a delay on each of its STOP marks\n          (a START that leaves before the shot, or the lone START of a one-mark take, gets no delay). The values are small and different for every follower and\n          every stop (about 0.5 s of spread and +-5 % pace), derived deterministically from the takes' ids, so asking twice gives\n          the same numbers. Anything already there - a director's hand edit included - is kept; a second call changes nothing.\n          NEVER touches the leader.\n  more    every existing value on every selected take (the leader included) x1.5, clamped to 3 s / 15 %. With no value anywhere\n          in the selection it acts as loosen.\n  less    every existing value / 1.5; a delay that drops below 0.15 s, or a pace below 1.5 %, is removed (three presses from the\n          base level clear it). The leader included.\n  clear   removes every loose value from every selected take (the leader included).\nMark kinds are read from the current route: only a literal START or STOP mark can carry a delay.\n\nRefused (ValueError): an action that is not one of loosen / more / less / clear; an empty or duplicated take list; a take that is\nnot a readable Character Route take of this shot (a prop / camera, ORPHANED, ...); for loosen / more / less, an existing value that\nis out of range (use clear).\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_paths:       The selected takes' composed paths (leader included when it is selected).\n    leader_take_path: The leader's composed take path.\n    action:           \"loosen\" | \"more\" | \"less\" | \"clear\".\n\nReturns:\n    {\"action\", \"leader_take_path\", \"changed\": bool, \"takes\": [per selected take, in the order given:\n      {\"take_path\", \"take_id\", \"is_leader\", \"pace_percent\": the pace it would have after (None = stock),\n       \"depart_delays\": {mark: seconds} it would have after, \"pace_changed\": bool, \"changed_marks\": [mark names],\n       \"changed\": bool, \"set_route_loose\": {\"pace_percent\": None (leave) | 0 (remove) | value,\n       \"depart_delays\": {mark: 0 (remove) | seconds}} - exactly the arguments that write the change,\n       \"removed_stale\": [{\"take_path\", \"mark\", \"reason\"}]}], \"removed_stale\": [every take's entries, flat]}\n    more / less REMOVE (never scale, never refuse the group for) a stored delay that can no longer apply: its mark is no longer a\n    START / STOP, it is a START that leaves before the shot, or it is the lone START of a one-mark (standing) take.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "shot": {
+            "type": "string"
+          },
+          "take_paths": {
+            "type": "array"
+          },
+          "leader_take_path": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "shot",
+          "take_paths",
+          "leader_take_path",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib",
+      "x-mutation-scope": "read"
+    },
+    {
       "name": "preview_blocking_proposal",
       "description": "Predict how each CHARACTER take the open Blocking proposal touches would walk its PROPOSED marks: the marks are\nhanded as data to the same solve as querylib.preview_route_solve (navmesh solver, no bake, no write). A mark on a\nplace slot is given the slot's proposed world location. Editor only.\n\nPredictions, not measurements, and per character: a moment does not synchronise its participants here, so times\nafter a moment chip carry the `unsynchronised` caveat.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:       Shot id, e.g. 'sh001'.\n    take_ref:   One take (its handle or take_path); None = every take the proposal touches.\n\nReturns:\n    {\"proposal_id\", \"revision\", \"prediction_note\",\n     \"previews\": [{take_ref, prim_path, mark_refs: [ref per mark index], result: <preview_route_solve result>\n                   | skipped: str}]}\n    \"Arrive with\" (doc 94 S4, K8): a proposed mark that arrives with a take THIS proposal also touches syncs to that\n    take's PROPOSED marks (solved first; basis \"plan\"), never to its file; a leader the proposal does not touch is\n    resolved as querylib.preview_route_solve does. See preview_route_solve's marks[].sync.\n    `result` is preview_route_solve's result WHOLE (the same `_route_solve_preview.solve_marks` call), nothing\n    dropped: per mark its `traversal` block (automatic climbs / mantles, automatic jumps and drops with their\n    `jump` plan - launch_speed_cm_s, flight, carried_past_cm, apex_cm, ... -, `detection`, and the vault\n    `suggestion` with its `accept` payload when the editor build provides one), plus `traversals`,\n    `suggestions` and `traversal_decision`. See preview_route_solve for every key. Mark i of `result.marks` is\n    `mark_refs[i]`.\n\n    PROP / CAMERA takes (lead 2026-11-05: the agent sets up vehicles, convoys and follow cameras): the row is\n    {take_ref, prim_path, body, mark_refs, kinematic} where `kinematic` is querylib.preview_route_kinematic's return\n    (frame_step 1: bakeable, reason, frames, fps, locations, forward, schedule (one row per mark, in mark order),\n    polyline, warnings, ground, clearance (.summary), bank (.summary), ...) evaluated on the PROPOSED state inside a\n    replay that is then rolled back, plus `follow` / `convoy` reports and `basis`: \"plan\" when a convoy leader /\n    follow-camera vehicle / camera aim target was read from its PROPOSED kinematic path (the proposal touches it, or\n    it has no recording), \"recorded\" when every one was read from its recording, None when the take reads no other\n    prop. Record itself still needs the leader's recording. A take that cannot be evaluated has `bakeable` False\n    and the `reason`; there is no `skipped` on these rows.",
       "parameters": {
@@ -9411,7 +9399,7 @@
     },
     {
       "name": "preview_route_solve",
-      "description": "Predict how a character would walk a list of Route marks, WITHOUT saving them or baking anything.\n\nRuns the navmesh solver the GenAnim baker runs before it simulates (editor-only; goes through\nutils.ue_bridge -> UTheatreRouteSolvePreviewLibrary). No proxy, no fixed-step clock, no file write, no undo step.\nThe marks are DATA in the Route mark schema (UE world cm), so unsaved / in-memory marks (a proposal) preview\nexactly like a saved take. For a saved take use querylib.preview_route_take_solve.\n\nTHE TIMES ARE PREDICTIONS, not measurements: on the GenAnim gate take the bake measured arrivals within ~0.3\nframes of them, and that agreement exists only for hold/turn marks. See `prediction_note`.\n\nWhat it models: leg path (navmesh), gait, authored travel_seconds, corner rounding, `idle` beats with a\nduration, `turn` beats with `turn_degrees` (time = max(duration, |deg| / turn rate)). What it does NOT model it\nREPORTS (never silently): every beat with `status` modeled | partial | ignored + reason, `ignored` (flat list),\nand per-mark `arrive_caveats` / `leave_caveats` in {lower_bound, unsynchronised, leg_event_unmodeled}.\nA moment chip does not synchronise participants here: times after it carry `unsynchronised`.\nRefused: legPath 'direct' (not expressible), a mark with no `location` (place-ref marks must be resolved by the\ncaller), and any non-Character prim.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered. The open stage actor must show it.\n    shot:       Shot id, e.g. 'sh001'.\n    prim_path:  The character prim the marks drive, e.g. '/world/sc_02/chr/paler_1' (body must derive 'character').\n    marks:      [{name?, location: [x,y,z] UE cm, leg_path?, travel_seconds?, gait?, end_behavior?, place_ref?,\n                  beats?: [{name?, kind, duration_seconds?, elastic?, until_shot_end?, turn_degrees?,\n                  face_direction?, target?}], events?: [{name?, kind, obstacle_path, variant?, pinned?,\n                  cross_point?, cross_direction?}]}], index 0 = START, last = GOAL. This is\n                the mark shape querylib.get_route_take returns. height_mode is accepted ('ground'); hold_seconds /\n                ease / orient are Prop/Camera-only and are refused, exactly as a write would.\n    upper:      Optional upper-body items (doc 108), in get_route_take's `upper` shape. They NEVER change the solve's\n                times; the result then carries \"upper\": [{name, kind, start_seconds, end_seconds, start_frame,\n                end_frame, end_rule (duration | next_stance | take_end | clip | unresolved), problems}] and\n                \"upper_problems\": [{code, item, detail, severity}] - the rules that need times: UPPER_OVERLAP,\n                UPPER_HAND_BUSY (a gesture during a stance), UPPER_ACTION_NO_STANCE, amber UPPER_IN_TRAVERSAL.\n                start = the anchor mark's predicted arrive / leave (or the shot start) + offset_seconds; a stance with\n                no duration ends at the next stance or the shot end; an action with no duration ends with its clip\n                (end None here). Seconds from the shot start.\n\nReturns:\n    {\"ok\", \"failed_stage\", \"message\", \"prediction_note\", \"predicted_total_seconds\", \"turn_rate_deg_s\",\n     \"start_yaw_deg_assumed\", \"legs\": [{from_mark, to_mark, gait, gait_auto, gait_carried, cruise_cm_s,\n     rounded_length_cm, travel_seconds, travel_source, outside_gait_band, infeasible, warnings}],\n     \"marks\": [{index, name, route_kind, solver_kind, location, predicted_arrive_seconds,\n     predicted_leave_seconds, predicted_arrive_frame, predicted_leave_frame, hold_seconds, hold_is_epsilon,\n     turn_degrees, turn_duration_seconds, held_until_shot_end, arrive_caveats, leave_caveats,\n     beats: [{name, kind, status, seconds, reason}]}],\n     \"ignored\": [str], \"warnings\": [str], \"corner_log\": [str],\n     \"driven_polyline\": [[x,y,z] UE cm], \"driven_leg_speed_cm_s\": [float], \"driven_leg_gait\": [str],\n     \"stage_path\", \"shot\", \"prim_path\", \"shot_start_frame\", \"fps\", \"invalid_reason\"}\n    legs[].gait_carried: an 'auto' leg out of a pass-through mark (no beats) with no travel_seconds keeps the gait\n    of the leg it arrives from (`gait` is then that carried gait: it does not slow down unless a gait is set\n    explicitly); an 'auto' leg after START or a mark with beats walks, one with travel_seconds is staged to fit it.\n    A take with traversal events (vault / hurdle / mantle; doc 89a X4) also gets \"traversals\": [{event,\n    mark_index, kind, obstacle_path, valid, used, code, reason, warnings, class, height_cm, depth_cm,\n    straddles_mark, cross_point, cross_direction, pin_point, pin_direction, clip, chosen_for_gait,\n    gait_reselected, seconds_to_ledge, seconds_to_hand_back, entry_speed_cm_s, exit_speed_cm_s, take_off,\n    landing, take_off_seconds, crossing_seconds, landing_seconds, *_frame}], \"traversal_notes\",\n    \"traversal_gait_reselected\", \"navmesh_builds\", \"traversal_note\"; legs a traversal touches get a \"traversal\"\n    breakdown. An INVALID traversal is used: False with its code + reason, and its leg is solved without it.\n    Every take (doc 89 \"DETECT AND SUGGEST\" / \"CLIMB IS AUTOMATIC\"; doc 91 jumps): marks[].traversal = {source:\n    auto | stored | none, kind, class, obstacle_path, rise_cm, used, code, reason, detection: {class, needed,\n    hysteresis_held, reason, face_normal, warnings, fingerprint}, suggestion: {kind: vault, text, obstacle_path,\n    height_cm, depth_cm, straight_cm, detour_cm, accept?} | None, decision, arrival, jump, jump_decision,\n    straight_on_top}, all describing the leg INTO that mark. A mark up on an obstacle is climbed / mantled\n    AUTOMATICALLY (source auto, kind mantle, class mantle | climb by the rise from the surface under the take-off,\n    so a climb from one box's top onto a taller one is automatic too; nothing stored). Leaving a top is automatic\n    as well, when no walk joins the two marks: a lower mark = a drop, another top at about the same height\n    across a gap = a jump (kind jump, class drop | jump, source auto; a jump UP across a gap is INVALID\n    JUMP_UP_NOT_OFFERED). `jump` = null, or {class, gap_cm,\n    drop_cm, entry_speed_cm_s, launch_speed_cm_s, needed_speed_cm_s, flight, carried_past_cm, flight_seconds,\n    steps, step_seconds, apex_cm, touchdown_vz_cm_s, take_off, landing, landing_is_arrival, landing_past_mark_cm,\n    fingerprint, decision_reason, used, code, reason, warnings, arc, run_up}: the flight is set by a ~40 cm apex.\n    A slower approach than the gap needs gets a RUN-UP (flight \"runup\"): the leg into the take-off speeds up at\n    sprint to the launch speed (capped at sprint; the leg's gait is not changed) - run_up = {approach_speed_cm_s,\n    take_off_speed_cm_s, length_cm, start, from_leg_start, gait, accel_cm_s2, short, run_off_decel_cm_s2,\n    run_off_cm}, null without one - and after the landing RUNS OFF that speed at sprint's stop decel back to the\n    leg's cruise. When even a sprint cannot reach it within the run-up (flight \"runupshort\"), an amber warning\n    and a taller arc at the speed it does reach. A faster approach carries the landing past the mark\n    (carried_past_cm; when that would be off the far top, an exact landing on a flatter arc instead - `flight`\n    names the branch). entry_speed_cm_s is the take-off speed (the run-up's, when there is one). Drops are\n    step-offs. A vault is only SUGGESTED (the leg walks\n    around; \"suggestions\" lists them). When the editor build provides it, suggestion.accept =\n    {insert_before_mark, mark_location, event: {kind: vault, obstacle_path, cross_point, cross_direction,\n    pinned: true}}: exactly what the tray's\n    Accept writes (a new mark at mark_location, inserted before insert_before_mark, carrying that pinned event);\n    older builds omit `accept`. \"traversal_decision\" is the per-mark decision string the bake records. Every key\n    the C++ preview emits is returned as is: this handler adds keys, it never drops one.\n    \"Arrive with\" (doc 94 S4, section 14): a mark whose `sync` is set (get_route_take's resolved view, or the raw\n    {leader_take_id, leader_mark, offset_seconds}) is RE-TIMED in memory - nothing is written - so it is reached at\n    target = the leader's arrival at leader_mark + offset_seconds. The leader's number: its PLAYING and FRESH\n    recording (basis \"recorded\"), else the leader take's own preview (basis \"plan\"; a leader that follows someone is\n    re-timed first, so chains follow re-timed times; cached per leader input hash). Only legs with no travel_seconds\n    flex, inside their gaits (auto: up to a natural sprint, down to a natural walk; an explicit gait inside its own\n    band); an early mark first waits in an elastic idle on the window's anchor. One verify on the real planner, one\n    correction if a clip switched, then the residual is reported. Such a mark gets marks[].sync = {status: met | late\n    | early | refused | not_playing | broken, retime_status: met | late | early | None, message (the card's sentence),\n    target_seconds | None, target_frame | None, basis: recorded | plan | None, late_seconds, early_seconds (> 0 only\n    for an amber shortfall over one frame), arrive_seconds (the re-timed arrival), own_pace_arrive_seconds (before\n    the re-time), elastic_wait_seconds, leader_character, leader_take_path, leader_mark, offset_seconds,\n    leader_arrive_seconds | None, problem_code | None}. `broken`: a SYNC_* problem (problem_code; no re-time).\n    `refused`: no leader number (its plan failed; no re-time). `not_playing`: ANOTHER take of the leader's\n    character is the one playing - re-timed against the named take's times anyway, retime_status says how it went.\n    The legs and times of the whole result are the RE-TIMED take: legs[].travel_source \"sync\" and legs[].sync_retimed\n    mark a flexed leg (gait_auto stays what is authored). Top level: \"sync\" = {synced_marks, planner_calls (after the\n    plain solve: 0-2), pure_solve_calls, corrected, retime_ms, leader_preview_ms, leader_previews, leader_cache_hits,\n    leader_resolve_ms, notes} and \"sync_note\". A take with no synced mark gets none of these keys.\n    invalid_reason: None, or the plain sentence of the ordering / posture rule the marks break (e.g. a character\n    still seated when it leaves its mark). It is not a refusal: the solve still runs; a take saved like this reads\n    INVALID and is not bakeable until fixed (lead ruling 2026-10-13).\n    Times are seconds from the shot start (frame = shot_start_frame + seconds * fps). On ok=False only\n    failed_stage / message / warnings / prediction_note and the echo fields are meaningful\n    (failed_stage in input | driver | world | stage | agent | gather | recast | detour | route | solve).\n\nRaises:\n    RouteError / ValueError for a refusal (non-character body, invalid marks); RuntimeError when the editor\n    library is unavailable.",
+      "description": "Predict how a character would walk a list of Route marks, WITHOUT saving them or baking anything.\n\nRuns the navmesh solver the GenAnim baker runs before it simulates (editor-only; goes through\nutils.ue_bridge -> UTheatreRouteSolvePreviewLibrary). No proxy, no fixed-step clock, no file write, no undo step.\nThe marks are DATA in the Route mark schema (UE world cm), so unsaved / in-memory marks (a proposal) preview\nexactly like a saved take. For a saved take use querylib.preview_route_take_solve.\n\nTHE TIMES ARE PREDICTIONS, not measurements: on the GenAnim gate take the bake measured arrivals within ~0.3\nframes of them, and that agreement exists only for hold/turn marks. See `prediction_note`.\n\nWhat it models: leg path (navmesh), gait, authored travel_seconds, corner rounding, `idle` beats with a\nduration, `turn` beats with `turn_degrees` (time = max(duration, |deg| / turn rate)). What it does NOT model it\nREPORTS (never silently): every beat with `status` modeled | partial | ignored + reason, `ignored` (flat list),\nand per-mark `arrive_caveats` / `leave_caveats` in {lower_bound, unsynchronised, leg_event_unmodeled}.\nA moment chip does not synchronise participants here: times after it carry `unsynchronised`.\nRefused: legPath 'direct' (not expressible), a mark with no `location` (place-ref marks must be resolved by the\ncaller), and any non-Character prim.\n\nArgs:\n    stage_path: SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered. The open stage actor must show it.\n    shot:       Shot id, e.g. 'sh001'.\n    prim_path:  The character prim the marks drive, e.g. '/world/sc_02/chr/paler_1' (body must derive 'character').\n    marks:      [{name?, location: [x,y,z] UE cm, leg_path?, travel_seconds?, gait?, end_behavior?, place_ref?,\n                  beats?: [{name?, kind, duration_seconds?, elastic?, until_shot_end?, turn_degrees?,\n                  face_direction?, target?}], events?: [{name?, kind, obstacle_path, variant?, pinned?,\n                  cross_point?, cross_direction?}]}], index 0 = START, last = GOAL. This is\n                the mark shape querylib.get_route_take returns. height_mode is accepted ('ground'); hold_seconds /\n                ease / orient are Prop/Camera-only and are refused, exactly as a write would.\n    upper:      Optional upper-body items (doc 108), in get_route_take's `upper` shape. They NEVER change the solve's\n                times; the result then carries \"upper\": [{name, kind, start_seconds, end_seconds, start_frame,\n                end_frame, end_rule (duration | next_stance | take_end | clip | unresolved), problems}] and\n                \"upper_problems\": [{code, item, detail, severity}] - the rules that need times: UPPER_OVERLAP,\n                UPPER_HAND_BUSY (a gesture during a stance), UPPER_ACTION_NO_STANCE, amber UPPER_IN_TRAVERSAL.\n                start = the anchor mark's predicted arrive / leave (or the shot start) + offset_seconds; a stance with\n                no duration ends at the next stance or the shot end; an action with no duration ends with its clip\n                (end None here). Seconds from the shot start.\n    loose:      Optional loose-group timing of the take, in get_route_take's `loose` shape ({pace_percent: float | None,\n                depart_delays, cap_seconds}); only `pace_percent` is read here - each START / STOP mark's delay is the mark's\n                own `depart_delay_seconds`. Both go to the solve (a proposed pace / delay previews before Accept); the preview's\n                marks[].sync then also carries loose_natural_seconds, loose_allowance_seconds, loose_capped. None = stock.\n\nReturns:\n    {\"ok\", \"failed_stage\", \"message\", \"prediction_note\", \"predicted_total_seconds\", \"turn_rate_deg_s\",\n     \"start_yaw_deg_assumed\", \"legs\": [{from_mark, to_mark, gait, gait_auto, gait_carried, cruise_cm_s,\n     rounded_length_cm, travel_seconds, travel_source, outside_gait_band, infeasible, warnings}],\n     \"marks\": [{index, name, route_kind, solver_kind, location, predicted_arrive_seconds,\n     predicted_leave_seconds, predicted_arrive_frame, predicted_leave_frame, hold_seconds, hold_is_epsilon,\n     turn_degrees, turn_duration_seconds, held_until_shot_end, arrive_caveats, leave_caveats,\n     beats: [{name, kind, status, seconds, reason}]}],\n     \"ignored\": [str], \"warnings\": [str], \"corner_log\": [str],\n     \"driven_polyline\": [[x,y,z] UE cm], \"driven_leg_speed_cm_s\": [float], \"driven_leg_gait\": [str],\n     \"stage_path\", \"shot\", \"prim_path\", \"shot_start_frame\", \"fps\", \"invalid_reason\"}\n    legs[].gait_carried: an 'auto' leg out of a pass-through mark (no beats) with no travel_seconds keeps the gait\n    of the leg it arrives from (`gait` is then that carried gait: it does not slow down unless a gait is set\n    explicitly); an 'auto' leg after START or a mark with beats walks, one with travel_seconds is staged to fit it.\n    A take with traversal events (vault / hurdle / mantle; doc 89a X4) also gets \"traversals\": [{event,\n    mark_index, kind, obstacle_path, valid, used, code, reason, warnings, class, height_cm, depth_cm,\n    straddles_mark, cross_point, cross_direction, pin_point, pin_direction, clip, chosen_for_gait,\n    gait_reselected, seconds_to_ledge, seconds_to_hand_back, entry_speed_cm_s, exit_speed_cm_s, take_off,\n    landing, take_off_seconds, crossing_seconds, landing_seconds, *_frame}], \"traversal_notes\",\n    \"traversal_gait_reselected\", \"navmesh_builds\", \"traversal_note\"; legs a traversal touches get a \"traversal\"\n    breakdown. An INVALID traversal is used: False with its code + reason, and its leg is solved without it.\n    Every take (doc 89 \"DETECT AND SUGGEST\" / \"CLIMB IS AUTOMATIC\"; doc 91 jumps): marks[].traversal = {source:\n    auto | stored | none, kind, class, obstacle_path, rise_cm, used, code, reason, detection: {class, needed,\n    hysteresis_held, reason, face_normal, warnings, fingerprint}, suggestion: {kind: vault, text, obstacle_path,\n    height_cm, depth_cm, straight_cm, detour_cm, accept?} | None, decision, arrival, jump, jump_decision,\n    straight_on_top}, all describing the leg INTO that mark. A mark up on an obstacle is climbed / mantled\n    AUTOMATICALLY (source auto, kind mantle, class mantle | climb by the rise from the surface under the take-off,\n    so a climb from one box's top onto a taller one is automatic too; nothing stored). Leaving a top is automatic\n    as well, when no walk joins the two marks: a lower mark = a drop, another top at about the same height\n    across a gap = a jump (kind jump, class drop | jump, source auto; a jump UP across a gap is INVALID\n    JUMP_UP_NOT_OFFERED). `jump` = null, or {class, gap_cm,\n    drop_cm, entry_speed_cm_s, launch_speed_cm_s, needed_speed_cm_s, flight, carried_past_cm, flight_seconds,\n    steps, step_seconds, apex_cm, touchdown_vz_cm_s, take_off, landing, landing_is_arrival, landing_past_mark_cm,\n    fingerprint, decision_reason, used, code, reason, warnings, arc, run_up}: the flight is set by a ~40 cm apex.\n    A slower approach than the gap needs gets a RUN-UP (flight \"runup\"): the leg into the take-off speeds up at\n    sprint to the launch speed (capped at sprint; the leg's gait is not changed) - run_up = {approach_speed_cm_s,\n    take_off_speed_cm_s, length_cm, start, from_leg_start, gait, accel_cm_s2, short, run_off_decel_cm_s2,\n    run_off_cm}, null without one - and after the landing RUNS OFF that speed at sprint's stop decel back to the\n    leg's cruise. When even a sprint cannot reach it within the run-up (flight \"runupshort\"), an amber warning\n    and a taller arc at the speed it does reach. A faster approach carries the landing past the mark\n    (carried_past_cm; when that would be off the far top, an exact landing on a flatter arc instead - `flight`\n    names the branch). entry_speed_cm_s is the take-off speed (the run-up's, when there is one). Drops are\n    step-offs. A vault is only SUGGESTED (the leg walks\n    around; \"suggestions\" lists them). When the editor build provides it, suggestion.accept =\n    {insert_before_mark, mark_location, event: {kind: vault, obstacle_path, cross_point, cross_direction,\n    pinned: true}}: exactly what the tray's\n    Accept writes (a new mark at mark_location, inserted before insert_before_mark, carrying that pinned event);\n    older builds omit `accept`. \"traversal_decision\" is the per-mark decision string the bake records. Every key\n    the C++ preview emits is returned as is: this handler adds keys, it never drops one.\n    \"Arrive with\" (doc 94 S4, section 14): a mark whose `sync` is set (get_route_take's resolved view, or the raw\n    {leader_take_id, leader_mark, offset_seconds}) is RE-TIMED in memory - nothing is written - so it is reached at\n    target = the leader's arrival at leader_mark + offset_seconds. The leader's number: its PLAYING and FRESH\n    recording (basis \"recorded\"), else the leader take's own preview (basis \"plan\"; a leader that follows someone is\n    re-timed first, so chains follow re-timed times; cached per leader input hash). Only legs with no travel_seconds\n    flex, inside their gaits (auto: up to a natural sprint, down to a natural walk; an explicit gait inside its own\n    band); an early mark first waits in an elastic idle on the window's anchor. One verify on the real planner, one\n    correction if a clip switched, then the residual is reported. Such a mark gets marks[].sync = {status: met | late\n    | early | refused | not_playing | broken, retime_status: met | late | early | None, message (the card's sentence),\n    target_seconds | None, target_frame | None, basis: recorded | plan | None, late_seconds, early_seconds (> 0 only\n    for an amber shortfall over one frame), arrive_seconds (the re-timed arrival), own_pace_arrive_seconds (before\n    the re-time), elastic_wait_seconds, leader_character, leader_take_path, leader_mark, offset_seconds,\n    leader_arrive_seconds | None, problem_code | None}. `broken`: a SYNC_* problem (problem_code; no re-time).\n    `refused`: no leader number (its plan failed; no re-time). `not_playing`: ANOTHER take of the leader's\n    character is the one playing - re-timed against the named take's times anyway, retime_status says how it went.\n    The legs and times of the whole result are the RE-TIMED take: legs[].travel_source \"sync\" and legs[].sync_retimed\n    mark a flexed leg (gait_auto stays what is authored). Top level: \"sync\" = {synced_marks, planner_calls (after the\n    plain solve: 0-2), pure_solve_calls, corrected, retime_ms, leader_preview_ms, leader_previews, leader_cache_hits,\n    leader_resolve_ms, notes} and \"sync_note\". A take with no synced mark gets none of these keys.\n    invalid_reason: None, or the plain sentence of the ordering / posture rule the marks break (e.g. a character\n    still seated when it leaves its mark). It is not a refusal: the solve still runs; a take saved like this reads\n    INVALID and is not bakeable until fixed (lead ruling 2026-10-13).\n    Times are seconds from the shot start (frame = shot_start_frame + seconds * fps). On ok=False only\n    failed_stage / message / warnings / prediction_note and the echo fields are meaningful\n    (failed_stage in input | driver | world | stage | agent | gather | recast | detour | route | solve).\n\nRaises:\n    RouteError / ValueError for a refusal (non-character body, invalid marks); RuntimeError when the editor\n    library is unavailable.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -9430,6 +9418,13 @@
           "upper": {
             "type": [
               "array",
+              "null"
+            ],
+            "default": null
+          },
+          "loose": {
+            "type": [
+              "object",
               "null"
             ],
             "default": null
@@ -9998,7 +9993,7 @@
     },
     {
       "name": "create_assembly_draft",
-      "description": "Create (or re-open) the draft layer for a previz assembly.\n\nArgs:\n    proj_root:   The resolved UTheatreStageSettings::RootPath -- the\n                 project's LOCAL tree. REQUIRED and passed explicitly;\n                 never PROJECTS_ROOT_DIR, never 'T:', never get_context().\n    proj_name:   Project code, e.g. 'bb3'.\n    asset_type:  'props' or 'foliage' (the TYPE segment of the path).\n    asset_name:  Assembly name; also the directory name, the layer stem and\n                 the root prim name. Must match ^[a-z][a-z0-9_]*$.\n    ruler:       REQUIRED reference measurement, see _validate_ruler:\n                 {\"kind\": \"queried\"|\"prior\", \"source\": str,\n                  \"measured_cm\": float > 0, \"derivation\": str}.\n    kit_version: The blockout kit version the assembly is being authored\n                 against, recorded on the layer so a later reader can tell\n                 which kit geometry the sizing was solved for.\n\nReturns:\n    {\"draft_layer\": str, \"root_prim\": str, \"ruler\": dict,\n     \"kit_version\": str}\n\nRaises:\n    RulerRequiredError: ruler absent or malformed.\n    ValueError:         proj_root/proj_name empty, illegal asset_name, or\n                        an existing draft layer belonging to another\n                        assembly.",
+      "description": "Create (or re-open) the draft layer for a previz assembly.\n\nArgs:\n    proj_root:   The resolved UTheatreStageSettings::RootPath -- the\n                 project's LOCAL tree. REQUIRED and passed explicitly;\n                 never PROJECTS_ROOT_DIR, never 'T:', never get_context().\n    proj_name:   Project code, e.g. 'bb3'.\n    asset_type:  'props' or 'foliage' (the TYPE segment of the path).\n    asset_name:  Assembly name; also the directory name, the layer stem and\n                 the root prim name. Must match ^[a-z][a-z0-9_]*$.\n    ruler:       REQUIRED reference measurement, see _validate_ruler:\n                 {\"kind\": \"queried\"|\"prior\", \"source\": str,\n                  \"measured_cm\": float > 0, \"derivation\": str}.\n    kit_version: The blockout kit version the assembly is being authored\n                 against, recorded on the layer so a later reader can tell\n                 which kit geometry the sizing was solved for.\n    draft_layer: Keyword-only. None (default) = the previz draft\n                 `{proj_root}/{proj}/publish/{type}/previz/{asset}/draft/\n                 {asset}_draft.usda`, exactly as before. Otherwise the\n                 \"Generate It\" draft that `assetlib.generate_version_begin`\n                 made (doc 135 section 4): an absolute path to an EXISTING\n                 `draft.usda` inside `{proj_root}/{proj}/work/generate/`\n                 (refused anywhere else). In that form asset_type may be\n                 any generatable type (props / environments / foliage /\n                 vehicles) and asset_name is the catalog asset code, which\n                 must be a valid USD prim name (it is the root prim; no\n                 path is derived from it). The ruler is still required.\n\nReturns:\n    {\"draft_layer\": str, \"root_prim\": str, \"ruler\": dict,\n     \"kit_version\": str}\n\nRaises:\n    RulerRequiredError: ruler absent or malformed.\n    ValueError:         proj_root/proj_name empty, illegal asset_name, or\n                        an existing draft layer belonging to another\n                        assembly.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -10019,6 +10014,13 @@
           },
           "kit_version": {
             "type": "string"
+          },
+          "draft_layer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [
@@ -10350,7 +10352,7 @@
     },
     {
       "name": "ensure_env_assembly",
-      "description": "Ensure a published environment assembly USD exists and lists exactly the sections\npublished beside it:\n    {root}/{proj}/publish/environments/{category}/{category}/{category}.usda\nwhere root is the project root (proj_root, else PROJECTS_ROOT_DIR) when the category is\npublished there, else T:.\n\nThe assembly aggregates all section sub-assets found in the category folder.\nEach section is a sub-directory whose name matches a {name}.usda file inside it.\n\nAn existing assembly is RECONCILED (the lead, 2026-10-05): a section published since gains\nits payload, and a section whose file is gone loses it. Only section prims carrying the\n`../{name}/{name}.usda` payload this function authors are ever removed; anything else\nunder the root (hand-authored) is left alone. It saves only when something changed.\n\nargs:\n    asset_category (str): The environment category name, e.g. \"cave\"\n    proj_root (str): The project root; defaults to PROJECTS_ROOT_DIR.\n\nreturns:\n    str: Absolute path to the assembly USDA file.",
+      "description": "Ensure a published environment assembly USD exists and lists exactly the sections\npublished beside it:\n    {root}/{proj}/publish/environments/{category}/{category}/{category}.usda\nwhere root is the project root (proj_root, else PROJECTS_ROOT_DIR) when the category is\npublished there, else T:.\n\nThe assembly aggregates all section sub-assets found in the category folder.\nEach section is a sub-directory whose name matches a {name}.usda file inside it.\n\nAn existing assembly is RECONCILED (the lead, 2026-10-05): a section published since gains\nits payload, and a section whose file is gone loses it. Only section prims carrying the\n`../{name}/{name}.usda` payload this function authors are ever removed; anything else\nunder the root (hand-authored) is left alone. It saves only when something changed.\n\nargs:\n    asset_category (str): The environment category name, e.g. \"cave\"\n    proj_root (str): The project root; defaults to PROJECTS_ROOT_DIR.\n\nA category under show sync (`{category}/.theatre_sync/`, see `is_managed`) is NEVER rewritten here (2026-11-26,\nplugin doc 115 section 27): its existing assembly is returned as it is, and a missing one raises. Reconciling it\nwould turn opening a scene into an environment change the launcher then checks in (and, mid terrain export, would\nadd a chunk payload with no placement, at the origin, into the builder's own file).\n\nreturns:\n    str: Absolute path to the assembly USDA file.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -10439,7 +10441,7 @@
     },
     {
       "name": "enter_shot_design",
-      "description": "Sublayer {seq}_scene_clips.usda above the master in the scene root, creating\na minimal but valid clips file (via create_clip_layer) if it doesn't yet exist.\n\nEdit target is NOT touched.\n\nIf the root still carries a shot's lay layer (it was saved in Shot-mode form), every shot lay is removed\nIN MEMORY - the root is not saved - scene_clips is placed exactly as exit_shot leaves it, and the user is\nwarned.\n\nArgs:\n    stage_path: Path to the stage for which to enter shot design.\n\nReturns:\n    The path to the clip layer.",
+      "description": "Sublayer {seq}_scene_clips.usda above the master in the scene root, creating\na minimal but valid clips file (via create_clip_layer) if it doesn't yet exist.\n\nEdit target is NOT touched.\n\nIf the root still carries a shot's lay layer (it was saved in Shot-mode form), every shot lay is removed\nIN MEMORY - the root is not saved - scene_clips is placed exactly as exit_shot leaves it, and the user is\nwarned.\n\nREAD-ONLY SEQUENCE (write_guard.is_read_only: show sync, or a newer scene format). Entering Shot Design is\nviewing, so it writes NO file into the sequence: a file that appears in a read-only synced tree is a local\nedit to show sync's scan (it blocks refreshes and orphaning). Everything is derived in memory instead:\n  - no clips file yet: none is created; the root is only cleaned of stale shot lays, and \"\" is returned\n    (there are no shot clips to show);\n  - clips whose transform form no longer matches master are re-expressed in memory, not saved (pinned, so\n    the edit outlives this call until the stage composes the clip);\n  - the scene manifest is regenerated into the live manifest layer in memory, not exported.\nA writable / unmanaged sequence behaves exactly as before.\n\nArgs:\n    stage_path: Path to the stage for which to enter shot design.\n\nReturns:\n    The path to the clip layer (\"\" on a read-only sequence that has none).",
       "parameters": {
         "type": "object",
         "properties": {

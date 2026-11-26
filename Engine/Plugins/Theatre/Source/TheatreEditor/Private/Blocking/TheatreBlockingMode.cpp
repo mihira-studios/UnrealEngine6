@@ -1197,6 +1197,41 @@ bool FTheatreBlockingMode::SetRowSpacingCm(double SpacingCm)
 	return true;
 }
 
+void FTheatreBlockingMode::SetCastShowAll(bool bShowAll)
+{
+	if (bActive && State.bCastShowAll != bShowAll)
+	{
+		State.bCastShowAll = bShowAll; // UI only: no PersistGroup (like FocusedPrim)
+		NotifyStateChanged();
+	}
+}
+
+bool FTheatreBlockingMode::LoosenGroup(TheatreRouteGroup::ELoosenAction Action)
+{
+	UTheatreRouteGroupService* Group = UTheatreRouteGroupService::Get();
+	if (!bActive || !State.IsGroup() || !Group)
+	{
+		UE_LOG(LogTemp, Log, TEXT("[blocking] LOOSEN %s REFUSED: select two or more characters together first (choreoGRAPH open)."), TheatreRouteGroup::LexToString(Action));
+		return false;
+	}
+	TheatreRouteGroup::ELoosenAction Effective = Action;
+	if (!Group->LoosenGroup(Action, &Effective))
+	{
+		return false; // refused whole: the service logged why and showed the toast
+	}
+	if (Effective == TheatreRouteGroup::ELoosenAction::Loosen)
+	{
+		// The batch's last step already applied "stops" (ratified); keep the shell's choice in step with what was written.
+		// Effective, not Action: "more" with nothing stored is planned as a plain Loosen (python's fallback), so it sends "stops" too.
+		if (Action != Effective)
+		{
+			UE_LOG(LogTemp, Log, TEXT("[blocking] LOOSEN more: nothing stored on any member, done as a plain Loosen (sync switched to stops)."));
+		}
+		SetSyncPolicy(TheatreRouteRow::ESyncPolicy::StopsAndGoal);
+	}
+	return true;
+}
+
 void FTheatreBlockingMode::LoadPersistedGroup()
 {
 	FConfigFile File;

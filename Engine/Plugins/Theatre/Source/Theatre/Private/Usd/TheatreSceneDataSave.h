@@ -190,6 +190,9 @@ namespace TheatreSceneData
 		int32 FrameCount = 0;
 		int32 ShotStartFrame = 1001;
 		FString ActiveCamera;
+		/** New only: the warehouse catalog's shot uuid of a shot created from the catalog (doc 136), stored by its
+		 *  CreateRecord step as theatre:shot:catalogId. Empty = a manual Add Shot (nothing extra is sent). */
+		FString CatalogShotId;
 	};
 
 	enum class EShotStepKind : uint8
@@ -217,6 +220,8 @@ namespace TheatreSceneData
 		int32 ToFrames = 0;
 		int32 ShotStartFrame = 1001;
 		FString ActiveCamera;
+		/** CreateRecord: the draft shot's CatalogShotId, sent to create_shot_record as catalog_shot_id only when set. */
+		FString CatalogShotId;
 
 		FString ToString() const;
 	};
@@ -245,6 +250,55 @@ namespace TheatreSceneData
 	/** "old id" -> "new id" (copy_shot_record's take_ids / section_ids) as GUIDs; entries that are not two UUIDs are
 	 *  skipped. Keys and values round-trip through UuidText. */
 	TMap<FGuid, FGuid> ParseIdMap(const FJsonObject* Map);
+
+	// --- 4.0.1 -------------------------------------------------------------------------------------------------------
+
+	/** Theatre.RebuildSceneClips and Theatre.RepairShotCameras walk this machine's shot objects / /Game shot uassets
+	 *  (doc 117 risk 9): on a sequence that keeps its shots in its sidecar they can put a deleted or renamed shot back
+	 *  in the playlist. Refused at scene format >= 3 (the sequence's STAMP, not the session's format: a format-3 scene
+	 *  opened by a format-2 session is read-only, and these tools write clips anyway). Formats 1 and 2, and a stamp that
+	 *  cannot be read (INDEX_NONE): allowed, exactly as before. Pure. */
+	bool RefusesUassetShotTool(int32 SequenceFormat);
+
+	/** SaveShot's repeat guard (4.0.1): a save whose request (Fingerprint: save_shot_data's kwargs as condensed JSON) is
+	 *  identical - case-sensitively - to the one the last completed save left (LastFingerprint) in the SAME frame changes
+	 *  nothing and is skipped. A different frame, a different request or no previous save: saved. Pure. */
+	bool IsRepeatSave(const FString& Fingerprint, uint64 Frame, const FString& LastFingerprint, uint64 LastFrame);
+
+	/** The refusal message for Tool on sequence SeqName. Pure. */
+	FString UassetShotToolRefusal(const FString& Tool, const FString& SeqName);
+
+	/** THE gate every entry of those tools goes through: reads the format of the sequence holding PathInSequence
+	 *  (TheatreSceneFormat::ReadSequenceFormat); refused = an error log + a notification naming Tool, OutWhy set, true.
+	 *  False (nothing logged, nothing shown) when allowed. Game thread. */
+	bool RefuseUassetShotTool(const TCHAR* Tool, const FString& PathInSequence, FString* OutWhy = nullptr);
+
+	/** After a scene upgrade's 2 -> 3 step: may this machine's uassets be refreshed from the new sidecar and stamped?
+	 *  Only when the uasset holds nothing USD lacks: UassetOnly = the uasset-only differences (FDifference::bUassetOnly)
+	 *  among those DifferencesToReport would warn about. Pure. */
+	bool MayStampUassetsAfterUpgrade(const TArray<FDifference>& UassetOnly);
+
+	/**
+	 * 4.0.1: right after a scene upgrade that ran the 2 -> 3 step (TheatreSceneFormat::RunUpgrade, called only when this
+	 * machine had a scene uasset to export), refresh this machine's downgrade uassets from the new sidecar and stamp them
+	 * with its revision - RefreshUassets, the very refresh SaveShot runs (doc 112 3.3 step 3) - so the next load's
+	 * ClassifyDivergence / DifferencesToReport see stamped packages and neither warn nor hold the refresh. Before 4.0.1 a
+	 * take the upgrade registered from a shot's layout or from disk (never in the uasset, e.g. an import_camera_take
+	 * camera) showed a persistent "older Theatre data differs" notice and held the refresh until "Import" was clicked.
+	 *
+	 * Skipped - false, OutWhy, logged, the uassets left unstamped exactly as 4.0.0 left them - when: a shot or a scene
+	 * edit is open on the timeline; the open stage does not show StagePath's sequence (or MVL_SCOPE is another one); the
+	 * scene cannot be built from the sidecar; or this machine's uassets hold something USD lacks (a shot, a take or
+	 * ShotPrims only they have, e.g. a take the upgrade refused): those are left for "Import from older Theatre". A failed
+	 * refresh is logged and never fails the upgrade (a package already written stays stamped; the rest behave as 4.0.0).
+	 *
+	 * IN-SESSION CAVEAT: the timeline loads its scene once, when its widget is built (and again when a shot is left). An
+	 * upgrade run with the timeline already showing the uasset scene leaves the timeline on it - its saves stay refused
+	 * until a shot is entered and left (or Theatre restarts), exactly as before 4.0.1. This refresh rewrites the packages
+	 * of that same uasset scene (the shot objects are swapped for the refreshed copies, the old ones retired as SaveShot's
+	 * refresh does), which is why it refuses while a shot or a scene draft is open. Game thread.
+	 */
+	bool StampUassetsAfterUpgrade(const FString& StagePath, FString& OutWhy);
 
 	// --- UObject side (game thread) ------------------------------------------------------------------------------------
 

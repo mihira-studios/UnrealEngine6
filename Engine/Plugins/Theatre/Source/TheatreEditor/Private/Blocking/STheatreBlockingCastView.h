@@ -60,6 +60,8 @@ private:
 	TSharedRef<SWidget> MakeTiesList();
 	TSharedRef<SWidget> MakeTogetherHeader();
 	TSharedRef<SWidget> MakeRowTools(int32 RowIndex, int32 RowNumber);
+	/** Doc 129 "Loosen a group": Loosen / more / less / clear, the "Show all" toggle and the one summary line (a row of the Together header). */
+	TSharedRef<SWidget> MakeLoosenBar();
 	TSharedRef<SWidget> MakeGrid(const TArray<FString>& Lanes);
 	TSharedRef<SWidget> MakeLaneHeader(const FString& Prim);
 	TSharedRef<SWidget> MakeColumnHeader(const TheatreBlockingCast::FCastColumn& Column, int32 RowNumber);
@@ -84,6 +86,9 @@ private:
 	/** The cast characters (lanes): ordered by ties - each set of tied characters together (root leader first, leaders before followers),
 	 *  in the Ties list's order - then the untied in cast order. Props / cameras are not lanes: rows are characters only (doc 94 15.5). */
 	static TArray<FString> GetLanes();
+	/** Doc 129: with two or more together and "Show all" off, ONLY the characters together (the leader first, then the order ticked);
+	 *  otherwise GetLanes() (the whole cast). */
+	static TArray<FString> GetVisibleLanes();
 	/** The edit service's merged preview for TakePath's MarkName when that take is the one it observes (else null). The fallback when the
 	 *  group service has no preview of its own for the member (preview switched off, or not a character take). */
 	static const FTheatreRouteMarkView* FindPreviewMark(const FString& TakePath, const FString& MarkName);

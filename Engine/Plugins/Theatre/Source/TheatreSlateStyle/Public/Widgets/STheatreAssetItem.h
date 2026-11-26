@@ -58,6 +58,13 @@ public:
 
 	void Construct(const FArguments& Args);
 
+	/**
+	 * Swap the thumbnail after construction (a streamed thumbnail arriving). Null = the empty plate.
+	 * The card does NOT own the texture - same as IconTexture - so the caller must keep it alive for as
+	 * long as this card shows it.
+	 */
+	void SetIconTexture(UTexture2D* InTexture);
+
 private:
 	TAttribute<bool> IsSelectedAttr;
 

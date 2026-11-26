@@ -1,0 +1,768 @@
+{
+ "snapshot": {
+  "phase": "snapshot",
+  "label": "baseline",
+  "written": "2026-11-23 14:11:01",
+  "pass": 3,
+  "fail": 0,
+  "rows": [
+   {
+    "check": "1 baseline: no loose value anywhere",
+    "status": "PASS",
+    "detail": ""
+   },
+   {
+    "check": "1 baseline: follower STOP / GOAL marks synced to the leader (scaler_1)",
+    "status": "PASS",
+    "detail": ""
+   },
+   {
+    "check": "1 baseline: input hashes saved",
+    "status": "PASS",
+    "detail": "{\"Bro_1\": \"sha256:a114b\", \"paler_1\": \"sha256:e197e\", \"scaler_1\": \"sha256:f050e\", \"trailer_1\": \"sha256:14ac8\"}"
+   }
+  ],
+  "data": {
+   "members": [
+    {
+     "name": "scaler_1",
+     "prim_path": "/world/sc_02/chr/scaler_1",
+     "take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+     "start": [
+      224.973,
+      450.197,
+      15.0
+     ],
+     "take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c"
+    },
+    {
+     "name": "paler_1",
+     "prim_path": "/world/sc_02/chr/paler_1",
+     "take_path": "/world/sc_02/takes/paler_1_77fc2c32/rt_feed0367",
+     "start": [
+      224.973,
+      550.197,
+      15.0
+     ],
+     "take_id": "feed0367-a1e3-4d54-9381-ba21cc20bce3"
+    },
+    {
+     "name": "Bro_1",
+     "prim_path": "/world/sc_02/chr/Bro_1",
+     "take_path": "/world/sc_02/takes/Bro_1_8eb7fba8/rt_93e702ae",
+     "start": [
+      224.973,
+      650.197,
+      15.0
+     ],
+     "take_id": "93e702ae-2455-41b6-9f2e-7fe5a2e5b2e8"
+    },
+    {
+     "name": "trailer_1",
+     "prim_path": "/world/sc_02/chr/trailer_1",
+     "take_path": "/world/sc_02/takes/trailer_1_f81dfc7c/rt_fc238bb2",
+     "start": [
+      224.973,
+      750.197,
+      15.0
+     ],
+     "take_id": "fc238bb2-98b8-44ae-953e-0cb03f1f022c"
+    }
+   ],
+   "snapshots": {
+    "scaler_1": {
+     "take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+     "state": "STALE",
+     "is_active": true,
+     "input_hash": "sha256:f050edb6e943a8c94fc2d65f10f5f03126499150a87609ca5b30b6b0d3a0b682",
+     "pace_percent": null,
+     "cap_seconds": null,
+     "depart_delays": {},
+     "marks": {
+      "m001": {
+       "kind": "START",
+       "depart_delay_seconds": null,
+       "sync": null
+      },
+      "m009": {
+       "kind": "STOP",
+       "depart_delay_seconds": null,
+       "sync": null
+      },
+      "m011": {
+       "kind": "GOAL",
+       "depart_delay_seconds": null,
+       "sync": null
+      }
+     }
+    },
+    "paler_1": {
+     "take_id": "feed0367-a1e3-4d54-9381-ba21cc20bce3",
+     "state": "STALE",
+     "is_active": true,
+     "input_hash": "sha256:e197e443487487b47bdae4cd001a83dc91519cf768a28e6607905f8034fdb229",
+     "pace_percent": null,
+     "cap_seconds": null,
+     "depart_delays": {},
+     "marks": {
+      "m001": {
+       "kind": "START",
+       "depart_delay_seconds": null,
+       "sync": null
+      },
+      "m010": {
+       "kind": "STOP",
+       "depart_delay_seconds": null,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m009",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "STALE",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": null,
+        "problems": []
+       }
+      },
+      "m012": {
+       "kind": "GOAL",
+       "depart_delay_seconds": null,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m011",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "STALE",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": null,
+        "problems": []
+       }
+      }
+     }
+    },
+    "Bro_1": {
+     "take_id": "93e702ae-2455-41b6-9f2e-7fe5a2e5b2e8",
+     "state": "STALE",
+     "is_active": true,
+     "input_hash": "sha256:a114b81a20a141038784caf6f1ba0d7d93ffe51aa593bfc91e1bd9af1212671d",
+     "pace_percent": null,
+     "cap_seconds": null,
+     "depart_delays": {},
+     "marks": {
+      "m001": {
+       "kind": "START",
+       "depart_delay_seconds": null,
+       "sync": null
+      },
+      "m009": {
+       "kind": "STOP",
+       "depart_delay_seconds": null,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m009",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "STALE",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": null,
+        "problems": []
+       }
+      },
+      "m011": {
+       "kind": "GOAL",
+       "depart_delay_seconds": null,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m011",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "STALE",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": null,
+        "problems": []
+       }
+      }
+     }
+    },
+    "trailer_1": {
+     "take_id": "fc238bb2-98b8-44ae-953e-0cb03f1f022c",
+     "state": "STALE",
+     "is_active": true,
+     "input_hash": "sha256:14ac85103c274bf5499cd0971cc58f63e0b21c476729102bde2eab602f725ba3",
+     "pace_percent": null,
+     "cap_seconds": null,
+     "depart_delays": {},
+     "marks": {
+      "m001": {
+       "kind": "START",
+       "depart_delay_seconds": null,
+       "sync": null
+      },
+      "m005": {
+       "kind": "STOP",
+       "depart_delay_seconds": null,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m009",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "STALE",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": null,
+        "problems": []
+       }
+      },
+      "m007": {
+       "kind": "GOAL",
+       "depart_delay_seconds": null,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m011",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "STALE",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": null,
+        "problems": []
+       }
+      }
+     }
+    }
+   },
+   "leader": "scaler_1"
+  }
+ },
+ "measure": {
+  "phase": "measure",
+  "label": "baseline",
+  "written": "2026-11-23 14:14:06",
+  "pass": 12,
+  "fail": 3,
+  "rows": [
+   {
+    "check": "scaler_1 sync numbers source",
+    "status": "INFO",
+    "detail": "querylib.preview_route_take_solve marks[].sync"
+   },
+   {
+    "check": "scaler_1 FRESH and active after Record",
+    "status": "PASS",
+    "detail": "state FRESH active True "
+   },
+   {
+    "check": "paler_1 sync numbers source",
+    "status": "INFO",
+    "detail": "querylib.preview_route_take_solve marks[].sync"
+   },
+   {
+    "check": "paler_1 FRESH and active after Record",
+    "status": "PASS",
+    "detail": "state FRESH active True "
+   },
+   {
+    "check": "Bro_1 sync numbers source",
+    "status": "INFO",
+    "detail": "querylib.preview_route_take_solve marks[].sync"
+   },
+   {
+    "check": "Bro_1 FRESH and active after Record",
+    "status": "PASS",
+    "detail": "state FRESH active True "
+   },
+   {
+    "check": "trailer_1 sync numbers source",
+    "status": "INFO",
+    "detail": "querylib.preview_route_take_solve marks[].sync"
+   },
+   {
+    "check": "trailer_1 FRESH and active after Record",
+    "status": "PASS",
+    "detail": "state FRESH active True "
+   },
+   {
+    "check": "departure frames at START (control, not gated)",
+    "status": "INFO",
+    "detail": "{'scaler_1': 1009, 'paler_1': 1008, 'Bro_1': 1009, 'trailer_1': 1009}"
+   },
+   {
+    "check": "departure frames at STOP (control, not gated)",
+    "status": "INFO",
+    "detail": "{'scaler_1': 1275, 'paler_1': 1275, 'Bro_1': 1275, 'trailer_1': 1250}"
+   },
+   {
+    "check": "scaler_1 leg1 numbers",
+    "status": "INFO",
+    "detail": "cruise 201.4 cm/s, cadence 2.41 steps/s, slide 2.9 cm/s, left plants 12, window [1009, 1208]"
+   },
+   {
+    "check": "paler_1 leg1 numbers",
+    "status": "INFO",
+    "detail": "cruise 201.1 cm/s, cadence 2.40 steps/s, slide 2.9 cm/s, left plants 12, window [1008, 1208]"
+   },
+   {
+    "check": "Bro_1 leg1 numbers",
+    "status": "INFO",
+    "detail": "cruise 201.4 cm/s, cadence 2.41 steps/s, slide 2.9 cm/s, left plants 12, window [1009, 1208]"
+   },
+   {
+    "check": "trailer_1 leg1 numbers",
+    "status": "INFO",
+    "detail": "cruise 201.5 cm/s, cadence 2.29 steps/s, slide 3.3 cm/s, left plants 10, window [1009, 1208]"
+   },
+   {
+    "check": "scaler_1 leg2 numbers",
+    "status": "INFO",
+    "detail": "cruise 201.1 cm/s, cadence 2.35 steps/s, slide 3.3 cm/s, left plants 12, window [1288, 1482]"
+   },
+   {
+    "check": "paler_1 leg2 numbers",
+    "status": "INFO",
+    "detail": "cruise 201.1 cm/s, cadence 2.35 steps/s, slide 3.3 cm/s, left plants 12, window [1288, 1482]"
+   },
+   {
+    "check": "Bro_1 leg2 numbers",
+    "status": "INFO",
+    "detail": "cruise 201.1 cm/s, cadence 2.35 steps/s, slide 3.3 cm/s, left plants 12, window [1288, 1482]"
+   },
+   {
+    "check": "trailer_1 leg2 numbers",
+    "status": "INFO",
+    "detail": "cruise None cm/s, cadence None steps/s, slide None cm/s, left plants 1, window None"
+   },
+   {
+    "check": "stride drift scaler_1|paler_1",
+    "status": "INFO",
+    "detail": "leg1 0.000 cycles over 9.9 cycles; leg2 0.000 cycles over 9.6 cycles"
+   },
+   {
+    "check": "stride drift scaler_1|Bro_1",
+    "status": "INFO",
+    "detail": "leg1 0.000 cycles over 9.9 cycles; leg2 0.000 cycles over 9.6 cycles"
+   },
+   {
+    "check": "stride drift scaler_1|trailer_1",
+    "status": "INFO",
+    "detail": "leg1 0.127 cycles over 9.9 cycles; leg2 n/a - no cruise window"
+   },
+   {
+    "check": "stride drift paler_1|Bro_1",
+    "status": "INFO",
+    "detail": "leg1 0.000 cycles over 9.9 cycles; leg2 0.000 cycles over 9.6 cycles"
+   },
+   {
+    "check": "stride drift paler_1|trailer_1",
+    "status": "INFO",
+    "detail": "leg1 0.127 cycles over 9.9 cycles; leg2 n/a - no cruise window"
+   },
+   {
+    "check": "stride drift Bro_1|trailer_1",
+    "status": "INFO",
+    "detail": "leg1 0.127 cycles over 9.9 cycles; leg2 n/a - no cruise window"
+   },
+   {
+    "check": "control scaler_1|Bro_1 baseline drift < 0.05",
+    "status": "PASS",
+    "detail": "leg1 0.000, leg2 0.000"
+   },
+   {
+    "check": "control scaler_1|trailer_1 baseline drift < 0.05",
+    "status": "FAIL",
+    "detail": "leg1 0.127 (above the 0.08 noise ceiling)"
+   },
+   {
+    "check": "control paler_1|Bro_1 baseline drift < 0.05",
+    "status": "PASS",
+    "detail": "leg1 0.000, leg2 0.000"
+   },
+   {
+    "check": "control paler_1|trailer_1 baseline drift < 0.05",
+    "status": "FAIL",
+    "detail": "leg1 0.127 (above the 0.08 noise ceiling)"
+   },
+   {
+    "check": "control Bro_1|trailer_1 baseline drift < 0.05",
+    "status": "FAIL",
+    "detail": "leg1 0.127 (above the 0.08 noise ceiling)"
+   },
+   {
+    "check": "paler_1 m010 arrival == leader m009 + offset",
+    "status": "PASS",
+    "detail": "recorded 9.333 s, target 9.333 s (allowance None), off +0.00 frames; status met capped None; joints rest onset: follower 1243 leader 1243"
+   },
+   {
+    "check": "paler_1 m012 arrival == leader m011 + offset",
+    "status": "PASS",
+    "detail": "recorded 20.667 s, target 20.667 s (allowance None), off +0.00 frames; status early capped None; joints rest onset: follower None leader None"
+   },
+   {
+    "check": "Bro_1 m009 arrival == leader m009 + offset",
+    "status": "PASS",
+    "detail": "recorded 9.333 s, target 9.333 s (allowance None), off +0.00 frames; status met capped None; joints rest onset: follower 1243 leader 1243"
+   },
+   {
+    "check": "Bro_1 m011 arrival == leader m011 + offset",
+    "status": "PASS",
+    "detail": "recorded 20.667 s, target 20.667 s (allowance None), off +0.00 frames; status early capped None; joints rest onset: follower None leader None"
+   },
+   {
+    "check": "trailer_1 m005 arrival == leader m009 + offset",
+    "status": "PASS",
+    "detail": "recorded 9.333 s, target 9.333 s (allowance None), off +0.00 frames; status met capped None; joints rest onset: follower 1246 leader 1243"
+   },
+   {
+    "check": "trailer_1 m007 arrival == leader m011 + offset",
+    "status": "PASS",
+    "detail": "recorded 20.667 s, target 20.667 s (allowance None), off +0.00 frames; status early capped None; joints rest onset: follower 1256 leader None"
+   }
+  ],
+  "data": {
+   "sync_source": {
+    "scaler_1": "preview",
+    "paler_1": "preview",
+    "Bro_1": "preview",
+    "trailer_1": "preview"
+   },
+   "units": "UE cm, Z-up (usd_loc_to_ue); speeds cm/s = cm per frame x fps",
+   "joints": [
+    "pelvis",
+    "foot_l",
+    "foot_r",
+    "ball_l",
+    "ball_r"
+   ],
+   "members": [
+    {
+     "name": "scaler_1",
+     "prim_path": "/world/sc_02/chr/scaler_1",
+     "take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+     "start": [
+      224.973,
+      450.197,
+      15.0
+     ],
+     "take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c"
+    },
+    {
+     "name": "paler_1",
+     "prim_path": "/world/sc_02/chr/paler_1",
+     "take_path": "/world/sc_02/takes/paler_1_77fc2c32/rt_feed0367",
+     "start": [
+      224.973,
+      550.197,
+      15.0
+     ],
+     "take_id": "feed0367-a1e3-4d54-9381-ba21cc20bce3"
+    },
+    {
+     "name": "Bro_1",
+     "prim_path": "/world/sc_02/chr/Bro_1",
+     "take_path": "/world/sc_02/takes/Bro_1_8eb7fba8/rt_93e702ae",
+     "start": [
+      224.973,
+      650.197,
+      15.0
+     ],
+     "take_id": "93e702ae-2455-41b6-9f2e-7fe5a2e5b2e8"
+    },
+    {
+     "name": "trailer_1",
+     "prim_path": "/world/sc_02/chr/trailer_1",
+     "take_path": "/world/sc_02/takes/trailer_1_f81dfc7c/rt_fc238bb2",
+     "start": [
+      224.973,
+      750.197,
+      15.0
+     ],
+     "take_id": "fc238bb2-98b8-44ae-953e-0cb03f1f022c"
+    }
+   ],
+   "leader": "scaler_1",
+   "paces": {
+    "scaler_1": 0.0,
+    "paler_1": 0.0,
+    "Bro_1": 0.0,
+    "trailer_1": 0.0
+   },
+   "pairs_with_pace_diff": [],
+   "drifts": {
+    "scaler_1|paler_1": {
+     "leg1": {
+      "status": "ok",
+      "drift": 0.0,
+      "cycles": 9.95,
+      "early_dphi": 0.0,
+      "late_dphi": 0.0
+     },
+     "leg2": {
+      "status": "ok",
+      "drift": 0.0,
+      "cycles": 9.580246913580247,
+      "early_dphi": 0.0,
+      "late_dphi": 0.0
+     }
+    },
+    "scaler_1|Bro_1": {
+     "leg1": {
+      "status": "ok",
+      "drift": 0.0,
+      "cycles": 9.95,
+      "early_dphi": 0.0,
+      "late_dphi": 0.0
+     },
+     "leg2": {
+      "status": "ok",
+      "drift": 0.0,
+      "cycles": 9.580246913580247,
+      "early_dphi": 0.0,
+      "late_dphi": 0.0
+     }
+    },
+    "scaler_1|trailer_1": {
+     "leg1": {
+      "status": "ok",
+      "drift": 0.12688496700838803,
+      "cycles": 9.95,
+      "early_dphi": 0.6536320142092671,
+      "late_dphi": 0.7805169812176551
+     },
+     "leg2": {
+      "status": "n/a",
+      "reason": "n/a - no cruise window"
+     }
+    },
+    "paler_1|Bro_1": {
+     "leg1": {
+      "status": "ok",
+      "drift": 0.0,
+      "cycles": 9.95,
+      "early_dphi": 0.0,
+      "late_dphi": 0.0
+     },
+     "leg2": {
+      "status": "ok",
+      "drift": 0.0,
+      "cycles": 9.580246913580247,
+      "early_dphi": 0.0,
+      "late_dphi": 0.0
+     }
+    },
+    "paler_1|trailer_1": {
+     "leg1": {
+      "status": "ok",
+      "drift": 0.12688496700838803,
+      "cycles": 9.95,
+      "early_dphi": 0.6536320142092671,
+      "late_dphi": 0.7805169812176551
+     },
+     "leg2": {
+      "status": "n/a",
+      "reason": "n/a - no cruise window"
+     }
+    },
+    "Bro_1|trailer_1": {
+     "leg1": {
+      "status": "ok",
+      "drift": 0.12688496700838803,
+      "cycles": 9.95,
+      "early_dphi": 0.6536320142092671,
+      "late_dphi": 0.7805169812176551
+     },
+     "leg2": {
+      "status": "n/a",
+      "reason": "n/a - no cruise window"
+     }
+    }
+   },
+   "per_member": {
+    "scaler_1": {
+     "pelvis_speed_peak": 245.9079632310552,
+     "legs": {
+      "leg1": {
+       "a": 8,
+       "b": 242,
+       "cruise": 201.3728511501232,
+       "window": [
+        8,
+        207
+       ],
+       "cadence": 2.412060301507538,
+       "slide": 2.89371097506234,
+       "left_plants_n": 12,
+       "window_frames": [
+        1009,
+        1208
+       ]
+      },
+      "leg2": {
+       "a": 274,
+       "b": 508,
+       "cruise": 201.09062227515219,
+       "window": [
+        287,
+        481
+       ],
+       "cadence": 2.3505154639175254,
+       "slide": 3.2530976580585316,
+       "left_plants_n": 12,
+       "window_frames": [
+        1288,
+        1482
+       ]
+      }
+     },
+     "depart_start_frame": 1009,
+     "measured_arrive_stop_frame": 1243,
+     "depart_stop_frame": 1275,
+     "measured_arrive_goal_frame": null,
+     "fps": 24.0,
+     "f0": 1001,
+     "f1": 1509
+    },
+    "paler_1": {
+     "pelvis_speed_peak": 245.91955559090547,
+     "legs": {
+      "leg1": {
+       "a": 7,
+       "b": 242,
+       "cruise": 201.0683662075835,
+       "window": [
+        7,
+        207
+       ],
+       "cadence": 2.4,
+       "slide": 2.893635735005413,
+       "left_plants_n": 12,
+       "window_frames": [
+        1008,
+        1208
+       ]
+      },
+      "leg2": {
+       "a": 274,
+       "b": 508,
+       "cruise": 201.0906667130928,
+       "window": [
+        287,
+        481
+       ],
+       "cadence": 2.3505154639175254,
+       "slide": 3.2531075703319505,
+       "left_plants_n": 12,
+       "window_frames": [
+        1288,
+        1482
+       ]
+      }
+     },
+     "depart_start_frame": 1008,
+     "measured_arrive_stop_frame": 1243,
+     "depart_stop_frame": 1275,
+     "measured_arrive_goal_frame": null,
+     "fps": 24.0,
+     "f0": 1001,
+     "f1": 1509
+    },
+    "Bro_1": {
+     "pelvis_speed_peak": 245.91086131989454,
+     "legs": {
+      "leg1": {
+       "a": 8,
+       "b": 242,
+       "cruise": 201.3728626246708,
+       "window": [
+        8,
+        207
+       ],
+       "cadence": 2.412060301507538,
+       "slide": 2.893666357800196,
+       "left_plants_n": 12,
+       "window_frames": [
+        1009,
+        1208
+       ]
+      },
+      "leg2": {
+       "a": 274,
+       "b": 508,
+       "cruise": 201.09059255482543,
+       "window": [
+        287,
+        481
+       ],
+       "cadence": 2.3505154639175254,
+       "slide": 3.2532331830894665,
+       "left_plants_n": 12,
+       "window_frames": [
+        1288,
+        1482
+       ]
+      }
+     },
+     "depart_start_frame": 1009,
+     "measured_arrive_stop_frame": 1243,
+     "depart_stop_frame": 1275,
+     "measured_arrive_goal_frame": null,
+     "fps": 24.0,
+     "f0": 1001,
+     "f1": 1509
+    },
+    "trailer_1": {
+     "pelvis_speed_peak": 247.46146688587396,
+     "legs": {
+      "leg1": {
+       "a": 8,
+       "b": 245,
+       "cruise": 201.54921665892405,
+       "window": [
+        8,
+        207
+       ],
+       "cadence": 2.291457286432161,
+       "slide": 3.3313761016062444,
+       "left_plants_n": 10,
+       "window_frames": [
+        1009,
+        1208
+       ]
+      },
+      "leg2": {
+       "a": 249,
+       "b": 255,
+       "cruise": null,
+       "window": null,
+       "cadence": null,
+       "slide": null,
+       "left_plants_n": 1,
+       "window_frames": null
+      }
+     },
+     "depart_start_frame": 1009,
+     "measured_arrive_stop_frame": 1246,
+     "depart_stop_frame": 1250,
+     "measured_arrive_goal_frame": 1256,
+     "fps": 24.0,
+     "f0": 1001,
+     "f1": 1509
+    }
+   }
+  }
+ }
+}
