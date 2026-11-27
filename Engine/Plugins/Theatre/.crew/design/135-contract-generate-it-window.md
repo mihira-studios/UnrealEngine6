@@ -79,8 +79,11 @@ All take `asset_type, category, asset_code, proj_root` kwargs (code = the listin
 **RULED 2026-11-26 (lead): "for details like listing in the asset library, or figuring out its path, it will be dsql. for
 things like descriptions, we will need the mongo asset descriptions written by metatron."** So the description below
 moves to Metatron's Mongo. **BUILT 2026-11-26** (warehouse `get_asset_detail`; theatre_py passes the source through):
-the join is "assets.id is the same as asset_id" (lead): the DSQL asset id is the `stage2_registry` registry asset's
-`asset_id`, read through the existing read-only `warehouse.mongo.metatron_reads`; the DSQL `assets.description` column is
+the join is "assets.id is the same as asset_id" (lead). **Corrected 2026-11-27 (proven on gen63 beta by
+`rnd/warehouse/compare_registry_ids.py`): the catalog rows are LOOK rows; `assets.id` = the registry LOOK's `uuid` and
+`assets.parent_id` = the registry ASSET's `uuid` (the parent rows are not in the table). The registry `asset_id` is a slug
+(`prop_binoculars`) and matches nothing.** The warehouse matches look uuid, then asset uuid (then two uuid5 rules and
+`asset_id` as fallbacks) and renders the matched look. Read through the existing read-only `warehouse.mongo.metatron_reads`; the DSQL `assets.description` column is
 no longer read. Rendering, lead: "go with your default, keep the quotes": `character_description` when the asset has one;
 otherwise the DEFAULT live look only, as plain text for the set-design agent's prompt (`context.asset.description`):
 `Look (default): <label>` + its visual-profile `key: value` lines, then `From the script:` + the descriptors as
