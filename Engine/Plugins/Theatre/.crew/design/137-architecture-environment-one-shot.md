@@ -81,6 +81,7 @@ Request: `{project_id, sequence_id, describe: bool = true}`.
 Response:
 ```
 {env, sequence: {id, scene_number, location},
+ project: {id, code},                 # added 2026-11-26 (as the listing's project); theatre_py cross-checks it vs MVL_PROJECT
  live_shot_count: int,
  assets: [{id, code, name, type, category, status, resolved: bool,
            shot_ids: [uuid, ...],          # live shots only, in shot order
@@ -98,7 +99,7 @@ Response:
 - Errors: 404 sequence not this project's; 503 `unreachable` naming the missing grant (reader needs SELECT on
   `asset_shot_links`), as `get_sequence_shots` does.
 
-### 2.4 theatre_py `querylib.plan_environment_from_catalog(stage_path, proj_root)` (scope `read`, NOT agent-refused)
+### 2.4 theatre_py `querylib.plan_environment_from_catalog(stage_path, proj_root)` (scope `read`; **agent-refused**: the "NOT agent-refused" wording is SUPERSEDED 2026-11-26 - the D5 runner plans without an agent and hands the finished plan to the layout agent as context, and doc 136's plan handler is agent-refused the same way)
 Reads `MVL_WAREHOUSE_URL`, `MVL_PROJECT_ID`, `MVL_SEQUENCE_ID` (missing -> error naming it; doc 136 section 4 rule),
 calls the tool through `assetlib/_warehouse.py`'s client, then classifies:
 ```
@@ -373,8 +374,8 @@ of tens of parts each cannot fit, and a failure in asset 17 would kill the layou
 | Slice | What | Repo / discipline | Depends | Test |
 |---|---|---|---|---|
 | **S0 (first)** | Spike, editor: an on-disk layer with `def Xform` + T: payload + a work-draft payload, sublayered into the stage actor's session layer in Set Design: actors + real materials appear; `SaveStage` / autosave leave master and the file byte-identical; detach on Shot Design; level save does not persist it; scene manifest regen unchanged. Also: does generate mode build `environments` / `vehicles` today? | Theatre C++ + theatre_py / unreal-engineer | - | one console-driven runsheet, GO / NO-GO log line |
-| S1 | Warehouse `get_sequence_assets` (SQL, batch Metatron render, 404 / 503) | warehouse / backend + data | - | unit tests on fixture rows incl. null / archived link status |
-| S2 | theatre_py `plan_environment_from_catalog` (classify, availability, already_placed, caps, order) | theatre_py / python | S1 contract (mockable) | offline tests with a fake warehouse + temp T: / local trees |
+| S1 | **BUILT (unbuilt in UE), 2026-11-26** (`warehouse/.../tools/catalog.py`, `dsql/catalog.py`, 20 new tests; one registry read, not `$in`). Warehouse `get_sequence_assets` (SQL, batch Metatron render, 404 / 503) | warehouse / backend + data | - | unit tests on fixture rows incl. null / archived link status |
+| S2 | **BUILT (unbuilt in UE), 2026-11-26** (`querylib/plan_environment_from_catalog.py`, agent-refused, adds `stand_in`; shared `_listing.classify_availability`; 38 tests). theatre_py `plan_environment_from_catalog` (classify, availability, already_placed, caps, order) | theatre_py / python | S1 contract (mockable) | offline tests with a fake warehouse + temp T: / local trees |
 | S3 | theatre_py proposal store: open / attach / detach / `propose_env_place|move|remove` / reject; `proposal.json` + rendered `proposal.usda`; `blockoutState "proposed"` | theatre_py / python | S0 GO | pxr tests: render determinism, revision STALE, reject leaves master byte-identical |
 | S4 | Accept: `_place_on_layer` refactor (byte-parity with `add_asset`), batch catalog / previz payloads, previz publish from a work draft, backup, one write / dirty-master export, `theatre:catalogAssetId`, restore handler; D4 widening + classifier audit (if Q1 = yes); "sweep approved assets" mapping | theatre_py / python | S3 | byte-parity test; accept -> sweep round trip on a fixture; old-reader fixture (format-2 Theatre composes the accepted master) |
 | S5 | Agent host: `environment` surface + `EnvironmentSetDesgAgent`, tool binding, `environment-one-shot` skill; regenerate `theatre_tools.json` deliberately (CLAUDE.md: auto-regen is not trustworthy) | theatre-agents + theatre_py skills / python | S3 | router test, tool-surface test (no master writers bound), scripted mock run |
@@ -384,3 +385,75 @@ of tens of parts each cannot fit, and a failure in asset 17 would kill the layou
 | later | Drag-to-nudge redirected into the proposal; second location; per-shot visibility from `shot_ids` | - | - | - |
 
 S1, S2 (against the contract), and S5's skill text can run in parallel with S0; S3 onwards waits for S0's GO.
+
+## 12. S0 - the spike as written (2026-11-26, unreal-engineer; NOT run yet)
+
+Script: `.crew/scripts/envproposal_spike.py` (Python only, no C++, nothing to build). Unattended on Slate ticks; prints a
+table + `ENVSPIKE VERDICT GO | NO-GO | INCOMPLETE` and writes `.crew/scripts/envproposal_spike_result.json`.
+Smoke-tested offline (pxr 0.26, `unreal` stubbed): the spike layer composes from a session sublayer, both kit payloads
+load geometry with their bound material, master stays clean, cleanup restores the session sublayers and removes every
+file / folder it made. The editor half (stage actor, components, packages, mode switch) is unverified until the lead runs it.
+
+**Lead's block** - open a format-3 scene with a stage and at least one shot (cor sc_02 or hem sc01) in **Set Design**,
+press **Save** once (so nothing is unsaved: check 2's save test refuses to save your work for you), then paste:
+```
+py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/envproposal_spike.py"
+```
+Hands off until `ENVSPIKE VERDICT` (about a minute; the viewport jumps to Shot Design and back once in check 5).
+`... envproposal_spike.py" noswitch` skips check 5.
+
+| Row | PASS means |
+|---|---|
+| PRE | Set Design (edit target = master and no scene_clips / shot lay on the root), writable, format read, `/world/{scope}/prp` defined; every file under `{seq}/` hashed. WARN = not format 3 (still runs). |
+| 1 | `work/envproposal/{seq}/spike_proposal.usda` DEFINES `envspike_kit` (kit cube payloaded in place, absolute: the T: stand-in) and `envspike_draft` (a kit-cube copy in the work area, relative: the Generate-It draft stand-in) under `/world/{scope}/prp`; sublayered at index 0 of the SESSION layer, the stage actor generated components with real materials (no override slot, no engine default, no ghost) and non-zero bounds. Class, material, mesh / material packages, bounds in the JSON. |
+| 1c | Same, for a real catalog prop: the first master prop whose payload is outside the local tree and exists on disk. SKIP if master has none. Not part of the verdict. |
+| 2 | The attach changed no sequence layer's dirty flag, master never mentions the proposal, then the save path ran with it attached (the `save_root_layer` handler C++ SaveStage dispatches + a mirror of `CollectUnsavedSequenceLayers`; SaveStage itself is not Python-callable) and every sequence file is byte-identical, master not even rewritten (mtime). PARTIAL = unsaved work at start, save skipped. |
+| 3 | No new dirty content package; the generated actors are transient (absent from `EditorActorSubsystem.get_all_level_actors`); no generated mesh / material in a `/Game` package that existing placements do not also use. Also lists what the USD stage editor's PreSaveWorld hook would offer to save. |
+| 4 | Detached: components, prims and actors gone, actor count and session sublayer list back to the start, no sequence layer newly dirty. The session layer's own dirty flag is reported, not judged (below). |
+| 5 | INFO: SURVIVED or DROPPED across Set -> Shot -> Set Design. A CONTROL round trip runs first with no proposal; the files Theatre's own Shot Design entry writes must be byte-identical with the proposal attached. FAIL = could not switch, or the files differ. |
+| SAFETY | Every sequence file byte-identical start vs end. FAILs loudly otherwise, naming the phase that changed each file. |
+| CLEANUP | Session sublayers as at start, spike file + draft copy + created folders deleted, back in Set Design. |
+
+VERDICT GO = 1, 2, 3, 4 PASS, CLEANUP PASS, and SAFETY clean (or changed only by the control round). INCOMPLETE = 2 PARTIAL.
+
+**Found while writing it (source reads, not yet measured):**
+- **Check 5 writes the scene, by Theatre's design, not the spike's.** On a writable scene `enter_shot_design` re-saves
+  clips and re-exports the manifest (`TP\stagelib\enter_shot_design.py:66-70`, `_manifest_utils.py:451-454`). So
+  "leave the scene exactly as found" and "switch to Shot Design" conflict whenever master changed since the manifest was
+  last made. The spike runs the control round before attaching and attributes those writes; `noswitch` avoids them. The
+  manifest itself cannot see the proposal: `apply_master_defaults` opens master on its own `Usd.Stage`, without the
+  editor's session layer (`_manifest_utils.py:315-318`).
+- **The level does not persist the session layer:** `AUsdStageActor::Serialize` writes its state only for PIE / transactions
+  (`Engine\Plugins\Importers\USDImporter\Source\USDStage\Private\USDStageActor.cpp:3946-3969`), and generated components
+  are `RF_Transient` when not importing (`USDSchemas\Private\USDGeomXformableTranslator.cpp:432-437`). That answers the
+  `[unverified]` in section 3.2. **But** the USD stage editor's PreSaveWorld hook visits every DIRTY used layer
+  (`USDStageEditor\Private\USDStageEditorModule.cpp:516-528, 106-205`): a non-anonymous one is force-saved, an anonymous
+  one (the session layer) opens a Save-As browser, as `ShowSaveLayersDialogWhenSaving` allows. For S3: always save
+  `proposal.usda` after each re-render, so a level save has nothing of it to write.
+- **The session layer stays dirty after detach.** An anonymous layer only goes clean by Save or Reload, and Reload would wipe it.
+  The Route preview already leaves it dirty the same way. Harmless to Theatre's save (it skips the session layer), but
+  it shows up in the PreSaveWorld list above.
+- **Undo hazard for S3 / S6:** a `subLayerPaths` change recorded by `UUsdTransactor` replays as `ClearMetadata("subLayers")`
+  on undo (`TheatreStatics.cpp:1262-1285`, EnterShotDesign's comment). The spike runs outside any transaction. The C++
+  attach / detach must null `GUndo` as EnterShotDesign does. Whether a SESSION-layer change is recorded is unmeasured;
+  build it as if it is.
+- New payloads load only if the stage's load rules cover them; the spike `Load`s any that compose unloaded and reports it
+  (`payloads_needed_explicit_load`). If that list is non-empty, S3's attach must load its prims explicitly.
+
+**S0 item: can generate mode build `environments` and `vehicles` today? Yes in code, with one exception. Not run.**
+- theatre_py: generate mode is `create_assembly_draft`'s explicit-draft form (`draft_layer` given,
+  `TP\stagelib\create_assembly_draft.py:287-291`). Its type check is `_generate.GENERATABLE_TYPES = {props,
+  environments, foliage, vehicles}` (`_generate.py:37`, via `create_assembly_draft.py:314-327`). It is **not**
+  `PREVIZ_ASSET_TYPES = {props, foliage}` (`utils\path_safety.py:61`), which only the previz form checks
+  (`create_assembly_draft.py:300`). `generate_approve` publishes to the catalog layout `{type}/{category}/{code}`, local
+  then T:, through `_write_layout_a`, and deliberately never calls `publish_assembly`, which is the step that checks
+  previz types (`assetlib\generate_approve.py:1-20`).
+- Agent host: in generate mode `create_draft` takes the type from the host request with no props / foliage check
+  (`AG\agents\setdesg\tools.py:425-428`). That check applies only in stage mode (`tools.py:436-438`).
+- Exception: an `environments` asset whose code equals its category is refused (`_generate.py:135-141`, the
+  environment's own aggregate, built from its sections). Codes that are not legal prim names are refused too (`_generate.py:86`).
+- Not shown: that a location-sized build fits the 80-iteration cap (`AG\agents\setdesg\agent.py:23`) and the kit ceiling.
+  Also whether an approved environment has the shape `ensure_env_assembly` expects (section 10).
+- What this means for D4: the stand-ins-first ruling builds the location through Generate It, which already accepts
+  `environments`. Q1's widening is still needed on the ACCEPT side: section 4 step 2 publishes built drafts as previz
+  (`{type}/previz/{code}`), and `publish_assembly` / `flatten_assembly` still check `PREVIZ_ASSET_TYPES`.

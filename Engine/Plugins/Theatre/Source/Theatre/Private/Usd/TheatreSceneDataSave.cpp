@@ -1263,13 +1263,6 @@ namespace TheatreSceneData
 			return FIntVector(Reused, Built, Plan.Dropped.Num());
 		}
 
-		FString StringField(const FJsonObject& Obj, const TCHAR* Field)
-		{
-			FString Out;
-			Obj.TryGetStringField(Field, Out);	 // null / missing = empty
-			return Out;
-		}
-
 		/** CallPython(Cmd) whose result must be a JSON object. */
 		bool CallForObject(const TCHAR* Cmd, const TSharedRef<FJsonObject>& Kwargs, TSharedPtr<FJsonObject>& OutObject, FString& OutError)
 		{
@@ -1329,7 +1322,8 @@ namespace TheatreSceneData
 			{
 				return false;
 			}
-			OutRevision = StringField(*OutResult, TEXT("revision"));
+			OutRevision.Reset();
+			OutResult->TryGetStringField(TEXT("revision"), OutRevision);	 // null / missing = empty
 			return true;
 		}
 	}

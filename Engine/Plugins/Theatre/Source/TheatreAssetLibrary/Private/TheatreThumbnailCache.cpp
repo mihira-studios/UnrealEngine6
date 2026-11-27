@@ -16,6 +16,13 @@
 #include "Misc/QueuedThreadPool.h"
 #include "Modules/ModuleManager.h"
 
+// windows.h #defines LoadImage -> LoadImageW. In a unity build a file that includes pxr (which includes windows.h, e.g.
+// AssetLibraryDragDropHelpers.cpp) can precede this one, and FImageUtils::LoadImage below then links against a
+// FImageUtils::LoadImageW that does not exist (LNK2019, 2026-11-27). Undo the macro for this file whatever came first.
+#ifdef LoadImage
+#undef LoadImage
+#endif
+
 namespace TheatreThumbnailCacheImpl
 {
 	constexpr float StatsWindowSeconds = 2.f;
