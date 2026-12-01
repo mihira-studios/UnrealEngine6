@@ -3,6 +3,34 @@
 Status: BRIEF (ideation converged 2026-11-13; revised 2026-11-17: one Maya scene = whole sequence, Theatre owns the cut). Replaces doc 116, which assumed artists keep a pipeline-clean scene.
 Not handed to the orchestrator yet.
 
+## Lead rulings 2026-11-30: Blender is the first DCC
+The gen63 previz is in Blender 5.2 (`C:\dev\gen63\*.blend`; census in memory `project_gen63_blender_previz`). Lead:
+"we need to get this running asap for blender".
+- **One core, per-app adapters** (lead: "agreed, keep the core same with per app adapters"). The checker rules, the
+  package and Theatre's import are shared; Maya and Blender adapters only snapshot, select and bake. Blender first.
+  The core lives in its own repo, `C:/dev/python/theatre_dcc` (package `previz_export`; moved from the plugin's staging folder 2026-11-30).
+- **Blender structure = collections** mirroring `world/<scope>/{chr,prp,fol,env,cameras}`; one child collection (or
+  object) per asset; anything outside `world` is ignored and listed. Shots = timeline markers bound to cameras, plus an
+  `END` marker. Coverage overlap is not expressible with markers (lead: "fair, ceded"; VSE scene strips only if asked).
+- **Crowds: option 1** - every instance of a rigged character is its own castable `chr` character. The girl (a 2-joint
+  armature) may become a static mesh (lead to look).
+- **Vehicles:** exported as skeletal assets with every rigid part 100% weighted to its bone, so part motion (wheels,
+  rotors, doors) rides the character animation path.
+- **Build order:** checker with camera + shot rules first, then cameras and shots, then props and environment, then
+  characters.
+- **Joints choreoGRAPH does not drive (face):** kept on the character with correct rest transforms so they hold in
+  place; an imported animated clip that carries them animates them (lead, 2026-11-30). Verified in code: the
+  choreoGRAPH recorder writes every character joint the proxy lacks with its USD rest local each frame
+  (`TheatreGenAnimCacheWriter.cpp`, unmapped branch) and leaves them out of the 95% rest check. Requirements: valid,
+  unique joint names (Rigify `DEF-brow.B.L.001` must be renamed), and the clip import fills any joint a clip lacks
+  with rest, because UsdSkel animation arrays must cover the skeleton's whole joint list.
+- **Characters go onto Manny's skeleton** (lead 2026-11-30: "yes to all of 'em"; doc 120 section 7). This replaces
+  decision 3's 1:1 rebuild: each character is converted once (Manny joint names and rest rotations, chains keep
+  Manny's direction, branch joints on the anatomy, weights remapped, extra joints kept), and DCC animation is baked
+  onto the converted skeleton per shot. **The Blender Rigify Rudra is canonical** (lead: "let's treat blender rudra as
+  canonical").
+- The rest of this brief (written for Maya) still applies except where it conflicts with the above.
+
 ## Problem
 Previz artists work outside the pipeline and build Maya scenes however they need to. Theatre gives a far better
 view for cameras, lenses and direction, but nothing moves a Maya previz scene into Theatre, and an exporter cannot

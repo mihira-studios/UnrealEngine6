@@ -371,6 +371,26 @@ from 1b and switched on after 1d.
   worktree root materialises the catalog unit; two worktrees adding the same version check in once; different versions
   produce two units; a catalog path inside `environments/` is refused as before.
 - Authored USD: no.
+- **BUILT 2026-11-27 (main agent; lead: "go for the catalog unit kind"; decision 11 approved 2026-11-26), ahead of 8a**
+  (8c needs only 8a's naming rule, `{type}/{cat}/{asset}/{hash16}` = showsync `content_digest`, which exists):
+  - **No store format bump** (the slice's first question): record shapes are unchanged; kinds are listed one at a
+    time, so an older client never walks `units/catalog/`; an older client that meets a catalog requirement in a scene
+    manifest refuses it loudly (`InvalidKey` in `_validate_requires`), never mis-reads it.
+  - showsync: `UNIT_KINDS["catalog"] = 4`, `CONTENT_ADDRESSED_KINDS = {dprim, catalog}` replaces every `== "dprim"`
+    gate (unit validation, `commit` refusal, `commit_dprim`, `publish_dprim`, service client, write service
+    `lock_gen: null`); `catalog_unit()`; `unit_local_dir` -> `{type}/{cat}/{asset}/{h}`; `deps.UNIT_CLASSES` +
+    catalog; previz resolver / fetch take catalog rows (published lock-free, `catalog_publish_failed`).
+    `published_dprims` still lists every content-addressed unit (name kept).
+  - theatre_py `utils/sync_deps.py`: `publish/{type}/{cat}/{asset}/{16 hex}/...` (not previz / dprims /
+    environments / sequences) -> `catalog` row with `content_digest` (`utils.content_digest`, once per unit); a
+    directory whose digest is not its name -> `digest_mismatch`; a flat copy stays `outside_unit`.
+  - Launcher notes: "Published local copy of {type}/{cat}/{asset} ({h8})", "Fetched local copy of ...".
+  - Tests: showsync `tests/worktree/test_catalog.py` (7), theatre_py `tests/test_sync_deps_catalog.py` (4), launcher
+    `tests/test_sync_catalog.py` (1, real fake-Theatre, two machines). Suites: showsync 733 passed / 129 skipped,
+    launcher 489 passed.
+  - **For 8a, found while testing:** renaming a just-written directory on Windows fails intermittently
+    (`PermissionError` [WinError 5], a scanner holding a file): the copy's staging -> final rename must retry.
+  - Dormant: nothing creates `{hash16}` copies until 8a; `add_asset` still payloads T: absolutely.
 
 ---
 

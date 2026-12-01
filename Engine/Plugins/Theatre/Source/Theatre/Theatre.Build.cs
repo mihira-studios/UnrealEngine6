@@ -108,6 +108,8 @@ public class Theatre : ModuleRules
 		// "VCam ready" toast), so the header is all that's needed -- no link dependency. Its public header
 		// includes PixelStreamingServers.h, hence the second entry.
 		PrivateIncludePathModuleNames.AddRange(new string[] { "PixelStreamingEditor", "PixelStreamingServers", "PixelStreaming", "PixelStreamingInput" });
+		// Tests/TheatreSessionLayerDirtyTests.cpp: the engine save prompt's header-only row predicate (USDStageEditorSaveRows.h).
+		PrivateIncludePathModuleNames.Add("USDStageEditor");
 		
 		UnrealUSDWrapper.CheckAndSetupUsdSdk(Target, this);
 		DynamicallyLoadedModuleNames.AddRange(

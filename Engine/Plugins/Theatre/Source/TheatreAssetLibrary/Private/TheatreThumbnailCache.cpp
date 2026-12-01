@@ -11,20 +11,30 @@
 #include "HAL/PlatformTime.h"
 #include "IImageWrapperModule.h"
 #include "ImageUtils.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 #include "Misc/QueuedThreadPool.h"
 #include "Modules/ModuleManager.h"
 
-// windows.h #defines LoadImage -> LoadImageW. In a unity build a file that includes pxr (which includes windows.h, e.g.
-// AssetLibraryDragDropHelpers.cpp) can precede this one, and FImageUtils::LoadImage below then links against a
-// FImageUtils::LoadImageW that does not exist (LNK2019, 2026-11-27). Undo the macro for this file whatever came first.
-#ifdef LoadImage
-#undef LoadImage
-#endif
-
 namespace TheatreThumbnailCacheImpl
 {
+	/**
+	 * FImageUtils::LoadImage's own body (read the file, DecompressImage), without naming LoadImage: windows.h
+	 * #defines LoadImage -> LoadImageW, and in a unity build whether that macro is live when ImageUtils.h is parsed
+	 * and when this file calls it depends on which files share the unit. That broke the link once (LNK2019,
+	 * 2026-11-27) and the #undef fix broke the compile once the grouping changed (C2039, 2026-11-28).
+	 */
+	bool ReadImageFile(const TCHAR* Filename, FImage& OutImage)
+	{
+		TArray64<uint8> Buffer;
+		if (!FFileHelper::LoadFileToArray(Buffer, Filename, FILEREAD_Silent))
+		{
+			return false;
+		}
+		return FImageUtils::DecompressImage(Buffer.GetData(), Buffer.Num(), OutImage);
+	}
+
 	constexpr float StatsWindowSeconds = 2.f;
 
 	/** Disk-cache file for one source version. Empty when there is no disk cache. */
@@ -51,7 +61,7 @@ TSharedRef<FTheatreThumbnailCache, ESPMode::ThreadSafe> FTheatreThumbnailCache::
 {
 	check(IsInGameThread());
 
-	// FImageUtils::LoadImage refuses to LOAD the ImageWrapper module off the game thread; make sure it is loaded
+	// FImageUtils::DecompressImage refuses to LOAD the ImageWrapper module off the game thread; make sure it is loaded
 	// here, before any worker needs it. (The engine normally has it loaded already - this just removes the bet.)
 	FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
 
@@ -243,7 +253,7 @@ FTheatreThumbnailCache::FDecodeResult FTheatreThumbnailCache::LoadAndDownscaleUn
 	if (!DiskPath.IsEmpty())
 	{
 		FImage Cached;
-		if (FImageUtils::LoadImage(*DiskPath, Cached) && Cached.SizeX > 0 && Cached.SizeY > 0)
+		if (TheatreThumbnailCacheImpl::ReadImageFile(*DiskPath, Cached) && Cached.SizeX > 0 && Cached.SizeY > 0)
 		{
 			Cached.CopyTo(Result.Image, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
 			Result.bOk = true;
@@ -254,7 +264,7 @@ FTheatreThumbnailCache::FDecodeResult FTheatreThumbnailCache::LoadAndDownscaleUn
 	}
 
 	FImage Source;
-	if (!FImageUtils::LoadImage(*Path, Source) || Source.SizeX <= 0 || Source.SizeY <= 0)
+	if (!TheatreThumbnailCacheImpl::ReadImageFile(*Path, Source) || Source.SizeX <= 0 || Source.SizeY <= 0)
 	{
 		Result.Error = TEXT("not a decodable image");
 		return Result;

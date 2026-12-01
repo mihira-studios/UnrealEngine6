@@ -15,6 +15,7 @@
 #include "Misc/Paths.h"
 #include "Systems/TheatreTimeline.h"
 #include "TheatreStatics.h"
+#include "TheatreTransientAssetCache.h"
 #include "Usd/TheatreSceneFormat.h"
 #include "UsdWrappers/SdfLayer.h"
 #include "UsdWrappers/UsdStage.h"
@@ -61,6 +62,10 @@ bool FTheatreOpenUsdStage::Execute()
 		// Render or proxy geometry, per the top bar's "Show proxies" toggle.
 		UsdStageActor->SetPurposesToLoad(UTheatreStageRefreshLibrary::GetPreferredPurposesToLoad());
 	}
+
+	// Before any stage is loaded: generated assets go to the transient package, never to /Game (the show's Content in
+	// Theatre.exe, where Save All is a keystroke away). See TheatreTransientAssetCache.h.
+	TheatreTransientAssetCache::Apply(*UsdStageActor);
 
 	// A scene root saved while inside a shot keeps that shot's lay layer above master (enter_shot adds it in memory,
 	// exit_shot takes it out), and the shot's edits then shadow every Set Design edit to master. Outside a shot the

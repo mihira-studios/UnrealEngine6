@@ -973,6 +973,29 @@ lock / read-only checks off.
   UpdateBackgroundContent` on `FGlobalTabmanager::GetRootWindow()` - plugin-only, no launcher (Theatre.exe) change. Falls
   back to the old viewport overlay only when the window has no Slate title bar.
 
+- **Launcher dev build override (lead 2026-11-27, "yes, add the override"; built, launcher tests 485 passed):** the
+  first real sc01 import ran the INSTALLED Theatre 4.0.0 (2026-11-20), which writes no `session.json` / `deps.json`:
+  sc01 went in as v1 with `requires: []`, `deps_verified=false`, no environment / previz committed (11 MB store).
+  `mvl_launcher/core/config.py` `_dev_override`: `MVL_DEV_ENGINE_ROOT` replaces the `engine` part (exe, plugin Python,
+  Blockout Kit), `MVL_DEV_THEATRE_PY_API` the `api` component; unset = unchanged; printed at launcher startup.
+- **FIRST REAL ENVIRONMENT CHECK-IN, PASS (2026-11-27, lead's dev build via the override, `T:\.theatre-store`):** gen63
+  sc01 after the go-live run (format 2 -> 3 upgrade, previz versioned layout ON, SUV draft published v001 + promoted
+  with 0.0 cm bound change, 2 legacy dprims converted). Launcher: "Checked in environment desert v001", "Committed
+  previz ... suv_fullsize_yfwd v001", "Published 2 blockout primitive(s)", "sc01: checked in (v2)". Store read back:
+  sc01 v2 (203 files, deps verified) requires suv v1, manny dprim, rifle dprim, desert v1 (49 files). No crash on
+  close (the earlier crash was the installed 4.0.0's shutdown). **Fetch side PASS (same day, one machine):** sc01 and
+  the desert moved aside, sc01 opened from the launcher: both materialised (sc01 v2, desert v1, 49 files), byte-
+  identical to the originals except sc01's `.theatre_backup/` (local-only, correctly not synced). A real second
+  machine is still the floor test.
+- **Launcher "Finishing up" overlay (lead 2026-11-27, tested OK the same day):** after Theatre exits, a non-dismissable
+  overlay (`widgets/busy_overlay.py`) blocks the launcher while the agent host / MCP stop and show sync checks the scene
+  in (controller `closing_changed`, emitted before the outcome so a crash / failure dialog is never under it); opening
+  a scene is refused meanwhile. No "continue in background" option.
+- **`PREVIZ_VERSIONED_LAYOUT_ON = True` shipped (lead flipped it 2026-11-27, go-live step 1):** 20 theatre_py tests
+  assumed the old default (legacy flat layout + the "switch is off" guard). Fixed in tests only: `tests/conftest.py`
+  pins it off for the five legacy-layout modules, the `ensure_dprim` concurrency worker pins it in its child process,
+  the guard is now `test_the_live_switch_is_on`. Suite: 3904 passed, 1 pre-existing CRLF style-json failure.
+
 ## 27. Locally generated assets: AI Genesis meshes, terrain builder chunks (lead 2026-11-26, recorded by the main agent, NOT BUILT)
 
 Lead: AI Genesis (tripo / fal / ...) and the coming terrain builder write finished-format assets into the LOCAL

@@ -1,0 +1,232 @@
+{
+ "script": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/envproposal_spike.py",
+ "started_utc": "2026-11-30T06:21:37.261035+00:00",
+ "no_switch": true,
+ "checks": {
+  "PRE": {
+   "status": "PASS",
+   "summary": "sc_02 scope sc_02, format 3, Set Design, writable; 0 unsaved sequence layer(s) at start; catalog sample: none found"
+  },
+  "O1": {
+   "status": "PASS",
+   "summary": "ordinary placement of 'torus' at /world/sc_02/prp/envspike_newasset in master generated in 0.19s: 1 component(s), packages ['/Engine/Transient']; new dirty content none; new USD prompt rows ['C:/projects/cor/publish/sequences/sc_02/master/sc_02_master.usda']",
+   "components": [
+    {
+     "component": "envspike_newasset_0",
+     "class": "StaticMeshComponent",
+     "path": "/Temp/Untitled_1.Untitled_1:PersistentLevel.envspike_newasset_2.envspike_newasset_0",
+     "owner": "/Temp/Untitled_1.Untitled_1:PersistentLevel.envspike_newasset_2",
+     "owner_class": "Actor",
+     "owner_saved_with_level": false,
+     "bounds_min": [
+      -349.82,
+      -49.82,
+      0.03
+     ],
+     "bounds_max": [
+      -250.18,
+      49.82,
+      19.97
+     ],
+     "bounds_size_cm": [
+      99.63,
+      99.63,
+      19.94
+     ],
+     "materials": [
+      {
+       "name": "MI_Standard_Surface1SG_0_TwoSided_0",
+       "path": "/Engine/Transient.MI_Standard_Surface1SG_0_TwoSided_0",
+       "package": "/Engine/Transient",
+       "class": "MaterialInstanceConstant",
+       "parent": "/USDCore/Materials/UsdPreviewSurfaceTwoSided.UsdPreviewSurfaceTwoSided",
+       "base": "/USDCore/Materials/UsdPreviewSurface.UsdPreviewSurface"
+      }
+     ],
+     "override_materials": [],
+     "mesh": "/Engine/Transient.SM_envspike_newasset_0",
+     "mesh_package": "/Engine/Transient"
+    }
+   ],
+   "placed": {
+    "new_dirty_content": [],
+    "new_dirty_maps": [],
+    "usd_rows_revised_new": [
+     "C:/projects/cor/publish/sequences/sc_02/master/sc_02_master.usda"
+    ],
+    "dirty_content_total": 0,
+    "asset_packages": [
+     "/Engine/Transient"
+    ],
+    "owners_saved_with_level": [],
+    "new_registry_packages": []
+   }
+  },
+  "O2": {
+   "status": "PASS",
+   "summary": "placement removed (master.Reload): master clean True, text identical True, components gone True; still new dirty content none; new USD prompt rows none; Theatre autosave restored to True",
+   "removed": {
+    "new_dirty_content": [],
+    "new_dirty_maps": [],
+    "usd_rows_revised_new": [],
+    "dirty_content_total": 0
+   }
+  },
+  "CLEANUP": {
+   "status": "PASS",
+   "summary": "session sublayers as at start True; files left none; mode unchanged",
+   "leftovers": [],
+   "notes": []
+  },
+  "SAFETY": {
+   "status": "PASS",
+   "summary": "all 17 sequence files byte-identical to the start",
+   "rewritten_same_bytes": []
+  }
+ },
+ "notes": [],
+ "snapshots": {},
+ "new_asset_selection": {
+  "item": "torus",
+  "usda": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/Content/BlockoutKit/props/torus/torus.usda",
+  "kit_items_in_use": {
+   "cube": [
+    "C:/projects/cor/publish/props/dprims/cube/cube.usda -> luk/cube_luk.usda",
+    "C:/projects/cor/publish/props/dprims/cube/geo/cube_gpl.usda -> cube_geo.usd",
+    "C:/projects/cor/publish/props/dprims/cube/luk/cube_luk.usda -> ../geo/cube_gpl.usda",
+    "C:/projects/cor/publish/props/dprims/cube/luk/cube_luk.usda -> ../mat/cube_mat.usda",
+    "C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_006e0b_ground_69c7bd71/draft/canal_block_canal_block__amsterdam_006e0b_ground_69c7bd71_draft.usda -> ../../../dprims/cube/cube.usda"
+   ],
+   "frame": [
+    "C:/projects/cor/publish/props/dprims/frame/frame.usda -> luk/frame_luk.usda",
+    "C:/projects/cor/publish/props/dprims/frame/geo/frame_gpl.usda -> frame_geo.usd",
+    "C:/projects/cor/publish/props/dprims/frame/luk/frame_luk.usda -> ../geo/frame_gpl.usda",
+    "C:/projects/cor/publish/props/dprims/frame/luk/frame_luk.usda -> ../mat/frame_mat.usda",
+    "C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_006e0b_ground_69c7bd71/draft/canal_block_canal_block__amsterdam_006e0b_ground_69c7bd71_draft.usda -> ../../../dprims/frame/frame.usda"
+   ],
+   "plane": [
+    "C:/projects/cor/publish/props/dprims/plane/geo/plane_gpl.usda -> plane_geo.usd",
+    "C:/projects/cor/publish/props/dprims/plane/luk/plane_luk.usda -> ../geo/plane_gpl.usda",
+    "C:/projects/cor/publish/props/dprims/plane/luk/plane_luk.usda -> ../mat/plane_mat.usda",
+    "C:/projects/cor/publish/props/dprims/plane/plane.usda -> luk/plane_luk.usda",
+    "C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_006e0b_ground_69c7bd71/draft/canal_block_canal_block__amsterdam_006e0b_ground_69c7bd71_draft.usda -> ../../../dprims/plane/plane.usda"
+   ],
+   "slab": [
+    "C:/projects/cor/publish/props/dprims/slab/geo/slab_gpl.usda -> slab_geo.usd",
+    "C:/projects/cor/publish/props/dprims/slab/luk/slab_luk.usda -> ../geo/slab_gpl.usda",
+    "C:/projects/cor/publish/props/dprims/slab/luk/slab_luk.usda -> ../mat/slab_mat.usda",
+    "C:/projects/cor/publish/props/dprims/slab/slab.usda -> luk/slab_luk.usda",
+    "C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_006e0b_ground_69c7bd71/draft/canal_block_canal_block__amsterdam_006e0b_ground_69c7bd71_draft.usda -> ../../../dprims/slab/slab.usda"
+   ],
+   "wedge": [
+    "C:/projects/cor/publish/props/dprims/wedge/geo/wedge_gpl.usda -> wedge_geo.usd",
+    "C:/projects/cor/publish/props/dprims/wedge/luk/wedge_luk.usda -> ../geo/wedge_gpl.usda",
+    "C:/projects/cor/publish/props/dprims/wedge/luk/wedge_luk.usda -> ../mat/wedge_mat.usda",
+    "C:/projects/cor/publish/props/dprims/wedge/wedge.usda -> luk/wedge_luk.usda",
+    "C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_006e0b_top_b07b740b/draft/canal_block_canal_block__amsterdam_006e0b_top_b07b740b_draft.usda -> ../../../dprims/wedge/wedge.usda"
+   ],
+   "hemisphere": [
+    "C:/projects/cor/publish/props/dprims/hemisphere/geo/hemisphere_gpl.usda -> hemisphere_geo.usd",
+    "C:/projects/cor/publish/props/dprims/hemisphere/hemisphere.usda -> luk/hemisphere_luk.usda",
+    "C:/projects/cor/publish/props/dprims/hemisphere/luk/hemisphere_luk.usda -> ../geo/hemisphere_gpl.usda",
+    "C:/projects/cor/publish/props/dprims/hemisphere/luk/hemisphere_luk.usda -> ../mat/hemisphere_mat.usda",
+    "C:/projects/cor/publish/sequences/sc_02/master/sc_02_master.usda"
+   ],
+   "frustumrect": [
+    "C:/projects/cor/publish/props/dprims/frustumrect/frustumrect.usda -> luk/frustumrect_luk.usda",
+    "C:/projects/cor/publish/props/dprims/frustumrect/geo/frustumrect_gpl.usda -> frustumrect_geo.usd",
+    "C:/projects/cor/publish/props/dprims/frustumrect/luk/frustumrect_luk.usda -> ../geo/frustumrect_gpl.usda",
+    "C:/projects/cor/publish/props/dprims/frustumrect/luk/frustumrect_luk.usda -> ../mat/frustumrect_mat.usda",
+    "C:/projects/cor/publish/sequences/sc_02/master/sc_02_master.usda"
+   ]
+  },
+  "rule": "first of NEW_ASSET_CANDIDATES with no dependency / mention in the scene; payloaded straight from the plugin kit (no ensure_dprim, no copy)"
+ },
+ "stage_root": "C:/projects/cor/publish/sequences/sc_02/sc_02_scene.usda",
+ "sequence_dir": "C:/projects/cor/publish/sequences/sc_02",
+ "sequence": "sc_02",
+ "scope": "sc_02",
+ "master": "C:/projects/cor/publish/sequences/sc_02/master/sc_02_master.usda",
+ "scene_format": 3,
+ "proj_root": "C:/projects",
+ "proj": "cor",
+ "work_dir": "C:/projects/cor/work/envproposal/sc_02",
+ "spike_layer": "C:/projects/cor/work/envproposal/sc_02/spike_proposal.usda",
+ "prims": {
+  "kit": "/world/sc_02/prp/envspike_kit",
+  "draft": "/world/sc_02/prp/envspike_draft",
+  "newasset": "/world/sc_02/prp/envspike_newasset"
+ },
+ "catalog_sample": null,
+ "stage_actor": "/Temp/Untitled_1.Untitled_1:PersistentLevel.UsdStageActor_0",
+ "asset_cache": {
+  "cache": "/Engine/Transient.TheatreTransientUsdAssetCache_0",
+  "package": "/Engine/Transient",
+  "transient_cache": true,
+  "asset_directory": "/Engine/Transient",
+  "clean_up_unreferenced_assets": false,
+  "only_handle_assets_within_asset_directory": false,
+  "cache_package_on_disk": null
+ },
+ "content_dir": "C:/deployments/packages/TheatreProjects/cor/Content",
+ "baseline": {
+  "unsaved_sequence_layers": [],
+  "edit_target_dirty": false,
+  "has_unsaved_stage_changes": false,
+  "session_layer": "anon:000001E4634C3700:sc_02_scene-session.usda",
+  "session_sublayers": [],
+  "session_dirty": false,
+  "dirty_packages": {
+   "maps": [
+    "/Temp/Untitled_1"
+   ],
+   "content": []
+  },
+  "actor_count": 296
+ },
+ "ordinary": {
+  "sequence": "sc_02",
+  "scope": "sc_02",
+  "new_item": "torus",
+  "prim_path": "/world/sc_02/prp/envspike_newasset",
+  "asset": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/Content/BlockoutKit/props/torus/torus.usda",
+  "layer": "master (in memory, never saved)",
+  "baseline_dirty_content": 0,
+  "baseline_dirty_maps": [
+   "/Temp/Untitled_1"
+  ],
+  "placed": {
+   "new_dirty_content": [],
+   "new_dirty_maps": [],
+   "usd_rows_revised_new": [
+    "C:/projects/cor/publish/sequences/sc_02/master/sc_02_master.usda"
+   ],
+   "dirty_content_total": 0,
+   "asset_packages": [
+    "/Engine/Transient"
+   ],
+   "owners_saved_with_level": [],
+   "new_registry_packages": []
+  },
+  "removed": {
+   "new_dirty_content": [],
+   "new_dirty_maps": [],
+   "usd_rows_revised_new": [],
+   "dirty_content_total": 0
+  },
+  "revert_ok": true,
+  "asset_cache": {
+   "cache": "/Engine/Transient.TheatreTransientUsdAssetCache_0",
+   "package": "/Engine/Transient",
+   "transient_cache": true,
+   "asset_directory": "/Engine/Transient",
+   "clean_up_unreferenced_assets": false,
+   "only_handle_assets_within_asset_directory": false,
+   "cache_package_on_disk": null
+  }
+ },
+ "verdict": "ORDINARY-OK",
+ "mode": "ordinary",
+ "finished_utc": "2026-11-30T06:22:10.652780+00:00",
+ "seconds": 33.4
+}

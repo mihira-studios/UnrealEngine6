@@ -146,7 +146,9 @@ bool TheatreGenerateJson::ParseVersionRow(const TSharedPtr<FJsonObject>& Row, FT
 		double WDH[3] = { 0.0, 0.0, 0.0 };
 		for (int32 Index = 0; Index < 3; ++Index)
 		{
-			if (!(*Values)[Index].IsValid() || !(*Values)[Index]->TryGetNumber(WDH[Index]))
+			// Type check first: FJsonValueString::TryGetNumber accepts a numeric STRING ("2"), which the contract refuses.
+			if (!(*Values)[Index].IsValid() || (*Values)[Index]->Type != EJson::Number
+				|| !(*Values)[Index]->TryGetNumber(WDH[Index]))
 			{
 				OutError = FString::Printf(TEXT("version row v%d: `bounds_cm` must hold three numbers"), Out.Version);
 				return false;

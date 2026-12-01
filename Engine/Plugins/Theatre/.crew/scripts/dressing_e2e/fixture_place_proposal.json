@@ -1,0 +1,123 @@
+{
+  "format": "place_proposal/1",
+  "sequence_id": "00000000-0000-4000-8000-000000000138",
+  "setting": {
+    "era": "present day",
+    "place": "a spartan bedroom in a hostel",
+    "means": "poor",
+    "age_of_occupant": "young adult",
+    "from": "assumption",
+    "note": "FIXTURE for the brief 138 dressing end-to-end run (orchestrator #7 lane A1a). Not research: every source is a labelled fixture on example.invalid / fixture-b.invalid, and no size here was measured."
+  },
+  "core_functions": [
+    {"function": "sleep", "covered_by": ["cot"], "status": "covered"},
+    {"function": "storage", "covered_by": ["closet"], "status": "covered"},
+    {"function": "washing", "covered_by": ["basin", "folded_towel"], "status": "covered"},
+    {"function": "script_activity:sits on the chair and dries his face", "covered_by": ["chair", "folded_towel"], "status": "covered"}
+  ],
+  "items": [
+    {
+      "item_key": "cot",
+      "name": "Cot",
+      "kind": "furniture",
+      "count": 1,
+      "reason": "FIXTURE: a narrow cot is the room's only bed.",
+      "sources": [
+        {"title": "FIXTURE cot dimensions (source A)", "url": "https://example.invalid/fixture/cot", "kind": "web", "independent_group": "example.invalid"},
+        {"title": "FIXTURE cot dimensions (source B)", "url": "https://fixture-b.invalid/fixture/cot", "kind": "web", "independent_group": "fixture-b.invalid"}
+      ],
+      "size_range_cm": {"w": [70, 90], "d": [180, 200], "h": [35, 45]},
+      "size_source": [0, 1],
+      "plain": true,
+      "unsure_why": null,
+      "ladder": "web",
+      "matches_catalog": null
+    },
+    {
+      "item_key": "basin",
+      "name": "Wash Basin",
+      "kind": "fixture",
+      "count": 1,
+      "reason": "FIXTURE: a wall basin stands in for a bathroom the room does not have.",
+      "sources": [
+        {"title": "FIXTURE basin dimensions (source A)", "url": "https://example.invalid/fixture/basin", "kind": "web", "independent_group": "example.invalid"},
+        {"title": "FIXTURE basin dimensions (source B)", "url": "https://fixture-b.invalid/fixture/basin", "kind": "web", "independent_group": "fixture-b.invalid"}
+      ],
+      "size_range_cm": {"w": [45, 55], "d": [35, 45], "h": [80, 90]},
+      "size_source": [0, 1],
+      "plain": true,
+      "unsure_why": null,
+      "ladder": "web",
+      "matches_catalog": null
+    },
+    {
+      "item_key": "closet",
+      "name": "Closet",
+      "kind": "furniture",
+      "count": 1,
+      "reason": "FIXTURE: one small closet holds everything the occupant owns.",
+      "sources": [
+        {"title": "FIXTURE closet dimensions (source A)", "url": "https://example.invalid/fixture/closet", "kind": "web", "independent_group": "example.invalid"},
+        {"title": "FIXTURE closet dimensions (source B)", "url": "https://fixture-b.invalid/fixture/closet", "kind": "web", "independent_group": "fixture-b.invalid"}
+      ],
+      "size_range_cm": {"w": [80, 100], "d": [50, 60], "h": [180, 200]},
+      "size_source": [0, 1],
+      "plain": true,
+      "unsure_why": null,
+      "ladder": "web",
+      "matches_catalog": null
+    },
+    {
+      "item_key": "folded_towel",
+      "name": "Folded Towel",
+      "kind": "textile",
+      "count": 2,
+      "reason": "FIXTURE: two folded towels on the cot, one for each scene beat that uses one.",
+      "sources": [
+        {"title": "FIXTURE folded towel size (source A)", "url": "https://example.invalid/fixture/towel", "kind": "web", "independent_group": "example.invalid"},
+        {"title": "FIXTURE folded towel size (source B)", "url": "https://fixture-b.invalid/fixture/towel", "kind": "web", "independent_group": "fixture-b.invalid"}
+      ],
+      "size_range_cm": {"w": [30, 40], "d": [20, 30], "h": [4, 8]},
+      "size_source": [0, 1],
+      "plain": true,
+      "unsure_why": null,
+      "ladder": "web",
+      "matches_catalog": null,
+      "count_source": [0]
+    },
+    {
+      "item_key": "chair",
+      "name": "Chair",
+      "kind": "furniture",
+      "count": 1,
+      "reason": "FIXTURE: a single hard chair by the basin.",
+      "sources": [
+        {"title": "FIXTURE chair dimensions (source A)", "url": "https://example.invalid/fixture/chair", "kind": "web", "independent_group": "example.invalid"},
+        {"title": "FIXTURE chair dimensions (source B)", "url": "https://fixture-b.invalid/fixture/chair", "kind": "web", "independent_group": "fixture-b.invalid"}
+      ],
+      "size_range_cm": {"w": [40, 50], "d": [45, 55], "h": [80, 95]},
+      "size_source": [0, 1],
+      "plain": true,
+      "unsure_why": null,
+      "ladder": "web",
+      "matches_catalog": null
+    },
+    {
+      "item_key": "rag_rug",
+      "name": "Rag Rug",
+      "kind": "textile",
+      "count": 1,
+      "reason": "FIXTURE: an item with no size, so the seed's 'not seeded' warning shows in the run.",
+      "sources": [
+        {"title": "FIXTURE rag rug mention", "url": "https://example.invalid/fixture/rug", "kind": "web", "independent_group": "example.invalid"}
+      ],
+      "size_range_cm": {},
+      "size_source": [],
+      "plain": false,
+      "unsure_why": "FIXTURE: deliberately unsized (one source, no dimensions).",
+      "ladder": "web",
+      "matches_catalog": null
+    }
+  ],
+  "assumptions": ["FIXTURE: the whole record is a test fixture; the setting is assumed, not from the script."]
+}

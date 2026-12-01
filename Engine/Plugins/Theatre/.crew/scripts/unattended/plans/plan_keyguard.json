@@ -1,0 +1,18 @@
+{
+  "timeout_s": 1800,
+  "quit": true,
+  "steps": [
+    {"settle_s": 45, "timeout_s": 900, "wait_stage": true},
+    {"wait_log_ever": "mounted mode switch overlay", "timeout_s": 600},
+    {"sleep_s": 5},
+    {"cmd": "Theatre.Shell.KeyProbe chords"},
+    {"wait_log": "probe chord Ctrl\\+Alt\\+Shift\\+S", "timeout_s": 60},
+    {"sleep_s": 2},
+    {"cmd": "Theatre.Shell.KeyProbe widgetreflector"},
+    {"wait_log": "probe Ctrl\\+Shift\\+W", "timeout_s": 60},
+    {"sleep_s": 3},
+    {"cmd": "Automation RunTests Theatre.Shell.KeyGuard"},
+    {"wait_log": "Automation Test Queue Empty", "timeout_s": 300},
+    {"sleep_s": 3}
+  ]
+}

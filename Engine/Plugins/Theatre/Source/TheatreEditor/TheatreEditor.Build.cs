@@ -76,7 +76,10 @@ public class TheatreEditor : ModuleRules
 				// task. Without that, the following renderer Sync() has nothing to wait on and the
 				// progress dialog can stop repainting mid-load.
 				"RHI",
-				"RenderCore"
+				"RenderCore",
+				// Set dressing ghosts (brief 138): kit-item meshes drawn as transient dynamic mesh components.
+				"GeometryCore",
+				"GeometryFramework"
 			}
 			);
 		

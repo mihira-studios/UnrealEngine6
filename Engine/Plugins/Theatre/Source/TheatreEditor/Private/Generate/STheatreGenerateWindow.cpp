@@ -9,6 +9,7 @@
 #include "TheatreAgentChatShared.h"
 #include "TheatreAssetDefinition.h"
 #include "TheatreAssetLibrarySubsystem.h"
+#include "TheatreSiteRoot.h"
 #include "Widgets/STheatreConfirmDialog.h"
 
 #include "Brushes/SlateColorBrush.h"
@@ -458,6 +459,26 @@ void STheatreGenerateWindow::FinishVersion(int32 Version, ETheatreGenerateState 
 	}
 }
 
+namespace TheatreGenerateSite
+{
+	/**
+	 * Where Approve publishes to, for display and for the Approve gate. The session's own publish_dir_site wins; when the
+	 * host did not report one, the site root comes from PROJECTS_ROOT_DIR (TheatreSiteRoot) - never a guessed drive.
+	 * False = OutError says why (names PROJECTS_ROOT_DIR); OutSite is empty.
+	 */
+	bool Resolve(const FTheatreGenerateSession& Session, FString& OutSite, FText& OutError)
+	{
+		OutSite.Reset();
+		OutError = FText::GetEmpty();
+		if (!Session.PublishDirSite.IsEmpty())
+		{
+			OutSite = Session.PublishDirSite;
+			return true;
+		}
+		return TheatreSiteRoot::Get(OutSite, OutError);
+	}
+}
+
 // --- actions -------------------------------------------------------------------------------------------------------------
 
 bool STheatreGenerateWindow::CanGenerate() const
@@ -468,7 +489,10 @@ bool STheatreGenerateWindow::CanGenerate() const
 bool STheatreGenerateWindow::CanApprove() const
 {
 	const FTheatreGenerateVersion* Row = GetShownRow();
-	return Row && Row->State == ETheatreGenerateState::Ready && !bBuilding && !bApproved && Session.bAllowed;
+	FString Site;
+	FText SiteError;
+	return Row && Row->State == ETheatreGenerateState::Ready && !bBuilding && !bApproved && Session.bAllowed
+		&& TheatreGenerateSite::Resolve(Session, Site, SiteError);
 }
 
 bool STheatreGenerateWindow::CanDiscard() const
@@ -775,12 +799,17 @@ bool STheatreGenerateWindow::SendChatRequest(int32 Version, const FString& Draft
 	ActiveRequest = Request;
 	ActiveCancelled = Cancelled;
 	ActiveTurn = Turn;
-	if (!Request->ProcessRequest())
-	{
-		ReleaseRequest(/*bCancelHttp*/ false);
-		OutError = FString::Printf(TEXT("The chat request could not be sent to %s."), *Url);
-		return false;
-	}
+	// Sent once the sign-in token is on it, never stalling the editor. With no token it is sent without one (the banner says
+	// so); a ProcessRequest that refuses (UE 5.8 fires the completion itself then) reaches the completion above, which marks
+	// the version interrupted with the reason; so this always returns true.
+	TheatreAgentChatShared::SendChatRequest(Request, Cancelled,
+		[WeakSelf](const FString& Reason)
+		{
+			if (TSharedPtr<STheatreGenerateWindow> Live = WeakSelf.Pin())
+			{
+				Live->SetBanner(TheatreAgentChatShared::FormatChatTokenFailure(Reason), /*bError*/ true);
+			}
+		});
 	return true;
 }
 
@@ -916,7 +945,12 @@ FText STheatreGenerateWindow::GetSizeText() const
 
 FText STheatreGenerateWindow::GetPublishLineText() const
 {
-	const FString Site = Session.PublishDirSite.IsEmpty() ? FString(TEXT("T:")) : Session.PublishDirSite;
+	FString Site;
+	FText SiteError;
+	if (!TheatreGenerateSite::Resolve(Session, Site, SiteError))
+	{
+		return FText::Format(LOCTEXT("PublishSiteError", "Approve is off: {0}"), SiteError);
+	}
 	if (bApproved)
 	{
 		return FText::FromString(FString::Printf(TEXT("Published to %s"), *Site));
@@ -1391,8 +1425,13 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 						.ToolTipText_Lambda([this]()
 						{
 							const FTheatreGenerateVersion* Row = GetShownRow();
-							return Row && Row->State != ETheatreGenerateState::Ready
-								? LOCTEXT("ApproveNotReady", "Only a ready version can be approved.") : FText::GetEmpty();
+							if (Row && Row->State != ETheatreGenerateState::Ready)
+							{
+								return LOCTEXT("ApproveNotReady", "Only a ready version can be approved.");
+							}
+							FString Site;
+							FText SiteError;
+							return TheatreGenerateSite::Resolve(Session, Site, SiteError) ? FText::GetEmpty() : SiteError;
 						})
 						.OnClicked(this, &STheatreGenerateWindow::OnApproveClicked)
 						[
@@ -1678,8 +1717,14 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildApproveOverlay()
 					[
 						PathBlock(TAttribute<FText>::CreateLambda([this]()
 						{
+							FString Site;
+							FText SiteError;
+							if (!TheatreGenerateSite::Resolve(Session, Site, SiteError))
+							{
+								Site = SiteError.ToString();
+							}
 							return FText::FromString(FString::Printf(TEXT("%s\n%s (local copy)"),
-								Session.PublishDirSite.IsEmpty() ? TEXT("T: (path not reported)") : *Session.PublishDirSite,
+								*Site,
 								Session.PublishDirLocal.IsEmpty() ? TEXT("(path not reported)") : *Session.PublishDirLocal));
 						}))
 					]
@@ -1699,7 +1744,17 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildApproveOverlay()
 						.Padding(FMargin(14.f, 12.f))
 						[
 							SNew(STextBlock).AutoWrapText(true).Font(Body()).ColorAndOpacity(FSlateColor(TextPrimary()))
-							.Text(LOCTEXT("ApproveNote", "Publishes to T: and keeps a local copy. An approved asset is final: it cannot be approved again here."))
+							.Text_Lambda([this]()
+							{
+								FString Site;
+								FText SiteError;
+								if (!TheatreGenerateSite::Resolve(Session, Site, SiteError))
+								{
+									return SiteError;
+								}
+								return FText::Format(LOCTEXT("ApproveNote", "Publishes to {0} and keeps a local copy. An approved asset is final: it cannot be approved again here."),
+									FText::FromString(Site));
+							})
 						]
 					]
 					+ SVerticalBox::Slot()

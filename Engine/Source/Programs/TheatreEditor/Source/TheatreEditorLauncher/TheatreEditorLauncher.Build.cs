@@ -107,6 +107,11 @@ public class TheatreEditorLauncher : ModuleRules
 		// is pure-abstract, so there is no plugin symbol to link against in the first place.
 		PrivateIncludePathModuleNames.Add("Theatre");
 
+			// IMainFrameModule (pure-abstract interface): TheatreShellKeyGuard fetches MainFrame's global action list through
+			// FModuleManager::GetModulePtr<IMainFrameModule> to unmap the Save All chords. Include path only - the module is
+			// loaded by the engine itself, and GetModulePtr needs no link-time symbol from it.
+			PrivateIncludePathModuleNames.Add("MainFrame");
+
 		// NOTE: we deliberately do NOT statically depend on the USD plugin modules
 		// (USDStage etc.). Those DLLs live in the plugin's Binaries dir, not next to
 		// Theatre.exe, so a link-time import makes the OS loader fail before our code

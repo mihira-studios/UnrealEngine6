@@ -1,0 +1,1916 @@
+{
+  "script": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ghost_look_spike/ghost_look_spike.py",
+  "started_utc": "2026-11-30T07:32:16.581842+00:00",
+  "checks": {
+    "PRE": {
+      "status": "PASS",
+      "summary": "stage found, sequence hashed"
+    },
+    "MAT": {
+      "status": "PASS",
+      "summary": "spike materials compiled in 0.5 s"
+    },
+    "GEN": {
+      "status": "PASS",
+      "summary": "6 buildings = 30 session-sublayer storey slots generated in 23.16 s"
+    },
+    "CLEANUP": {
+      "status": "PASS",
+      "summary": "session sublayers restored True; prims left none; spike actors left none; session file removed True; "
+    },
+    "DIRTY": {
+      "status": "INFO",
+      "summary": "new dirty /Game content none; new dirty maps none",
+      "new_dirty_content": [],
+      "new_dirty_maps": []
+    },
+    "SAFETY": {
+      "status": "PASS",
+      "summary": "17 sequence files; content changed none; mtime changed none",
+      "changed": [],
+      "mtime_changed": []
+    }
+  },
+  "shots": [
+    {
+      "file": "interior_overview__0_off.png",
+      "camera": "interior_overview",
+      "look": 0,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 430 viewmode 3 look 0 realtime 1"
+    },
+    {
+      "file": "interior_overview__1_A_translucent.png",
+      "camera": "interior_overview",
+      "look": 1,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 626 viewmode 3 look 1 realtime 1"
+    },
+    {
+      "file": "interior_overview__2_B_opaque_outline.png",
+      "camera": "interior_overview",
+      "look": 2,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 828 viewmode 3 look 2 realtime 1"
+    },
+    {
+      "file": "interior_overview__3_C_outline_labels.png",
+      "camera": "interior_overview",
+      "look": 3,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 1035 viewmode 3 look 3 realtime 1"
+    },
+    {
+      "file": "interior_eye__0_off.png",
+      "camera": "interior_eye",
+      "look": 0,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 1361 viewmode 3 look 0 realtime 1"
+    },
+    {
+      "file": "interior_eye__1_A_translucent.png",
+      "camera": "interior_eye",
+      "look": 1,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 1567 viewmode 3 look 1 realtime 1"
+    },
+    {
+      "file": "interior_eye__2_B_opaque_outline.png",
+      "camera": "interior_eye",
+      "look": 2,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 1771 viewmode 3 look 2 realtime 1"
+    },
+    {
+      "file": "interior_eye__3_C_outline_labels.png",
+      "camera": "interior_eye",
+      "look": 3,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 1979 viewmode 3 look 3 realtime 1"
+    },
+    {
+      "file": "ext_row_front__0_off.png",
+      "camera": "ext_row_front",
+      "look": 0,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 2305 viewmode 3 look 0 realtime 1"
+    },
+    {
+      "file": "ext_row_front__1_A_translucent.png",
+      "camera": "ext_row_front",
+      "look": 1,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 2511 viewmode 3 look 1 realtime 1"
+    },
+    {
+      "file": "ext_row_front__2_B_opaque_outline.png",
+      "camera": "ext_row_front",
+      "look": 2,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 2715 viewmode 3 look 2 realtime 1"
+    },
+    {
+      "file": "ext_row_front__3_C_outline_labels.png",
+      "camera": "ext_row_front",
+      "look": 3,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 2922 viewmode 3 look 3 realtime 1"
+    },
+    {
+      "file": "ext_row_along__0_off.png",
+      "camera": "ext_row_along",
+      "look": 0,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 3248 viewmode 3 look 0 realtime 1"
+    },
+    {
+      "file": "ext_row_along__1_A_translucent.png",
+      "camera": "ext_row_along",
+      "look": 1,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 3454 viewmode 3 look 1 realtime 1"
+    },
+    {
+      "file": "ext_row_along__2_B_opaque_outline.png",
+      "camera": "ext_row_along",
+      "look": 2,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 3658 viewmode 3 look 2 realtime 1"
+    },
+    {
+      "file": "ext_row_along__3_C_outline_labels.png",
+      "camera": "ext_row_along",
+      "look": 3,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 3865 viewmode 3 look 3 realtime 1"
+    },
+    {
+      "file": "city_block__0_off.png",
+      "camera": "city_block",
+      "look": 0,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 4189 viewmode 3 look 0 realtime 1"
+    },
+    {
+      "file": "city_block__1_A_translucent.png",
+      "camera": "city_block",
+      "look": 1,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 4395 viewmode 3 look 1 realtime 1"
+    },
+    {
+      "file": "city_block__2_B_opaque_outline.png",
+      "camera": "city_block",
+      "look": 2,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 4599 viewmode 3 look 2 realtime 1"
+    },
+    {
+      "file": "city_block__3_C_outline_labels.png",
+      "camera": "city_block",
+      "look": 3,
+      "mode": "lit",
+      "ok": true,
+      "info": "OK 3732x2324 frame 4807 viewmode 3 look 3 realtime 1"
+    },
+    {
+      "file": "ext_row_along__0_off__shadercomplexity.png",
+      "camera": "ext_row_along",
+      "look": 0,
+      "mode": "shadercomplexity",
+      "ok": true,
+      "info": "OK 3732x2324 frame 5229 viewmode 8 look 0 realtime 1"
+    },
+    {
+      "file": "ext_row_along__1_A_translucent__shadercomplexity.png",
+      "camera": "ext_row_along",
+      "look": 1,
+      "mode": "shadercomplexity",
+      "ok": true,
+      "info": "OK 3732x2324 frame 5427 viewmode 8 look 1 realtime 1"
+    },
+    {
+      "file": "ext_row_along__2_B_opaque_outline__shadercomplexity.png",
+      "camera": "ext_row_along",
+      "look": 2,
+      "mode": "shadercomplexity",
+      "ok": true,
+      "info": "OK 3732x2324 frame 5630 viewmode 8 look 2 realtime 1"
+    },
+    {
+      "file": "ext_row_along__3_C_outline_labels__shadercomplexity.png",
+      "camera": "ext_row_along",
+      "look": 3,
+      "mode": "shadercomplexity",
+      "ok": true,
+      "info": "OK 3732x2324 frame 5837 viewmode 8 look 3 realtime 1"
+    },
+    {
+      "file": "ext_row_along__0_off__quadoverdraw.png",
+      "camera": "ext_row_along",
+      "look": 0,
+      "mode": "quadoverdraw",
+      "ok": true,
+      "info": "OK 3732x2324 frame 6284 viewmode 19 look 0 realtime 1"
+    },
+    {
+      "file": "ext_row_along__1_A_translucent__quadoverdraw.png",
+      "camera": "ext_row_along",
+      "look": 1,
+      "mode": "quadoverdraw",
+      "ok": true,
+      "info": "OK 3732x2324 frame 6490 viewmode 19 look 1 realtime 1"
+    },
+    {
+      "file": "ext_row_along__2_B_opaque_outline__quadoverdraw.png",
+      "camera": "ext_row_along",
+      "look": 2,
+      "mode": "quadoverdraw",
+      "ok": true,
+      "info": "OK 3732x2324 frame 6694 viewmode 19 look 2 realtime 1"
+    },
+    {
+      "file": "ext_row_along__3_C_outline_labels__quadoverdraw.png",
+      "camera": "ext_row_along",
+      "look": 3,
+      "mode": "quadoverdraw",
+      "ok": true,
+      "info": "OK 3732x2324 frame 6901 viewmode 19 look 3 realtime 1"
+    },
+    {
+      "file": "city_block__0_off__shadercomplexity.png",
+      "camera": "city_block",
+      "look": 0,
+      "mode": "shadercomplexity",
+      "ok": true,
+      "info": "OK 3732x2324 frame 7346 viewmode 8 look 0 realtime 1"
+    },
+    {
+      "file": "city_block__1_A_translucent__shadercomplexity.png",
+      "camera": "city_block",
+      "look": 1,
+      "mode": "shadercomplexity",
+      "ok": true,
+      "info": "OK 3732x2324 frame 7552 viewmode 8 look 1 realtime 1"
+    },
+    {
+      "file": "city_block__2_B_opaque_outline__shadercomplexity.png",
+      "camera": "city_block",
+      "look": 2,
+      "mode": "shadercomplexity",
+      "ok": true,
+      "info": "OK 3732x2324 frame 7756 viewmode 8 look 2 realtime 1"
+    },
+    {
+      "file": "city_block__3_C_outline_labels__shadercomplexity.png",
+      "camera": "city_block",
+      "look": 3,
+      "mode": "shadercomplexity",
+      "ok": true,
+      "info": "OK 3732x2324 frame 7964 viewmode 8 look 3 realtime 1"
+    },
+    {
+      "file": "city_block__0_off__quadoverdraw.png",
+      "camera": "city_block",
+      "look": 0,
+      "mode": "quadoverdraw",
+      "ok": true,
+      "info": "OK 3732x2324 frame 8409 viewmode 19 look 0 realtime 1"
+    },
+    {
+      "file": "city_block__1_A_translucent__quadoverdraw.png",
+      "camera": "city_block",
+      "look": 1,
+      "mode": "quadoverdraw",
+      "ok": true,
+      "info": "OK 3732x2324 frame 8615 viewmode 19 look 1 realtime 1"
+    },
+    {
+      "file": "city_block__2_B_opaque_outline__quadoverdraw.png",
+      "camera": "city_block",
+      "look": 2,
+      "mode": "quadoverdraw",
+      "ok": true,
+      "info": "OK 3732x2324 frame 8819 viewmode 19 look 2 realtime 1"
+    },
+    {
+      "file": "city_block__3_C_outline_labels__quadoverdraw.png",
+      "camera": "city_block",
+      "look": 3,
+      "mode": "quadoverdraw",
+      "ok": true,
+      "info": "OK 3732x2324 frame 9027 viewmode 19 look 3 realtime 1"
+    },
+    {
+      "file": "interior_eye__0_off__shadercomplexity.png",
+      "camera": "interior_eye",
+      "look": 0,
+      "mode": "shadercomplexity",
+      "ok": true,
+      "info": "OK 3732x2324 frame 9474 viewmode 8 look 0 realtime 1"
+    },
+    {
+      "file": "interior_eye__1_A_translucent__shadercomplexity.png",
+      "camera": "interior_eye",
+      "look": 1,
+      "mode": "shadercomplexity",
+      "ok": true,
+      "info": "OK 3732x2324 frame 9680 viewmode 8 look 1 realtime 1"
+    },
+    {
+      "file": "interior_eye__2_B_opaque_outline__shadercomplexity.png",
+      "camera": "interior_eye",
+      "look": 2,
+      "mode": "shadercomplexity",
+      "ok": true,
+      "info": "OK 3732x2324 frame 9884 viewmode 8 look 2 realtime 1"
+    },
+    {
+      "file": "interior_eye__3_C_outline_labels__shadercomplexity.png",
+      "camera": "interior_eye",
+      "look": 3,
+      "mode": "shadercomplexity",
+      "ok": true,
+      "info": "OK 3732x2324 frame 10092 viewmode 8 look 3 realtime 1"
+    },
+    {
+      "file": "interior_eye__0_off__quadoverdraw.png",
+      "camera": "interior_eye",
+      "look": 0,
+      "mode": "quadoverdraw",
+      "ok": true,
+      "info": "OK 3732x2324 frame 10537 viewmode 19 look 0 realtime 1"
+    },
+    {
+      "file": "interior_eye__1_A_translucent__quadoverdraw.png",
+      "camera": "interior_eye",
+      "look": 1,
+      "mode": "quadoverdraw",
+      "ok": true,
+      "info": "OK 3732x2324 frame 10742 viewmode 19 look 1 realtime 1"
+    },
+    {
+      "file": "interior_eye__2_B_opaque_outline__quadoverdraw.png",
+      "camera": "interior_eye",
+      "look": 2,
+      "mode": "quadoverdraw",
+      "ok": true,
+      "info": "OK 3732x2324 frame 10945 viewmode 19 look 2 realtime 1"
+    },
+    {
+      "file": "interior_eye__3_C_outline_labels__quadoverdraw.png",
+      "camera": "interior_eye",
+      "look": 3,
+      "mode": "quadoverdraw",
+      "ok": true,
+      "info": "OK 3732x2324 frame 11153 viewmode 19 look 3 realtime 1"
+    }
+  ],
+  "stats": [
+    {
+      "camera": "interior_overview",
+      "look": 0,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 831.63,
+        "median": 699.0,
+        "min": 34.0,
+        "max": 2293.0
+      },
+      "primitives_rhi": {
+        "avg": 429782.21,
+        "median": 269991.0,
+        "min": 778.0,
+        "max": 1678699.0
+      },
+      "gpu_frame_ms": {
+        "avg": 7.23,
+        "median": 7.01,
+        "min": 0.52,
+        "max": 10.4
+      }
+    },
+    {
+      "camera": "interior_overview",
+      "look": 1,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 860.03,
+        "median": 662.0,
+        "min": 34.0,
+        "max": 2293.0
+      },
+      "primitives_rhi": {
+        "avg": 406794.21,
+        "median": 196803.0,
+        "min": 778.0,
+        "max": 1470807.0
+      },
+      "gpu_frame_ms": {
+        "avg": 6.95,
+        "median": 6.98,
+        "min": 0.49,
+        "max": 10.87
+      }
+    },
+    {
+      "camera": "interior_overview",
+      "look": 2,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 824.41,
+        "median": 466.0,
+        "min": 34.0,
+        "max": 3025.0
+      },
+      "primitives_rhi": {
+        "avg": 420450.27,
+        "median": 137532.0,
+        "min": 778.0,
+        "max": 2046740.0
+      },
+      "gpu_frame_ms": {
+        "avg": 7.75,
+        "median": 7.84,
+        "min": 0.5,
+        "max": 9.83
+      }
+    },
+    {
+      "camera": "interior_overview",
+      "look": 3,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 819.87,
+        "median": 433.0,
+        "min": 34.0,
+        "max": 3077.0
+      },
+      "primitives_rhi": {
+        "avg": 401548.24,
+        "median": 104556.0,
+        "min": 778.0,
+        "max": 2265974.0
+      },
+      "gpu_frame_ms": {
+        "avg": 7.26,
+        "median": 7.16,
+        "min": 0.58,
+        "max": 10.66
+      }
+    },
+    {
+      "camera": "interior_eye",
+      "look": 0,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 777.31,
+        "median": 260.0,
+        "min": 34.0,
+        "max": 3370.0
+      },
+      "primitives_rhi": {
+        "avg": 471215.97,
+        "median": 11399.0,
+        "min": 778.0,
+        "max": 2463013.0
+      },
+      "gpu_frame_ms": {
+        "avg": 7.74,
+        "median": 7.72,
+        "min": 0.51,
+        "max": 11.61
+      }
+    },
+    {
+      "camera": "interior_eye",
+      "look": 1,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 706.24,
+        "median": 259.0,
+        "min": 34.0,
+        "max": 3389.0
+      },
+      "primitives_rhi": {
+        "avg": 384521.32,
+        "median": 9515.0,
+        "min": 778.0,
+        "max": 2335861.0
+      },
+      "gpu_frame_ms": {
+        "avg": 8.44,
+        "median": 8.56,
+        "min": 0.5,
+        "max": 11.51
+      }
+    },
+    {
+      "camera": "interior_eye",
+      "look": 2,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 649.6,
+        "median": 240.0,
+        "min": 34.0,
+        "max": 2967.0
+      },
+      "primitives_rhi": {
+        "avg": 365228.13,
+        "median": 74448.0,
+        "min": 778.0,
+        "max": 2450126.0
+      },
+      "gpu_frame_ms": {
+        "avg": 7.73,
+        "median": 7.75,
+        "min": 0.52,
+        "max": 10.76
+      }
+    },
+    {
+      "camera": "interior_eye",
+      "look": 3,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 674.97,
+        "median": 267.0,
+        "min": 34.0,
+        "max": 2929.0
+      },
+      "primitives_rhi": {
+        "avg": 375771.93,
+        "median": 85352.0,
+        "min": 778.0,
+        "max": 2197876.0
+      },
+      "gpu_frame_ms": {
+        "avg": 7.93,
+        "median": 7.96,
+        "min": 0.55,
+        "max": 11.12
+      }
+    },
+    {
+      "camera": "ext_row_front",
+      "look": 0,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 6905.72,
+        "median": 6966.0,
+        "min": 34.0,
+        "max": 8238.0
+      },
+      "primitives_rhi": {
+        "avg": 2216302.32,
+        "median": 2218103.0,
+        "min": 778.0,
+        "max": 3128619.0
+      },
+      "gpu_frame_ms": {
+        "avg": 8.13,
+        "median": 8.23,
+        "min": 0.5,
+        "max": 10.99
+      }
+    },
+    {
+      "camera": "ext_row_front",
+      "look": 1,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 8975.71,
+        "median": 8998.0,
+        "min": 34.0,
+        "max": 9896.0
+      },
+      "primitives_rhi": {
+        "avg": 3486798.86,
+        "median": 3451871.0,
+        "min": 778.0,
+        "max": 4148383.0
+      },
+      "gpu_frame_ms": {
+        "avg": 7.68,
+        "median": 7.68,
+        "min": 0.5,
+        "max": 11.26
+      }
+    },
+    {
+      "camera": "ext_row_front",
+      "look": 2,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 10437.29,
+        "median": 10499.0,
+        "min": 34.0,
+        "max": 12415.0
+      },
+      "primitives_rhi": {
+        "avg": 4144772.26,
+        "median": 4136693.0,
+        "min": 778.0,
+        "max": 5486653.0
+      },
+      "gpu_frame_ms": {
+        "avg": 7.87,
+        "median": 7.9,
+        "min": 0.5,
+        "max": 10.65
+      }
+    },
+    {
+      "camera": "ext_row_front",
+      "look": 3,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 9330.08,
+        "median": 9402.0,
+        "min": 34.0,
+        "max": 10310.0
+      },
+      "primitives_rhi": {
+        "avg": 4134396.21,
+        "median": 4163445.0,
+        "min": 778.0,
+        "max": 4927073.0
+      },
+      "gpu_frame_ms": {
+        "avg": 8.05,
+        "median": 8.06,
+        "min": 0.6,
+        "max": 11.7
+      }
+    },
+    {
+      "camera": "ext_row_along",
+      "look": 0,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 5053.93,
+        "median": 5002.0,
+        "min": 34.0,
+        "max": 6611.0
+      },
+      "primitives_rhi": {
+        "avg": 1005614.68,
+        "median": 912275.0,
+        "min": 778.0,
+        "max": 2060895.0
+      },
+      "gpu_frame_ms": {
+        "avg": 7.9,
+        "median": 8.01,
+        "min": 0.5,
+        "max": 9.93
+      }
+    },
+    {
+      "camera": "ext_row_along",
+      "look": 1,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 5748.16,
+        "median": 5889.0,
+        "min": 34.0,
+        "max": 6578.0
+      },
+      "primitives_rhi": {
+        "avg": 1961092.63,
+        "median": 2010635.0,
+        "min": 778.0,
+        "max": 2492179.0
+      },
+      "gpu_frame_ms": {
+        "avg": 7.89,
+        "median": 8.03,
+        "min": 0.5,
+        "max": 10.67
+      }
+    },
+    {
+      "camera": "ext_row_along",
+      "look": 2,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 8619.92,
+        "median": 8571.0,
+        "min": 34.0,
+        "max": 10863.0
+      },
+      "primitives_rhi": {
+        "avg": 3423685.1,
+        "median": 3328273.0,
+        "min": 778.0,
+        "max": 5097021.0
+      },
+      "gpu_frame_ms": {
+        "avg": 8.05,
+        "median": 7.85,
+        "min": 0.49,
+        "max": 11.22
+      }
+    },
+    {
+      "camera": "ext_row_along",
+      "look": 3,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 8169.36,
+        "median": 8172.0,
+        "min": 34.0,
+        "max": 9922.0
+      },
+      "primitives_rhi": {
+        "avg": 3437542.7,
+        "median": 3420401.0,
+        "min": 778.0,
+        "max": 4890845.0
+      },
+      "gpu_frame_ms": {
+        "avg": 8.37,
+        "median": 8.65,
+        "min": 0.58,
+        "max": 11.48
+      }
+    },
+    {
+      "camera": "city_block",
+      "look": 0,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 6915.82,
+        "median": 6789.0,
+        "min": 34.0,
+        "max": 8347.0
+      },
+      "primitives_rhi": {
+        "avg": 2840082.26,
+        "median": 2741403.0,
+        "min": 778.0,
+        "max": 4384227.0
+      },
+      "gpu_frame_ms": {
+        "avg": 8.49,
+        "median": 8.35,
+        "min": 0.51,
+        "max": 10.88
+      }
+    },
+    {
+      "camera": "city_block",
+      "look": 1,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 6626.12,
+        "median": 6656.0,
+        "min": 34.0,
+        "max": 7868.0
+      },
+      "primitives_rhi": {
+        "avg": 3463058.02,
+        "median": 3487379.0,
+        "min": 778.0,
+        "max": 4906077.0
+      },
+      "gpu_frame_ms": {
+        "avg": 8.24,
+        "median": 8.36,
+        "min": 0.53,
+        "max": 11.26
+      }
+    },
+    {
+      "camera": "city_block",
+      "look": 2,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 8148.71,
+        "median": 8005.0,
+        "min": 34.0,
+        "max": 10434.0
+      },
+      "primitives_rhi": {
+        "avg": 3803513.12,
+        "median": 3671257.0,
+        "min": 778.0,
+        "max": 5525833.0
+      },
+      "gpu_frame_ms": {
+        "avg": 9.3,
+        "median": 9.4,
+        "min": 0.5,
+        "max": 12.22
+      }
+    },
+    {
+      "camera": "city_block",
+      "look": 3,
+      "mode": "lit",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 8156.72,
+        "median": 8140.0,
+        "min": 34.0,
+        "max": 10228.0
+      },
+      "primitives_rhi": {
+        "avg": 3779129.28,
+        "median": 3739359.0,
+        "min": 778.0,
+        "max": 5398049.0
+      },
+      "gpu_frame_ms": {
+        "avg": 9.55,
+        "median": 9.7,
+        "min": 0.56,
+        "max": 11.41
+      }
+    },
+    {
+      "camera": "ext_row_along",
+      "look": 0,
+      "mode": "shadercomplexity",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 891.86,
+        "median": 892.0,
+        "min": 891.0,
+        "max": 894.0
+      },
+      "primitives_rhi": {
+        "avg": 554630.27,
+        "median": 554632.0,
+        "min": 554620.0,
+        "max": 554656.0
+      },
+      "gpu_frame_ms": {
+        "avg": 4.12,
+        "median": 4.07,
+        "min": 3.82,
+        "max": 9.17
+      }
+    },
+    {
+      "camera": "ext_row_along",
+      "look": 1,
+      "mode": "shadercomplexity",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 2231.29,
+        "median": 2231.0,
+        "min": 2228.0,
+        "max": 2235.0
+      },
+      "primitives_rhi": {
+        "avg": 1554895.47,
+        "median": 1554892.0,
+        "min": 1554856.0,
+        "max": 1554940.0
+      },
+      "gpu_frame_ms": {
+        "avg": 5.38,
+        "median": 5.53,
+        "min": 4.04,
+        "max": 9.59
+      }
+    },
+    {
+      "camera": "ext_row_along",
+      "look": 2,
+      "mode": "shadercomplexity",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 4030.36,
+        "median": 4030.0,
+        "min": 4030.0,
+        "max": 4032.0
+      },
+      "primitives_rhi": {
+        "avg": 3005697.27,
+        "median": 3005693.0,
+        "min": 3005693.0,
+        "max": 3005717.0
+      },
+      "gpu_frame_ms": {
+        "avg": 5.18,
+        "median": 4.84,
+        "min": 4.18,
+        "max": 6.81
+      }
+    },
+    {
+      "camera": "ext_row_along",
+      "look": 3,
+      "mode": "shadercomplexity",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 4081.47,
+        "median": 4081.0,
+        "min": 4081.0,
+        "max": 4084.0
+      },
+      "primitives_rhi": {
+        "avg": 3007082.6,
+        "median": 3007077.0,
+        "min": 3007077.0,
+        "max": 3007113.0
+      },
+      "gpu_frame_ms": {
+        "avg": 5.83,
+        "median": 5.93,
+        "min": 4.39,
+        "max": 7.04
+      }
+    },
+    {
+      "camera": "ext_row_along",
+      "look": 0,
+      "mode": "quadoverdraw",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 891.79,
+        "median": 892.0,
+        "min": 891.0,
+        "max": 893.0
+      },
+      "primitives_rhi": {
+        "avg": 554481.47,
+        "median": 554484.0,
+        "min": 554472.0,
+        "max": 554496.0
+      },
+      "gpu_frame_ms": {
+        "avg": 4.39,
+        "median": 4.32,
+        "min": 4.21,
+        "max": 9.48
+      }
+    },
+    {
+      "camera": "ext_row_along",
+      "look": 1,
+      "mode": "quadoverdraw",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 2207.09,
+        "median": 2231.0,
+        "min": 34.0,
+        "max": 2236.0
+      },
+      "primitives_rhi": {
+        "avg": 1537483.71,
+        "median": 1554744.0,
+        "min": 778.0,
+        "max": 1554804.0
+      },
+      "gpu_frame_ms": {
+        "avg": 4.63,
+        "median": 4.75,
+        "min": 1.02,
+        "max": 8.34
+      }
+    },
+    {
+      "camera": "ext_row_along",
+      "look": 2,
+      "mode": "quadoverdraw",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 4030.27,
+        "median": 4030.0,
+        "min": 4030.0,
+        "max": 4032.0
+      },
+      "primitives_rhi": {
+        "avg": 3005548.2,
+        "median": 3005545.0,
+        "min": 3005545.0,
+        "max": 3005569.0
+      },
+      "gpu_frame_ms": {
+        "avg": 5.3,
+        "median": 4.73,
+        "min": 4.56,
+        "max": 7.42
+      }
+    },
+    {
+      "camera": "ext_row_along",
+      "look": 3,
+      "mode": "quadoverdraw",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 4081.33,
+        "median": 4081.0,
+        "min": 4081.0,
+        "max": 4083.0
+      },
+      "primitives_rhi": {
+        "avg": 3006933.0,
+        "median": 3006929.0,
+        "min": 3006929.0,
+        "max": 3006953.0
+      },
+      "gpu_frame_ms": {
+        "avg": 5.88,
+        "median": 6.05,
+        "min": 4.83,
+        "max": 8.68
+      }
+    },
+    {
+      "camera": "city_block",
+      "look": 0,
+      "mode": "shadercomplexity",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 3650.12,
+        "median": 3650.0,
+        "min": 3648.0,
+        "max": 3654.0
+      },
+      "primitives_rhi": {
+        "avg": 2419917.47,
+        "median": 2419916.0,
+        "min": 2419892.0,
+        "max": 2419964.0
+      },
+      "gpu_frame_ms": {
+        "avg": 5.82,
+        "median": 5.93,
+        "min": 4.3,
+        "max": 7.02
+      }
+    },
+    {
+      "camera": "city_block",
+      "look": 1,
+      "mode": "shadercomplexity",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 4637.07,
+        "median": 4637.0,
+        "min": 4632.0,
+        "max": 4643.0
+      },
+      "primitives_rhi": {
+        "avg": 3135324.8,
+        "median": 3135324.0,
+        "min": 3135264.0,
+        "max": 3135396.0
+      },
+      "gpu_frame_ms": {
+        "avg": 4.87,
+        "median": 4.74,
+        "min": 4.42,
+        "max": 7.21
+      }
+    },
+    {
+      "camera": "city_block",
+      "look": 2,
+      "mode": "shadercomplexity",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 4968.66,
+        "median": 4969.0,
+        "min": 4968.0,
+        "max": 4971.0
+      },
+      "primitives_rhi": {
+        "avg": 3457920.87,
+        "median": 3457925.0,
+        "min": 3457913.0,
+        "max": 3457949.0
+      },
+      "gpu_frame_ms": {
+        "avg": 4.83,
+        "median": 4.82,
+        "min": 4.38,
+        "max": 8.53
+      }
+    },
+    {
+      "camera": "city_block",
+      "look": 3,
+      "mode": "shadercomplexity",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 5010.69,
+        "median": 5011.0,
+        "min": 5010.0,
+        "max": 5012.0
+      },
+      "primitives_rhi": {
+        "avg": 3459401.27,
+        "median": 3459405.0,
+        "min": 3459393.0,
+        "max": 3459417.0
+      },
+      "gpu_frame_ms": {
+        "avg": 5.79,
+        "median": 5.84,
+        "min": 4.74,
+        "max": 9.18
+      }
+    },
+    {
+      "camera": "city_block",
+      "look": 0,
+      "mode": "quadoverdraw",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 3609.88,
+        "median": 3650.0,
+        "min": 34.0,
+        "max": 3654.0
+      },
+      "primitives_rhi": {
+        "avg": 2392891.0,
+        "median": 2419768.0,
+        "min": 778.0,
+        "max": 2419816.0
+      },
+      "gpu_frame_ms": {
+        "avg": 5.76,
+        "median": 6.04,
+        "min": 0.92,
+        "max": 8.42
+      }
+    },
+    {
+      "camera": "city_block",
+      "look": 1,
+      "mode": "quadoverdraw",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 4586.09,
+        "median": 4637.0,
+        "min": 34.0,
+        "max": 4643.0
+      },
+      "primitives_rhi": {
+        "avg": 3100352.16,
+        "median": 3135176.0,
+        "min": 778.0,
+        "max": 3135248.0
+      },
+      "gpu_frame_ms": {
+        "avg": 5.16,
+        "median": 5.12,
+        "min": 0.81,
+        "max": 7.66
+      }
+    },
+    {
+      "camera": "city_block",
+      "look": 2,
+      "mode": "quadoverdraw",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 4913.82,
+        "median": 4969.0,
+        "min": 34.0,
+        "max": 4971.0
+      },
+      "primitives_rhi": {
+        "avg": 3419361.77,
+        "median": 3457777.0,
+        "min": 778.0,
+        "max": 3457801.0
+      },
+      "gpu_frame_ms": {
+        "avg": 5.08,
+        "median": 4.9,
+        "min": 1.01,
+        "max": 9.13
+      }
+    },
+    {
+      "camera": "city_block",
+      "look": 3,
+      "mode": "quadoverdraw",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 5010.77,
+        "median": 5011.0,
+        "min": 5010.0,
+        "max": 5013.0
+      },
+      "primitives_rhi": {
+        "avg": 3459254.2,
+        "median": 3459257.0,
+        "min": 3459245.0,
+        "max": 3459281.0
+      },
+      "gpu_frame_ms": {
+        "avg": 5.34,
+        "median": 5.06,
+        "min": 4.91,
+        "max": 7.72
+      }
+    },
+    {
+      "camera": "interior_eye",
+      "look": 0,
+      "mode": "shadercomplexity",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 135.0,
+        "median": 135.0,
+        "min": 135.0,
+        "max": 135.0
+      },
+      "primitives_rhi": {
+        "avg": 7564.0,
+        "median": 7564.0,
+        "min": 7564.0,
+        "max": 7564.0
+      },
+      "gpu_frame_ms": {
+        "avg": 3.96,
+        "median": 3.91,
+        "min": 3.75,
+        "max": 9.11
+      }
+    },
+    {
+      "camera": "interior_eye",
+      "look": 1,
+      "mode": "shadercomplexity",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 116.0,
+        "median": 116.0,
+        "min": 116.0,
+        "max": 116.0
+      },
+      "primitives_rhi": {
+        "avg": 6652.0,
+        "median": 6652.0,
+        "min": 6652.0,
+        "max": 6652.0
+      },
+      "gpu_frame_ms": {
+        "avg": 4.15,
+        "median": 4.05,
+        "min": 3.96,
+        "max": 10.92
+      }
+    },
+    {
+      "camera": "interior_eye",
+      "look": 2,
+      "mode": "shadercomplexity",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 135.0,
+        "median": 135.0,
+        "min": 135.0,
+        "max": 135.0
+      },
+      "primitives_rhi": {
+        "avg": 8248.0,
+        "median": 8248.0,
+        "min": 8248.0,
+        "max": 8248.0
+      },
+      "gpu_frame_ms": {
+        "avg": 5.04,
+        "median": 5.46,
+        "min": 3.79,
+        "max": 10.91
+      }
+    },
+    {
+      "camera": "interior_eye",
+      "look": 3,
+      "mode": "shadercomplexity",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 163.0,
+        "median": 163.0,
+        "min": 163.0,
+        "max": 163.0
+      },
+      "primitives_rhi": {
+        "avg": 8616.0,
+        "median": 8616.0,
+        "min": 8616.0,
+        "max": 8616.0
+      },
+      "gpu_frame_ms": {
+        "avg": 4.01,
+        "median": 3.91,
+        "min": 3.84,
+        "max": 10.63
+      }
+    },
+    {
+      "camera": "interior_eye",
+      "look": 0,
+      "mode": "quadoverdraw",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 135.0,
+        "median": 135.0,
+        "min": 135.0,
+        "max": 135.0
+      },
+      "primitives_rhi": {
+        "avg": 7416.0,
+        "median": 7416.0,
+        "min": 7416.0,
+        "max": 7416.0
+      },
+      "gpu_frame_ms": {
+        "avg": 5.55,
+        "median": 5.38,
+        "min": 3.86,
+        "max": 11.18
+      }
+    },
+    {
+      "camera": "interior_eye",
+      "look": 1,
+      "mode": "quadoverdraw",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 115.09,
+        "median": 116.0,
+        "min": 34.0,
+        "max": 116.0
+      },
+      "primitives_rhi": {
+        "avg": 6440.38,
+        "median": 6504.0,
+        "min": 778.0,
+        "max": 6504.0
+      },
+      "gpu_frame_ms": {
+        "avg": 4.11,
+        "median": 4.06,
+        "min": 1.15,
+        "max": 9.42
+      }
+    },
+    {
+      "camera": "interior_eye",
+      "look": 2,
+      "mode": "quadoverdraw",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 135.0,
+        "median": 135.0,
+        "min": 135.0,
+        "max": 135.0
+      },
+      "primitives_rhi": {
+        "avg": 8100.0,
+        "median": 8100.0,
+        "min": 8100.0,
+        "max": 8100.0
+      },
+      "gpu_frame_ms": {
+        "avg": 5.51,
+        "median": 5.4,
+        "min": 3.91,
+        "max": 10.77
+      }
+    },
+    {
+      "camera": "interior_eye",
+      "look": 3,
+      "mode": "quadoverdraw",
+      "frames": 90,
+      "draw_calls_rhi": {
+        "avg": 163.0,
+        "median": 163.0,
+        "min": 163.0,
+        "max": 163.0
+      },
+      "primitives_rhi": {
+        "avg": 8468.0,
+        "median": 8468.0,
+        "min": 8468.0,
+        "max": 8468.0
+      },
+      "gpu_frame_ms": {
+        "avg": 4.16,
+        "median": 4.1,
+        "min": 4.01,
+        "max": 9.33
+      }
+    }
+  ],
+  "groups": {
+    "interior": [
+      {
+        "label": "cot",
+        "stencil": 1,
+        "registered": 3,
+        "alive": 3,
+        "meshes": 3,
+        "material_slots": 3,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 144
+      },
+      {
+        "label": "basin",
+        "stencil": 2,
+        "registered": 2,
+        "alive": 2,
+        "meshes": 2,
+        "material_slots": 2,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 96
+      },
+      {
+        "label": "mirror",
+        "stencil": 3,
+        "registered": 1,
+        "alive": 1,
+        "meshes": 1,
+        "material_slots": 1,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 48
+      },
+      {
+        "label": "closet",
+        "stencil": 4,
+        "registered": 3,
+        "alive": 3,
+        "meshes": 3,
+        "material_slots": 3,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 144
+      },
+      {
+        "label": "chair",
+        "stencil": 5,
+        "registered": 2,
+        "alive": 2,
+        "meshes": 2,
+        "material_slots": 2,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 96
+      },
+      {
+        "label": "table",
+        "stencil": 6,
+        "registered": 3,
+        "alive": 3,
+        "meshes": 3,
+        "material_slots": 3,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 144
+      },
+      {
+        "label": "stool",
+        "stencil": 7,
+        "registered": 1,
+        "alive": 1,
+        "meshes": 1,
+        "material_slots": 1,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 48
+      },
+      {
+        "label": "footlocker",
+        "stencil": 8,
+        "registered": 1,
+        "alive": 1,
+        "meshes": 1,
+        "material_slots": 1,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 48
+      },
+      {
+        "label": "rug",
+        "stencil": 9,
+        "registered": 1,
+        "alive": 1,
+        "meshes": 1,
+        "material_slots": 1,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 48
+      },
+      {
+        "label": "floor lamp",
+        "stencil": 10,
+        "registered": 2,
+        "alive": 2,
+        "meshes": 2,
+        "material_slots": 2,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 96
+      },
+      {
+        "label": "wall shelf",
+        "stencil": 11,
+        "registered": 2,
+        "alive": 2,
+        "meshes": 2,
+        "material_slots": 2,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 96
+      },
+      {
+        "label": "radiator",
+        "stencil": 12,
+        "registered": 1,
+        "alive": 1,
+        "meshes": 1,
+        "material_slots": 1,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 48
+      },
+      {
+        "label": "bin",
+        "stencil": 13,
+        "registered": 1,
+        "alive": 1,
+        "meshes": 1,
+        "material_slots": 1,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 48
+      },
+      {
+        "label": "coat stand",
+        "stencil": 14,
+        "registered": 2,
+        "alive": 2,
+        "meshes": 2,
+        "material_slots": 2,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 96
+      },
+      {
+        "label": "towel rail",
+        "stencil": 15,
+        "registered": 1,
+        "alive": 1,
+        "meshes": 1,
+        "material_slots": 1,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 48
+      }
+    ],
+    "ext_row": [
+      {
+        "label": "canal_block__n3 (proposed)",
+        "stencil": 16,
+        "registered": 5,
+        "alive": 5,
+        "meshes": 5,
+        "material_slots": 337,
+        "nanite": 3,
+        "skinned": 0,
+        "triangles_lod0": 249628
+      },
+      {
+        "label": "canal_block__n4 (proposed)",
+        "stencil": 17,
+        "registered": 5,
+        "alive": 5,
+        "meshes": 5,
+        "material_slots": 336,
+        "nanite": 3,
+        "skinned": 0,
+        "triangles_lod0": 249196
+      },
+      {
+        "label": "canal_block__s4 (proposed)",
+        "stencil": 18,
+        "registered": 5,
+        "alive": 5,
+        "meshes": 5,
+        "material_slots": 261,
+        "nanite": 4,
+        "skinned": 0,
+        "triangles_lod0": 210796
+      },
+      {
+        "label": "canal_block__n13 (proposed)",
+        "stencil": 19,
+        "registered": 5,
+        "alive": 5,
+        "meshes": 5,
+        "material_slots": 243,
+        "nanite": 5,
+        "skinned": 0,
+        "triangles_lod0": 201580
+      },
+      {
+        "label": "canal_block__s11 (proposed)",
+        "stencil": 20,
+        "registered": 5,
+        "alive": 5,
+        "meshes": 5,
+        "material_slots": 261,
+        "nanite": 4,
+        "skinned": 0,
+        "triangles_lod0": 210796
+      },
+      {
+        "label": "canal_block__n2 (proposed)",
+        "stencil": 21,
+        "registered": 5,
+        "alive": 5,
+        "meshes": 5,
+        "material_slots": 261,
+        "nanite": 4,
+        "skinned": 0,
+        "triangles_lod0": 210796
+      }
+    ],
+    "city": [
+      {
+        "label": "georgian_east_front__n1",
+        "stencil": 22,
+        "registered": 4,
+        "alive": 4,
+        "meshes": 4,
+        "material_slots": 334,
+        "nanite": 0,
+        "skinned": 0,
+        "triangles_lod0": 270900
+      },
+      {
+        "label": "georgian_east_front__n2",
+        "stencil": 23,
+        "registered": 4,
+        "alive": 4,
+        "meshes": 4,
+        "material_slots": 194,
+        "nanite": 4,
+        "skinned": 0,
+        "triangles_lod0": 147372
+      },
+      {
+        "label": "georgian_east_front__n3",
+        "stencil": 24,
+        "registered": 3,
+        "alive": 3,
+        "meshes": 3,
+        "material_slots": 150,
+        "nanite": 3,
+        "skinned": 0,
+        "triangles_lod0": 111636
+      },
+      {
+        "label": "georgian_east_front__n4",
+        "stencil": 25,
+        "registered": 4,
+        "alive": 4,
+        "meshes": 4,
+        "material_slots": 194,
+        "nanite": 4,
+        "skinned": 0,
+        "triangles_lod0": 147372
+      },
+      {
+        "label": "georgian_east_front__n5",
+        "stencil": 26,
+        "registered": 4,
+        "alive": 4,
+        "meshes": 4,
+        "material_slots": 220,
+        "nanite": 3,
+        "skinned": 0,
+        "triangles_lod0": 175332
+      },
+      {
+        "label": "canal_block__n15",
+        "stencil": 27,
+        "registered": 5,
+        "alive": 5,
+        "meshes": 5,
+        "material_slots": 332,
+        "nanite": 2,
+        "skinned": 0,
+        "triangles_lod0": 269620
+      },
+      {
+        "label": "georgian_east_front__n6",
+        "stencil": 28,
+        "registered": 4,
+        "alive": 4,
+        "meshes": 4,
+        "material_slots": 194,
+        "nanite": 4,
+        "skinned": 0,
+        "triangles_lod0": 147372
+      },
+      {
+        "label": "canal_block__n14",
+        "stencil": 29,
+        "registered": 4,
+        "alive": 4,
+        "meshes": 4,
+        "material_slots": 185,
+        "nanite": 4,
+        "skinned": 0,
+        "triangles_lod0": 144028
+      }
+    ]
+  },
+  "notes": [],
+  "root_layer": "C:\\projects\\cor\\publish\\sequences\\sc_02\\sc_02_scene.usda",
+  "sequence_dir": "C:\\projects\\cor\\publish\\sequences\\sc_02",
+  "scope": "sc_02",
+  "sequence_files": 17,
+  "dirty_content_before": 0,
+  "dirty_maps_before": [
+    "/Temp/Untitled_1"
+  ],
+  "materials_ready_s": 0.5,
+  "city_diag": {
+    "slots": 257,
+    "mesh_components_per_slot": {
+      "1": 257
+    },
+    "buildings": 61,
+    "stems": 67
+  },
+  "city": {
+    "buildings": 61,
+    "box": {
+      "min": [
+        -6000.0,
+        -4340.0,
+        15.0
+      ],
+      "max": [
+        19949.0,
+        4340.0,
+        2569.5
+      ]
+    },
+    "all_stage_components_box": {
+      "min": [
+        -6000.0,
+        -4340.0,
+        -15.0
+      ],
+      "max": [
+        20000.0,
+        14000.0,
+        2569.5
+      ]
+    }
+  },
+  "session_layer_text": "#usda 1.0\n(\n    metersPerUnit = 1.0\n    upAxis = \"Y\"\n)\n\nover \"world\"\n{\n    over \"sc_02\"\n    {\n        over \"prp\"\n        {\n            def Xform \"ghostspike_b1_1\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_d21951_ground_0871f98d/draft/canal_block_canal_block__amsterdam_d21951_ground_0871f98d_draft.usda@</canal_block_canal_block__amsterdam_d21951_ground_0871f98d>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n3_1 - safe to delete\"\n                double3 xformOp:translate = (49.39499878125265, 1.600000023841858, 182.45000122070311)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b1_2\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_d21951_mid_6094b852/draft/canal_block_canal_block__amsterdam_d21951_mid_6094b852_draft.usda@</canal_block_canal_block__amsterdam_d21951_mid_6094b852>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n3_2 - safe to delete\"\n                double3 xformOp:translate = (49.39499878125265, 5.599999904632568, 182.45000122070311)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b1_3\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_d21951_mid_649d1dc8/draft/canal_block_canal_block__amsterdam_d21951_mid_649d1dc8_draft.usda@</canal_block_canal_block__amsterdam_d21951_mid_649d1dc8>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n3_3 - safe to delete\"\n                double3 xformOp:translate = (49.39499878125265, 9.100000381469727, 182.45000122070311)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b1_4\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_d21951_mid_71becf1e/draft/canal_block_canal_block__amsterdam_d21951_mid_71becf1e_draft.usda@</canal_block_canal_block__amsterdam_d21951_mid_71becf1e>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n3_4 - safe to delete\"\n                double3 xformOp:translate = (49.39499878125265, 12.149999618530273, 182.45000122070311)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b1_5\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_d21951_top_a6e857c6/draft/canal_block_canal_block__amsterdam_d21951_top_a6e857c6_draft.usda@</canal_block_canal_block__amsterdam_d21951_top_a6e857c6>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n3_5 - safe to delete\"\n                double3 xformOp:translate = (49.39499878125265, 17.549999237060547, 182.45000122070311)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b2_1\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_2eacdf_ground_88a28853/draft/canal_block_canal_block__amsterdam_2eacdf_ground_88a28853_draft.usda@</canal_block_canal_block__amsterdam_2eacdf_ground_88a28853>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n4_1 - safe to delete\"\n                double3 xformOp:translate = (74.12000000201165, 1.4500000476837158, 182.65)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b2_2\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_2eacdf_mid_9813123a/draft/canal_block_canal_block__amsterdam_2eacdf_mid_9813123a_draft.usda@</canal_block_canal_block__amsterdam_2eacdf_mid_9813123a>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n4_2 - safe to delete\"\n                double3 xformOp:translate = (74.12000000201165, 5.5, 182.65)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b2_3\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_2eacdf_mid_7b447d45/draft/canal_block_canal_block__amsterdam_2eacdf_mid_7b447d45_draft.usda@</canal_block_canal_block__amsterdam_2eacdf_mid_7b447d45>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n4_3 - safe to delete\"\n                double3 xformOp:translate = (74.12000000201165, 9.050000190734863, 182.65)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b2_4\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_2eacdf_mid_e0ac8b7f/draft/canal_block_canal_block__amsterdam_2eacdf_mid_e0ac8b7f_draft.usda@</canal_block_canal_block__amsterdam_2eacdf_mid_e0ac8b7f>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n4_4 - safe to delete\"\n                double3 xformOp:translate = (74.12000000201165, 12.300000190734863, 182.65)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b2_5\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_2eacdf_top_90062cba/draft/canal_block_canal_block__amsterdam_2eacdf_top_90062cba_draft.usda@</canal_block_canal_block__amsterdam_2eacdf_top_90062cba>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n4_5 - safe to delete\"\n                double3 xformOp:translate = (74.12000000201165, 18.0, 182.65)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b3_1\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_fad70c_ground_d6aaeef2/draft/canal_block_canal_block__amsterdam_fad70c_ground_d6aaeef2_draft.usda@</canal_block_canal_block__amsterdam_fad70c_ground_d6aaeef2>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__s4_1 - safe to delete\"\n                double3 xformOp:translate = (90.84500062231905, 1.4500000476837158, 170.57500061035157)\n                quatf xformOp:orient = (1.0, 0.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b3_2\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_fad70c_mid_92615af3/draft/canal_block_canal_block__amsterdam_fad70c_mid_92615af3_draft.usda@</canal_block_canal_block__amsterdam_fad70c_mid_92615af3>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__s4_2 - safe to delete\"\n                double3 xformOp:translate = (90.84500062231905, 5.5, 170.57500061035157)\n                quatf xformOp:orient = (1.0, 0.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b3_3\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_fad70c_mid_90a8fbc2/draft/canal_block_canal_block__amsterdam_fad70c_mid_90a8fbc2_draft.usda@</canal_block_canal_block__amsterdam_fad70c_mid_90a8fbc2>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__s4_3 - safe to delete\"\n                double3 xformOp:translate = (90.84500062231905, 9.050000190734863, 170.57500061035157)\n                quatf xformOp:orient = (1.0, 0.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b3_4\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_fad70c_mid_7f875785/draft/canal_block_canal_block__amsterdam_fad70c_mid_7f875785_draft.usda@</canal_block_canal_block__amsterdam_fad70c_mid_7f875785>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__s4_4 - safe to delete\"\n                double3 xformOp:translate = (90.84500062231905, 12.300000190734863, 170.57500061035157)\n                quatf xformOp:orient = (1.0, 0.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b3_5\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_fad70c_top_6f21a544/draft/canal_block_canal_block__amsterdam_fad70c_top_6f21a544_draft.usda@</canal_block_canal_block__amsterdam_fad70c_top_6f21a544>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__s4_5 - safe to delete\"\n                double3 xformOp:translate = (90.84500062231905, 18.0, 170.57500061035157)\n                quatf xformOp:orient = (1.0, 0.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b4_1\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_b89265_ground_d90d9bd1/draft/canal_block_canal_block__amsterdam_b89265_ground_d90d9bd1_draft.usda@</canal_block_canal_block__amsterdam_b89265_ground_d90d9bd1>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n13_1 - safe to delete\"\n                double3 xformOp:translate = (60.69499908626079, 1.5, 207.0750018310547)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b4_2\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_b89265_mid_25208e1c/draft/canal_block_canal_block__amsterdam_b89265_mid_25208e1c_draft.usda@</canal_block_canal_block__amsterdam_b89265_mid_25208e1c>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n13_2 - safe to delete\"\n                double3 xformOp:translate = (60.69499908626079, 5.5, 207.0750018310547)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b4_3\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_b89265_mid_19cda0bd/draft/canal_block_canal_block__amsterdam_b89265_mid_19cda0bd_draft.usda@</canal_block_canal_block__amsterdam_b89265_mid_19cda0bd>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n13_3 - safe to delete\"\n                double3 xformOp:translate = (60.69499908626079, 8.800000190734863, 207.0750018310547)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b4_4\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_b89265_mid_2d25470e/draft/canal_block_canal_block__amsterdam_b89265_mid_2d25470e_draft.usda@</canal_block_canal_block__amsterdam_b89265_mid_2d25470e>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n13_4 - safe to delete\"\n                double3 xformOp:translate = (60.69499908626079, 12.0, 207.0750018310547)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b4_5\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_b89265_top_66abb324/draft/canal_block_canal_block__amsterdam_b89265_top_66abb324_draft.usda@</canal_block_canal_block__amsterdam_b89265_top_66abb324>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n13_5 - safe to delete\"\n                double3 xformOp:translate = (60.69499908626079, 17.799999237060547, 207.0750018310547)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b5_1\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_485289_ground_2831407e/draft/canal_block_canal_block__amsterdam_485289_ground_2831407e_draft.usda@</canal_block_canal_block__amsterdam_485289_ground_2831407e>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__s11_1 - safe to delete\"\n                double3 xformOp:translate = (79.04500055546873, 1.4500000476837158, 196.8000018310547)\n                quatf xformOp:orient = (1.0, 0.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b5_2\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_485289_mid_cf1ebcd3/draft/canal_block_canal_block__amsterdam_485289_mid_cf1ebcd3_draft.usda@</canal_block_canal_block__amsterdam_485289_mid_cf1ebcd3>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__s11_2 - safe to delete\"\n                double3 xformOp:translate = (79.04500055546873, 5.5, 196.8000018310547)\n                quatf xformOp:orient = (1.0, 0.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b5_3\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_485289_mid_a141d062/draft/canal_block_canal_block__amsterdam_485289_mid_a141d062_draft.usda@</canal_block_canal_block__amsterdam_485289_mid_a141d062>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__s11_3 - safe to delete\"\n                double3 xformOp:translate = (79.04500055546873, 9.050000190734863, 196.8000018310547)\n                quatf xformOp:orient = (1.0, 0.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b5_4\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_485289_mid_c572c6fd/draft/canal_block_canal_block__amsterdam_485289_mid_c572c6fd_draft.usda@</canal_block_canal_block__amsterdam_485289_mid_c572c6fd>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__s11_4 - safe to delete\"\n                double3 xformOp:translate = (79.04500055546873, 12.300000190734863, 196.8000018310547)\n                quatf xformOp:orient = (1.0, 0.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b5_5\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_485289_top_d5c632ea/draft/canal_block_canal_block__amsterdam_485289_top_d5c632ea_draft.usda@</canal_block_canal_block__amsterdam_485289_top_d5c632ea>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__s11_5 - safe to delete\"\n                double3 xformOp:translate = (79.04500055546873, 18.0, 196.8000018310547)\n                quatf xformOp:orient = (1.0, 0.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b6_1\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_376a7c_ground_b9dbafee/draft/canal_block_canal_block__amsterdam_376a7c_ground_b9dbafee_draft.usda@</canal_block_canal_block__amsterdam_376a7c_ground_b9dbafee>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n2_1 - safe to delete\"\n                double3 xformOp:translate = (110.02000152077525, 1.4500000476837158, 208.25000183105467)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b6_2\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_376a7c_mid_d4f00356/draft/canal_block_canal_block__amsterdam_376a7c_mid_d4f00356_draft.usda@</canal_block_canal_block__amsterdam_376a7c_mid_d4f00356>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n2_2 - safe to delete\"\n                double3 xformOp:translate = (110.02000152077525, 5.5, 208.25000183105467)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b6_3\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_376a7c_mid_994c95f7/draft/canal_block_canal_block__amsterdam_376a7c_mid_994c95f7_draft.usda@</canal_block_canal_block__amsterdam_376a7c_mid_994c95f7>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n2_3 - safe to delete\"\n                double3 xformOp:translate = (110.02000152077525, 9.050000190734863, 208.25000183105467)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b6_4\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_376a7c_mid_ebfe416b/draft/canal_block_canal_block__amsterdam_376a7c_mid_ebfe416b_draft.usda@</canal_block_canal_block__amsterdam_376a7c_mid_ebfe416b>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n2_4 - safe to delete\"\n                double3 xformOp:translate = (110.02000152077525, 12.300000190734863, 208.25000183105467)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n            def Xform \"ghostspike_b6_5\" (\n                prepend payload = @C:/projects/cor/publish/props/previz/canal_block_canal_block__amsterdam_376a7c_top_eab14a5d/draft/canal_block_canal_block__amsterdam_376a7c_top_eab14a5d_draft.usda@</canal_block_canal_block__amsterdam_376a7c_top_eab14a5d>\n            )\n            {\n                custom string theatre:ghostLookSpike = \"copy of canal_block__n2_5 - safe to delete\"\n                double3 xformOp:translate = (110.02000152077525, 18.0, 208.25000183105467)\n                quatf xformOp:orient = (-6.123234262925839e-17, 0.0, 1.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:orient\"]\n            }\n        }\n    }\n}\n",
+  "session_generate_s": 23.16,
+  "cameras": {
+    "interior_overview": {
+      "location": [
+        -9815.0,
+        -230.0,
+        655.0
+      ],
+      "target": [
+        -9775.0,
+        200.0,
+        15.0
+      ]
+    },
+    "interior_eye": {
+      "location": [
+        -9600.0,
+        25.0,
+        180.0
+      ],
+      "target": [
+        -9940.0,
+        300.0,
+        55.0
+      ]
+    },
+    "ext_row_front": {
+      "location": [
+        8176.7,
+        28131.5,
+        2420.0
+      ],
+      "target": [
+        7520.7,
+        18817.5,
+        1292.2
+      ]
+    },
+    "ext_row_along": {
+      "location": [
+        16249.3,
+        24196.0,
+        1545.5
+      ],
+      "target": [
+        7520.7,
+        18817.5,
+        1292.2
+      ]
+    },
+    "city_block": {
+      "location": [
+        3444.0,
+        -1548.5,
+        3528.5
+      ],
+      "target": [
+        8275.0,
+        3282.5,
+        1118.2
+      ]
+    }
+  },
+  "boxes": {
+    "row": {
+      "min": [
+        4039.5,
+        16500.0,
+        15.0
+      ],
+      "max": [
+        11002.0,
+        21135.0,
+        2569.5
+      ]
+    },
+    "city_block": {
+      "min": [
+        4150.0,
+        2255.0,
+        15.0
+      ],
+      "max": [
+        12400.0,
+        4310.0,
+        2221.4
+      ]
+    },
+    "room_origin": [
+      -10000.0,
+      0.0,
+      15.0
+    ]
+  },
+  "viewport": "3732x2324, active 0, level-editor 0, realtime 1, fov 90.0, of 1 clients",
+  "components_lost_during_run": [],
+  "finished_utc": "2026-11-30T07:37:11.796368+00:00"
+}

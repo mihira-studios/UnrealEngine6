@@ -290,7 +290,9 @@ except Exception as _e:
     print(f"theatre_dispatch: stub generation skipped: {_e}")
 
 
-_QUIET_CMDS = frozenset({"fetch_assets_poll", "assetlib.fetch_assets_poll"})
+_QUIET_CMDS = frozenset({"fetch_assets_poll", "assetlib.fetch_assets_poll",
+                         "get_chat_token_poll", "assetlib.get_chat_token_poll",
+                         "register_dressing_poll", "assetlib.register_dressing_poll"})
 """Commands polled on a timer; not echoed per call (see theatre_dispatch)."""
 
 
