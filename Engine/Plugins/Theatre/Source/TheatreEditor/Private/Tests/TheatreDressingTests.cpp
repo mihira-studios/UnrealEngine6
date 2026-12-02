@@ -21,6 +21,7 @@
 #include "SetDesign/TheatreDressingView.h"
 #include "ScopedTransaction.h"
 #include "SetDesign/TheatreGhostLook.h"
+#include "TheatreTransientAssetCache.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -560,6 +561,9 @@ bool FTheatreDressingAcceptRevertTest::RunTest(const FString&)
 		Actor->SetRootLayer(FString());
 		World->DestroyActor(Actor);
 	};
+	// Before SetRootLayer, as Theatre's own stage actors do: left to the engine default, this test created a dirty
+	// /Game/UsdAssetCache asset in the running project's Content (seen in Theatre.exe, 2026-12-01).
+	TheatreTransientAssetCache::Apply(*Actor);
 	Actor->SetRootLayer(File);
 	UE::FUsdStage Stage = Actor->GetUsdStage();
 	if (!TestTrue(TEXT("stage opened"), (bool)Stage))

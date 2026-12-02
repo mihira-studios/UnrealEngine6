@@ -116,6 +116,10 @@ public:
 	void Reject();
 	void RetryRegistration();
 	void RequestRefresh();
+	/** An ACCEPTED proposal whose registration is no longer running: its card may be closed. */
+	bool CanDismiss() const;
+	/** Hide the card of the current (accepted) proposal. A different proposal, or this one re-opened, shows it again. */
+	void Dismiss();
 
 	// ---- hover ----
 	void SetConsoleHover(const FString& EntryIdOrNone);
@@ -179,6 +183,8 @@ private:
 	bool bReadFailed = false;
 	bool bRegistering = false;
 	FString RegisteringProposalId;
+	/** The accepted proposal whose card the user closed (Dismiss); empty = nothing closed. */
+	FString DismissedProposalId;
 	FString StatusLine;
 
 	TMap<FString, FGhostEntry> Ghosts;

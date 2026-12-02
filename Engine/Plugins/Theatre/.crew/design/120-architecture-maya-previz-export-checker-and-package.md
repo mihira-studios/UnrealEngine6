@@ -182,6 +182,32 @@ shots), `take` (moves in the shot), `hidden` (hidden for the shot's whole range)
 }
 ```
 
+**Where static assets publish (lead, 2026-12-01).** NOT the `previz` category. The studio layout, with the
+environment's name in the category slot (what `get_asset_path`, `add_asset` and `ensure_env_assembly` already do):
+```
+publish/environments/<env>/<env>/<env>.usda     assembly: one entry per tile (translate) + references to the env's
+                                                 ground props (patches) in props/<env>/ (each with its transform)
+publish/environments/<env>/chnk_XXYY/           a tile: chnk_XXYY.usda (variant terrType "base") -> _base.usda
+                                                 -> geo/v001/chnk_XXYY_geo_v001.usdc   (same shape as gen63 `desert`)
+publish/props/<env>/<prop>/<prop>.usda          props that belong to this terrain, incl. the dune patches
+```
+- The environments folder holds ONLY terrain tiles and the assembly (lead: "the environments folder only contains the
+  terrain and assembly file"). `<env>` = the name of the collection under `env/` (gen63: **`omanDesert`**, lead; the
+  published `desert` is a different, show-sync-managed terrain and is never overwritten: import refuses an existing
+  managed environment).
+- **Tiling (lead: "partition it into grids of 4x4").** ONE grid (default 4x4, per-export option) over the footprint of
+  everything under `env/`; every terrain mesh is cut by that grid and a tile holds that cell's pieces (a per-mesh grid
+  would misalign overlapping terrain). Faces go whole to the cell holding their centroid (an exact grid like
+  `Sand_Dunes` 1601x1601 cuts on grid lines); seam vertices are duplicated, so no cracks. Pivot = the tile's centre.
+  A mesh under `env/` smaller than one cell: WARNING ("is this a prop?").
+- **Dune patches are ground props:** published to `props/<env>/`, but REFERENCED FROM THE ENV ASSEMBLY, so placing the
+  environment puts them under `/world/<scope>/env/` where choreoGRAPH's ground finder (`animlib/_route_ground.py`: every
+  mesh under env, nothing else) sees them. As plain `prp` placements they would not be ground (`Landscape.020` rises
+  16 m). `ensure_env_assembly`'s reconcile removes only its own `../<tile>/<tile>.usda` entries, so these survive.
+- Vehicles are not terrain props (reused across environments; skeletal in B4): skipped and listed in B2.
+- Materials: none in B2 (lead: "skip mats for now. building a separate translation pipe"). UVs and display colour are
+  kept.
+
 **Content hash.** SHA-256 over a canonical serialisation of the converted asset-local data: child paths, face
 counts and indices, points quantised to 1e-5 m, primary UV set, material assignment, texture byte hashes; for
 skeletal assets also joint names, rest transforms and weights (quantised 1e-4). Never the written file. Versioned
@@ -295,8 +321,8 @@ House rules: agents never build Unreal; the code reviewer runs only after the le
 | 1 | Staging package (core + Maya adapter) | - | **Done**, moved to `theatre_dcc` 2026-11-30. |
 | 2 | Contract module in theatre_py + vendored copy + hash test; ruleset updated to (c); stale staging deleted. | - | **Done 2026-11-30**, staging copy deleted: `theatre_py/python/utils/previz_package_contract.py` + its test; vendored copy pinned by hash; `RULESET_V1`. |
 | B1 | Blender adapter: snapshot from collections, selection, Create collections, shots from markers, Check panel; SHOT rules live. | 2 | **Written 2026-11-30, tested headless** (127 core, 6 Blender, 14 Maya tests). On the desert scene (never saved) it reports: no world collection, 43 frame-label marker names, no END marker, 4 shots under 12 frames, and after an in-memory rearrangement 53 names that are not USD-safe and the loose items outside world. Not yet: the geometry / material / hidden rules (GEO-002..005, MAT-001: with B3) and the character rules (B5). Awaits the lead's look in the Blender UI. |
-| B2 | Package writer for **cameras + shots** (scene.usda, shots/, manifest) + Theatre import of cameras and shots: creates the sequence and shots in marker order and length, camera takes through the existing camera import + `register_camera_take`. | B1 | The desert's 43 shots open in Theatre with the right cameras and lenses, first frame 1001. |
-| B3 | Static assets: shared assets, per-shot classification (master / placement / hidden), flat `v000` previz publish (versioning switch stays off; doc 113's planned adoption absorbs these later), new previz type `environments`. | B2 | Layout matches Blender within 0.1 cm; the 11 boxes are one asset. |
+| B2 | **Revised 2026-12-01 (lead): cameras + shots + everything static.** Package writer (scene.usda, shots/, assets/, manifest) + terrain tiler + Theatre import: publishes the environment (tiles + assembly) and the static props to the studio layout above, creates the sequence and shots in marker order and length, camera takes through the existing camera import + `register_camera_take`, places the environment and props. Anything that moves or differs between shots is skipped and listed. No materials. Instances export as separate copies (dedupe stays B3). | B1 | The desert's 43 shots open in Theatre with the right cameras and lenses against the tiled `omanDesert`, first frame 1001. **Written 2026-12-01, awaiting the lead's build + run.** Export (theatre_dcc 0.2.0): `core/tiling.py`, `writer/{plan,pack}.py`, `blender_adapter/export.py`, panel Export button; on the desert (in memory, never saved) 43 shots, 16 tiles x 160,801 points, 13 ground props, the 11 boxes as ONE shared asset (a collection holding only instances = one slot per instance), vehicles / characters / the view-layer-excluded `Block_vehicles` skipped with reasons; layout within 0.0038 cm of Blender, cameras exact (position, aim, lens); ~3 min for 2324 frames. Import: theatre_py `assetlib.publish_previz_pack` (studio layout, never overwrites, same content reused, managed env refused), `stagelib.place_previz_pack` (master: env + props + cameras; per shot a camera take via `import_camera_take` + active camera in the scene data; saves master), `utils/previz_pack.py` (reader); `primlib.add_asset._place_asset` gained `exact_name` (DCC slot names are identity; numbered names refused). C++ `Systems/TheatrePrevizImport.cpp`: `Theatre.Previz.List`, `Theatre.Previz.Import <pack>` (checks, publish, the timeline's own Add Shot x N + one apply, place). Dev harness: `theatre_dcc/tools/dev_export_gen63_desert.py`. Tests: 132 core, 7 Blender, 14 Maya (theatre_dcc); 7 new + 736 related (theatre_py). |
+| B3 | Shared assets (dedupe), per-shot classification (placement / hidden cheats). | B2 | Layout matches Blender within 0.1 cm in every shot; the 11 boxes are one asset. |
 | B4 | Animated props, vehicles (skeletal rigid), and the animation import (doc 118 R1, incl. fill-missing-joints and scripted callers). | B3 | Helicopter rotors, wheels and the convoy play as takes. |
 | B5 | Characters: Rigify -> Manny conversion (port of the Maya spike to bpy), character bake, crowds. | B4 (section 7 ratified) | Rudra and Sethji play their Blender animation in Theatre and are castable in choreoGRAPH. |
 | B6 | Re-import rules and shot source records through Theatre timeline edits (brief 119 decision 6). | B2..B5 | Brief 119 acceptance criteria. |

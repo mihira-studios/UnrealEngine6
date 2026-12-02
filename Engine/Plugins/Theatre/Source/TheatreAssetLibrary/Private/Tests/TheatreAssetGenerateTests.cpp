@@ -250,9 +250,32 @@ bool FTheatreGenerateStreamTerminalsTest::RunTest(const FString&)
 		TestTrue(TEXT("reason carries the question"), Mapper.GetFailureReason().Contains(TEXT("Wall-mounted or on a stand?")));
 	}
 	{
+		// The agent host's real wire value for a finished build (AgentStatus.SUCCESS); "ok" alone used to be accepted,
+		// so every real build read as failed (found 2026-12-01).
+		FTheatreGenerateStreamMapper Mapper;
+		Mapper.HandleEvent(Event(TEXT(R"({"type": "final", "status": "success", "text": "Built v1."})")));
+		TestEqual(TEXT("success is ready"), Mapper.GetOutcome(), EOutcome::Ready);
+	}
+	{
+		// A partial report is only allowed on a measured, non-empty draft: ready, with the caveat kept (hem sc14).
+		FTheatreGenerateStreamMapper Mapper;
+		Mapper.HandleEvent(Event(TEXT(R"({"type": "final", "status": "partial", "text": "Built as a photo stack; size unsure."})")));
+		TestEqual(TEXT("partial is ready"), Mapper.GetOutcome(), EOutcome::Ready);
+		TestTrue(TEXT("marked partial"), Mapper.WasPartial());
+		TestEqual(TEXT("caveat kept"), Mapper.GetFinalText(), FString(TEXT("Built as a photo stack; size unsure.")));
+	}
+	{
+		// Doc 140 s5: a question-only turn. Never ready, never failed; the answer is the final text.
+		FTheatreGenerateStreamMapper Mapper;
+		Mapper.HandleEvent(Event(TEXT(R"({"type": "final", "status": "answered", "text": "It is Ron's study desk."})")));
+		TestEqual(TEXT("answered"), Mapper.GetOutcome(), EOutcome::Answered);
+		TestTrue(TEXT("no failure reason"), Mapper.GetFailureReason().IsEmpty());
+		TestEqual(TEXT("the answer is kept"), Mapper.GetFinalText(), FString(TEXT("It is Ron's study desk.")));
+	}
+	{
 		FTheatreGenerateStreamMapper Mapper;
 		Mapper.HandleEvent(Event(TEXT(R"({"type": "final", "status": "proposed"})")));
-		TestEqual(TEXT("any status but ok fails"), Mapper.GetOutcome(), EOutcome::Failed);
+		TestEqual(TEXT("any other status fails"), Mapper.GetOutcome(), EOutcome::Failed);
 		TestTrue(TEXT("names the status"), Mapper.GetFailureReason().Contains(TEXT("proposed")));
 	}
 	{

@@ -292,7 +292,8 @@ except Exception as _e:
 
 _QUIET_CMDS = frozenset({"fetch_assets_poll", "assetlib.fetch_assets_poll",
                          "get_chat_token_poll", "assetlib.get_chat_token_poll",
-                         "register_dressing_poll", "assetlib.register_dressing_poll"})
+                         "register_dressing_poll", "assetlib.register_dressing_poll",
+                         "get_dressing_proposal", "querylib.get_dressing_proposal"})
 """Commands polled on a timer; not echoed per call (see theatre_dispatch)."""
 
 

@@ -3,7 +3,7 @@
 // Console twins of the set dressing panel (brief 138, lane A2). They act on the open scene's stage, exactly like the
 // panel's buttons; unattended runs drive them with `py unreal.SystemLibrary.execute_console_command(...)` or ExecCmds.
 //   Theatre.Dressing.Seed <research_json_path> [x y z] [yaw]
-//   Theatre.Dressing.Accept | Reject | Retry | Refresh
+//   Theatre.Dressing.Accept | Reject | Retry | Close | Refresh
 //   Theatre.Dressing.Hover <entry_id|none>
 //   Theatre.Dressing.Dump
 
@@ -133,6 +133,22 @@ namespace TheatreDressingConsole
 		TEXT("Theatre.Dressing.Retry"),
 		TEXT("Retry the catalog registration of the accepted set dressing (same registration key: no duplicates)."),
 		FConsoleCommandDelegate::CreateLambda([]() { if (UTheatreDressingProposalService* S = Service()) { S->RetryRegistration(); } }));
+
+	FAutoConsoleCommand CmdClose(
+		TEXT("Theatre.Dressing.Close"),
+		TEXT("Close the card of the accepted set dressing proposal (the panel's Close; only once registration has finished)."),
+		FConsoleCommandDelegate::CreateLambda([]()
+		{
+			if (UTheatreDressingProposalService* S = Service())
+			{
+				if (!S->CanDismiss())
+				{
+					UE_LOG(LogTheatreDressingConsole, Warning, TEXT("nothing to close: the proposal is not accepted, or its registration is still running"));
+					return;
+				}
+				S->Dismiss();
+			}
+		}));
 
 	FAutoConsoleCommand CmdRefresh(
 		TEXT("Theatre.Dressing.Refresh"),

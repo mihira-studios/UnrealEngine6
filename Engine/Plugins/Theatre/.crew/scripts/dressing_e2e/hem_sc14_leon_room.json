@@ -1,0 +1,472 @@
+{
+ "format": "place_proposal/1",
+ "sequence_id": "00000000-0000-4000-8000-000000000014",
+ "setting": {
+  "era": "near future",
+  "place": "Leon's hotel room",
+  "means": "modest",
+  "age_of_occupant": "adult",
+  "from": "assumption",
+  "note": "TEST FIXTURE for the lead's hem scene 14 visual run (doc 140). Not research: sources are labelled fixtures, sizes are rough."
+ },
+ "core_functions": [
+  {
+   "function": "sleep",
+   "covered_by": [
+    "bed"
+   ],
+   "status": "covered"
+  },
+  {
+   "function": "storage",
+   "covered_by": [
+    "wardrobe",
+    "nightstand"
+   ],
+   "status": "covered"
+  },
+  {
+   "function": "work",
+   "covered_by": [
+    "desk",
+    "desk_chair"
+   ],
+   "status": "covered"
+  }
+ ],
+ "assumptions": [
+  "TEST FIXTURE: the whole record is a test fixture; the setting is assumed, not from the script."
+ ],
+ "items": [
+  {
+   "item_key": "leon_family_photos",
+   "name": "Leon's Family Photos",
+   "kind": "decor",
+   "count": 1,
+   "reason": "TEST: from the script - Leon's family photos.",
+   "sources": [
+    {
+     "title": "TEST FIXTURE leon_family_photos size (source A)",
+     "url": "https://example.invalid/hem14/leon_family_photos",
+     "kind": "web",
+     "independent_group": "example.invalid"
+    },
+    {
+     "title": "TEST FIXTURE leon_family_photos size (source B)",
+     "url": "https://fixture-b.invalid/hem14/leon_family_photos",
+     "kind": "web",
+     "independent_group": "fixture-b.invalid"
+    }
+   ],
+   "size_range_cm": {
+    "w": [
+     20,
+     30
+    ],
+    "d": [
+     2,
+     4
+    ],
+    "h": [
+     25,
+     35
+    ]
+   },
+   "size_source": [
+    0,
+    1
+   ],
+   "plain": true,
+   "unsure_why": null,
+   "ladder": "web",
+   "matches_catalog": null
+  },
+  {
+   "item_key": "leon_laser_pistol",
+   "name": "Leon's Laser Pistol",
+   "kind": "clutter",
+   "count": 1,
+   "reason": "TEST: from the script - Leon's laser pistol.",
+   "sources": [
+    {
+     "title": "TEST FIXTURE leon_laser_pistol size (source A)",
+     "url": "https://example.invalid/hem14/leon_laser_pistol",
+     "kind": "web",
+     "independent_group": "example.invalid"
+    },
+    {
+     "title": "TEST FIXTURE leon_laser_pistol size (source B)",
+     "url": "https://fixture-b.invalid/hem14/leon_laser_pistol",
+     "kind": "web",
+     "independent_group": "fixture-b.invalid"
+    }
+   ],
+   "size_range_cm": {
+    "w": [
+     20,
+     30
+    ],
+    "d": [
+     4,
+     6
+    ],
+    "h": [
+     12,
+     18
+    ]
+   },
+   "size_source": [
+    0,
+    1
+   ],
+   "plain": true,
+   "unsure_why": null,
+   "ladder": "web",
+   "matches_catalog": null
+  },
+  {
+   "item_key": "leon_suit",
+   "name": "Leon's Suit",
+   "kind": "clutter",
+   "count": 1,
+   "reason": "TEST: from the script - Leon's suit.",
+   "sources": [
+    {
+     "title": "TEST FIXTURE leon_suit size (source A)",
+     "url": "https://example.invalid/hem14/leon_suit",
+     "kind": "web",
+     "independent_group": "example.invalid"
+    },
+    {
+     "title": "TEST FIXTURE leon_suit size (source B)",
+     "url": "https://fixture-b.invalid/hem14/leon_suit",
+     "kind": "web",
+     "independent_group": "fixture-b.invalid"
+    }
+   ],
+   "size_range_cm": {
+    "w": [
+     50,
+     60
+    ],
+    "d": [
+     10,
+     20
+    ],
+    "h": [
+     100,
+     120
+    ]
+   },
+   "size_source": [
+    0,
+    1
+   ],
+   "plain": true,
+   "unsure_why": null,
+   "ladder": "web",
+   "matches_catalog": null
+  },
+  {
+   "item_key": "leon_hotel_room_key",
+   "name": "Leon's Hotel Room Key",
+   "kind": "clutter",
+   "count": 1,
+   "reason": "TEST: from the script - Leon's hotel room key.",
+   "sources": [
+    {
+     "title": "TEST FIXTURE leon_hotel_room_key size (source A)",
+     "url": "https://example.invalid/hem14/leon_hotel_room_key",
+     "kind": "web",
+     "independent_group": "example.invalid"
+    },
+    {
+     "title": "TEST FIXTURE leon_hotel_room_key size (source B)",
+     "url": "https://fixture-b.invalid/hem14/leon_hotel_room_key",
+     "kind": "web",
+     "independent_group": "fixture-b.invalid"
+    }
+   ],
+   "size_range_cm": {
+    "w": [
+     4,
+     6
+    ],
+    "d": [
+     1,
+     2
+    ],
+    "h": [
+     8,
+     10
+    ]
+   },
+   "size_source": [
+    0,
+    1
+   ],
+   "plain": true,
+   "unsure_why": null,
+   "ladder": "web",
+   "matches_catalog": null
+  },
+  {
+   "item_key": "bed",
+   "name": "Bed",
+   "kind": "furniture",
+   "count": 1,
+   "reason": "TEST FIXTURE: a hotel room's double bed.",
+   "sources": [
+    {
+     "title": "TEST FIXTURE bed size (source A)",
+     "url": "https://example.invalid/hem14/bed",
+     "kind": "web",
+     "independent_group": "example.invalid"
+    },
+    {
+     "title": "TEST FIXTURE bed size (source B)",
+     "url": "https://fixture-b.invalid/hem14/bed",
+     "kind": "web",
+     "independent_group": "fixture-b.invalid"
+    }
+   ],
+   "size_range_cm": {
+    "w": [
+     140,
+     160
+    ],
+    "d": [
+     200,
+     210
+    ],
+    "h": [
+     45,
+     60
+    ]
+   },
+   "size_source": [
+    0,
+    1
+   ],
+   "plain": true,
+   "unsure_why": null,
+   "ladder": "web",
+   "matches_catalog": null
+  },
+  {
+   "item_key": "nightstand",
+   "name": "Nightstand",
+   "kind": "furniture",
+   "count": 2,
+   "reason": "TEST FIXTURE: bedside table.",
+   "sources": [
+    {
+     "title": "TEST FIXTURE nightstand size (source A)",
+     "url": "https://example.invalid/hem14/nightstand",
+     "kind": "web",
+     "independent_group": "example.invalid"
+    },
+    {
+     "title": "TEST FIXTURE nightstand size (source B)",
+     "url": "https://fixture-b.invalid/hem14/nightstand",
+     "kind": "web",
+     "independent_group": "fixture-b.invalid"
+    }
+   ],
+   "size_range_cm": {
+    "w": [
+     40,
+     50
+    ],
+    "d": [
+     35,
+     45
+    ],
+    "h": [
+     50,
+     60
+    ]
+   },
+   "size_source": [
+    0,
+    1
+   ],
+   "plain": true,
+   "unsure_why": null,
+   "ladder": "web",
+   "matches_catalog": null
+  },
+  {
+   "item_key": "desk",
+   "name": "Desk",
+   "kind": "furniture",
+   "count": 1,
+   "reason": "TEST FIXTURE: hotel writing desk.",
+   "sources": [
+    {
+     "title": "TEST FIXTURE desk size (source A)",
+     "url": "https://example.invalid/hem14/desk",
+     "kind": "web",
+     "independent_group": "example.invalid"
+    },
+    {
+     "title": "TEST FIXTURE desk size (source B)",
+     "url": "https://fixture-b.invalid/hem14/desk",
+     "kind": "web",
+     "independent_group": "fixture-b.invalid"
+    }
+   ],
+   "size_range_cm": {
+    "w": [
+     100,
+     120
+    ],
+    "d": [
+     50,
+     60
+    ],
+    "h": [
+     72,
+     76
+    ]
+   },
+   "size_source": [
+    0,
+    1
+   ],
+   "plain": true,
+   "unsure_why": null,
+   "ladder": "web",
+   "matches_catalog": null
+  },
+  {
+   "item_key": "desk_chair",
+   "name": "Desk Chair",
+   "kind": "furniture",
+   "count": 1,
+   "reason": "TEST FIXTURE: chair at the desk.",
+   "sources": [
+    {
+     "title": "TEST FIXTURE desk_chair size (source A)",
+     "url": "https://example.invalid/hem14/desk_chair",
+     "kind": "web",
+     "independent_group": "example.invalid"
+    },
+    {
+     "title": "TEST FIXTURE desk_chair size (source B)",
+     "url": "https://fixture-b.invalid/hem14/desk_chair",
+     "kind": "web",
+     "independent_group": "fixture-b.invalid"
+    }
+   ],
+   "size_range_cm": {
+    "w": [
+     45,
+     55
+    ],
+    "d": [
+     50,
+     55
+    ],
+    "h": [
+     80,
+     95
+    ]
+   },
+   "size_source": [
+    0,
+    1
+   ],
+   "plain": true,
+   "unsure_why": null,
+   "ladder": "web",
+   "matches_catalog": null
+  },
+  {
+   "item_key": "wardrobe",
+   "name": "Wardrobe",
+   "kind": "furniture",
+   "count": 1,
+   "reason": "TEST FIXTURE: where the suit hangs.",
+   "sources": [
+    {
+     "title": "TEST FIXTURE wardrobe size (source A)",
+     "url": "https://example.invalid/hem14/wardrobe",
+     "kind": "web",
+     "independent_group": "example.invalid"
+    },
+    {
+     "title": "TEST FIXTURE wardrobe size (source B)",
+     "url": "https://fixture-b.invalid/hem14/wardrobe",
+     "kind": "web",
+     "independent_group": "fixture-b.invalid"
+    }
+   ],
+   "size_range_cm": {
+    "w": [
+     90,
+     110
+    ],
+    "d": [
+     55,
+     60
+    ],
+    "h": [
+     190,
+     210
+    ]
+   },
+   "size_source": [
+    0,
+    1
+   ],
+   "plain": true,
+   "unsure_why": null,
+   "ladder": "web",
+   "matches_catalog": null
+  },
+  {
+   "item_key": "floor_lamp",
+   "name": "Floor Lamp",
+   "kind": "lighting",
+   "count": 1,
+   "reason": "TEST FIXTURE: reading lamp.",
+   "sources": [
+    {
+     "title": "TEST FIXTURE floor_lamp size (source A)",
+     "url": "https://example.invalid/hem14/floor_lamp",
+     "kind": "web",
+     "independent_group": "example.invalid"
+    },
+    {
+     "title": "TEST FIXTURE floor_lamp size (source B)",
+     "url": "https://fixture-b.invalid/hem14/floor_lamp",
+     "kind": "web",
+     "independent_group": "fixture-b.invalid"
+    }
+   ],
+   "size_range_cm": {
+    "w": [
+     30,
+     40
+    ],
+    "d": [
+     30,
+     40
+    ],
+    "h": [
+     150,
+     170
+    ]
+   },
+   "size_source": [
+    0,
+    1
+   ],
+   "plain": true,
+   "unsure_why": null,
+   "ladder": "web",
+   "matches_catalog": null
+  }
+ ]
+}

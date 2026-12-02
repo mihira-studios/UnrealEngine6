@@ -3,6 +3,7 @@
 #include "SetDesign/TheatreDressingProposal.h"
 
 #include "SetDesign/STheatreDressingPanel.h"
+#include "Generate/TheatreGenerateBuildService.h"
 #include "SetDesign/TheatreGhostLook.h"
 
 #include "Actors/TheatreGhostActor.h"
@@ -393,7 +394,31 @@ void UTheatreDressingProposalService::Deinitialize()
 
 bool UTheatreDressingProposalService::HasSomethingToShow() const
 {
-	return bBusy || bRegistering || View.IsOpen() || (View.IsAccepted() && View.Registration.bPresent && View.Registration.State != TEXT("none"));
+	if (bBusy || bRegistering || View.IsOpen())
+	{
+		return true;
+	}
+	if (!DismissedProposalId.IsEmpty() && DismissedProposalId == View.ProposalId)
+	{
+		return false; // the user closed this accepted proposal's card
+	}
+	return View.IsAccepted() && View.Registration.bPresent && View.Registration.State != TEXT("none");
+}
+
+bool UTheatreDressingProposalService::CanDismiss() const
+{
+	return View.IsAccepted() && !bBusy && !bRegistering;
+}
+
+void UTheatreDressingProposalService::Dismiss()
+{
+	if (!CanDismiss())
+	{
+		return;
+	}
+	DismissedProposalId = View.ProposalId;
+	UE_LOG(LogTheatreDressing, Log, TEXT("card closed for accepted proposal %s"), *View.ProposalId);
+	SetStatus(FString()); // broadcasts: the panel's visibility is re-read
 }
 
 FString UTheatreDressingProposalService::ResolveStagePath(AUsdStageActor** OutStage)
@@ -886,7 +911,24 @@ void UTheatreDressingProposalService::Seed(const FString& ResearchPath, TOptiona
 	{
 		ViewStagePath = StagePath;
 		ApplyView(MoveTemp(NewView));
-		SetStatus(FString::Printf(TEXT("Seeded %d item(s)."), View.Entries.Num()));
+		// Doc 140 s2 (lead ruling 2): each script prop's v001 starts building now, one agent run at a time; its Generate It
+		// tab appears when it is ready.
+		FString GenerateLine;
+		if (UTheatreGenerateBuildService* Builds = UTheatreGenerateBuildService::Get())
+		{
+			TArray<FString> AlreadyBuilt;
+			const int32 Queued = Builds->EnqueueSeedBuilds(View, &AlreadyBuilt);
+			if (Queued > 0 || AlreadyBuilt.Num() > 0)
+			{
+				GenerateLine = FString::Printf(TEXT(" Generate It: %d script prop(s) queued"), Queued);
+				if (AlreadyBuilt.Num() > 0)
+				{
+					GenerateLine += FString::Printf(TEXT(", already built: %s"), *FString::Join(AlreadyBuilt, TEXT(", ")));
+				}
+				GenerateLine += TEXT(".");
+			}
+		}
+		SetStatus(FString::Printf(TEXT("Seeded %d item(s).%s"), View.Entries.Num(), *GenerateLine));
 		UE_LOG(LogTheatreDressing, Log, TEXT("seeded %s rev %d: %d entries (%s)"), *View.ProposalId, View.Revision, View.Entries.Num(), *ResearchPath);
 	}
 	else

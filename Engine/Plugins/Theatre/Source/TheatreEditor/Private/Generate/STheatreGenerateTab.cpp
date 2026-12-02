@@ -1,13 +1,12 @@
 // Copyright Mihira Visual Labs Pvt Ltd.
 
-#include "Generate/STheatreGenerateWindow.h"
+#include "Generate/STheatreGenerateTab.h"
 
 #include "Generate/STheatreGeneratePreviewViewport.h"
+#include "Generate/TheatreGenerateBuildService.h"
+#include "Generate/TheatreGenerateHost.h"
 
 #include "FTheatreAppStyle.h"
-#include "TheatreAgentActivity.h"
-#include "TheatreAgentChatShared.h"
-#include "TheatreAssetDefinition.h"
 #include "TheatreAssetLibrarySubsystem.h"
 #include "TheatreSiteRoot.h"
 #include "Widgets/STheatreConfirmDialog.h"
@@ -15,17 +14,25 @@
 #include "Brushes/SlateColorBrush.h"
 #include "Brushes/SlateNoResource.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
+#include "DesktopPlatformModule.h"
 #include "Editor.h"
+#include "Engine/Texture2D.h"
 #include "Framework/Application/SlateApplication.h"
-#include "Framework/Docking/TabManager.h"
-#include "HAL/PlatformMisc.h"
+#include "HAL/FileManager.h"
+#include "IDesktopPlatform.h"
+#include "ImageUtils.h"
+#include "Misc/Paths.h"
 #include "Styling/CoreStyle.h"
+#include "Styling/SlateBrush.h"
+#include "UObject/StrongObjectPtr.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Images/SThrobber.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SMultiLineEditableTextBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Layout/SWrapBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/SWindow.h"
@@ -137,129 +144,72 @@ namespace TheatreGenerateLook
 			FMath::RoundToInt(Row.BoundsCm.X), FMath::RoundToInt(Row.BoundsCm.Y), FMath::RoundToInt(Row.BoundsCm.Z));
 	}
 
-	/** Agent-turn source (TheatreAgentActivity.h): a running generation blocks a bake from starting, like a chat turn. */
-	FName TurnSource() { return FName(TEXT("GenerateWindow")); }
 }
 
-// --- registry / hooks --------------------------------------------------------------------------------------------------
-
-namespace TheatreGenerateWindowRegistry
+namespace TheatreGenerateSite
 {
-	struct FEntry
+	/**
+	 * Where Approve publishes to, for display and for the Approve gate. The session's own publish_dir_site wins; when the
+	 * host did not report one, the site root comes from PROJECTS_ROOT_DIR (TheatreSiteRoot) - never a guessed drive.
+	 * False = OutError says why (names PROJECTS_ROOT_DIR); OutSite is empty.
+	 */
+	bool Resolve(const FTheatreGenerateSession& Session, FString& OutSite, FText& OutError)
 	{
-		TWeakPtr<SWindow> Window;
-		TWeakPtr<STheatreGenerateWindow> Widget;
-	};
-
-	TMap<FString, FEntry>& Entries()
-	{
-		static TMap<FString, FEntry> Map;
-		return Map;
-	}
-}
-
-void TheatreGenerateWindow::Startup()
-{
-	FTheatreGenerateWindowHooks& Hooks = FTheatreGenerateWindowHooks::Get();
-	Hooks.OpenWindow = [](const FTheatreAsset& Asset) { Open(Asset); };
-	Hooks.IsBuilding = [](const FString& Key) { return IsBuilding(Key); };
-}
-
-void TheatreGenerateWindow::Shutdown()
-{
-	FTheatreGenerateWindowHooks& Hooks = FTheatreGenerateWindowHooks::Get();
-	Hooks.OpenWindow = nullptr;
-	Hooks.IsBuilding = nullptr;
-	for (TPair<FString, TheatreGenerateWindowRegistry::FEntry>& Pair : TheatreGenerateWindowRegistry::Entries())
-	{
-		if (TSharedPtr<SWindow> Window = Pair.Value.Window.Pin())
+		OutSite.Reset();
+		OutError = FText::GetEmpty();
+		if (!Session.PublishDirSite.IsEmpty())
 		{
-			Window->RequestDestroyWindow();	   // OnWindowClosed stops a running build
+			OutSite = Session.PublishDirSite;
+			return true;
 		}
+		return TheatreSiteRoot::Get(OutSite, OutError);
 	}
-	TheatreGenerateWindowRegistry::Entries().Reset();
 }
 
-bool TheatreGenerateWindow::IsBuilding(const FString& Key)
+namespace TheatreGenerateReferences
 {
-	const TheatreGenerateWindowRegistry::FEntry* Entry = TheatreGenerateWindowRegistry::Entries().Find(Key);
-	const TSharedPtr<STheatreGenerateWindow> Widget = Entry ? Entry->Widget.Pin() : nullptr;
-	return Widget.IsValid() && Widget->IsBuilding();
+	/** The agent host refuses a reference larger than this (doc 140 s6); refused here first, by name. */
+	constexpr int64 MaxBytes = 20 * 1024 * 1024;
+	constexpr float ThumbSize = 56.f;
+
+	bool IsImageExtension(const FString& Path)
+	{
+		const FString Ext = FPaths::GetExtension(Path).ToLower();
+		return Ext == TEXT("png") || Ext == TEXT("jpg") || Ext == TEXT("jpeg") || Ext == TEXT("webp");
+	}
+
+	/** One path from a pasted line: quotes and surrounding blanks dropped, made absolute. Empty when nothing is left. */
+	FString CleanPastedPath(const FString& Line)
+	{
+		FString Path = Line.TrimStartAndEnd();
+		Path.TrimQuotesInline();
+		Path.TrimStartAndEndInline();
+		if (Path.IsEmpty())
+		{
+			return Path;
+		}
+		Path = FPaths::ConvertRelativePathToFull(Path);
+		FPaths::NormalizeFilename(Path);
+		return Path;
+	}
 }
 
-void TheatreGenerateWindow::Open(const FTheatreAsset& Asset)
+struct STheatreGenerateTab::FThumbnail
 {
-	using namespace TheatreGenerateWindowRegistry;
-	const FString Key = TheatreAssetGenerate::MakeKey(Asset);
-	if (const FEntry* Existing = Entries().Find(Key))
-	{
-		if (TSharedPtr<SWindow> Window = Existing->Window.Pin())
-		{
-			if (Window->IsWindowMinimized())
-			{
-				Window->Restore();
-			}
-			Window->BringToFront(/*bForce*/ true);
-			return;
-		}
-		Entries().Remove(Key);
-	}
-
-	const FString Proj = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_PROJECT")).TrimStartAndEnd();
-	const FText Title = FText::FromString(FString::Printf(TEXT("Generate \u00B7 %s \u00B7 %s / %s \u00B7 %s"),
-		*Asset.Name, *Asset.Type, *Asset.Category, Proj.IsEmpty() ? TEXT("(no project)") : *Proj));
-
-	TSharedRef<SWindow> Window = SNew(SWindow)
-		.Title(Title)
-		.ClientSize(FVector2D(1440.f, 860.f))
-		.SizingRule(ESizingRule::UserSized)
-		.SupportsMaximize(true)
-		.SupportsMinimize(true);
-
-	TSharedRef<STheatreGenerateWindow> Widget = SNew(STheatreGenerateWindow)
-		.AssetType(Asset.Type)
-		.Category(Asset.Category)
-		.AssetCode(Asset.DisplayName)
-		.AssetName(Asset.Name)
-		.Proj(Proj)
-		.ParentWindow(Window);
-	Window->SetContent(Widget);
-
-	const TWeakPtr<STheatreGenerateWindow> WeakWidget = Widget;
-	Window->SetOnWindowClosed(FOnWindowClosed::CreateLambda([WeakWidget, Key](const TSharedRef<SWindow>&)
-	{
-		if (TSharedPtr<STheatreGenerateWindow> Live = WeakWidget.Pin())
-		{
-			Live->HandleWindowClosed();
-		}
-		Entries().Remove(Key);
-	}));
-
-	// A native child of the shell's root window stays above it, so "bring forward" is never hidden behind the main frame.
-	const TSharedPtr<SWindow> Root = FGlobalTabmanager::Get()->GetRootWindow();
-	if (Root.IsValid())
-	{
-		FSlateApplication::Get().AddWindowAsNativeChild(Window, Root.ToSharedRef());
-	}
-	else
-	{
-		FSlateApplication::Get().AddWindow(Window);
-	}
-	Entries().Add(Key, FEntry{ Window, Widget });
-}
+	TStrongObjectPtr<UTexture2D> Texture;
+	FSlateBrush Brush;
+	bool bLoaded = false;
+};
 
 // --- widget ----------------------------------------------------------------------------------------------------------
 
-void STheatreGenerateWindow::Construct(const FArguments& InArgs)
+void STheatreGenerateTab::Construct(const FArguments& InArgs)
 {
-	AssetType = InArgs._AssetType;
-	Category = InArgs._Category;
-	AssetCode = InArgs._AssetCode;
-	AssetName = InArgs._AssetName;
+	Target = InArgs._Target;
+	Key = Target.Key();
 	Proj = InArgs._Proj;
-	ParentWindow = InArgs._ParentWindow;
 
-	if (!TheatreAssetGenerate::MakeKwargs(AssetType, Category, AssetCode, BaseKwargs, KwargsError))
+	if (!TheatreAssetGenerate::MakeKwargs(Target.Type, Target.Category, Target.Code, BaseKwargs, KwargsError))
 	{
 		BaseKwargs.Reset();
 	}
@@ -309,6 +259,15 @@ void STheatreGenerateWindow::Construct(const FArguments& InArgs)
 		SetBanner(TEXT("MVL_PROJECT is not set, so the agent's conversation cannot be named (doc 135: generate:<proj>:...). Start Theatre from the launcher."), true);
 	}
 
+	if (UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get())
+	{
+		StateChangedHandle = Service->OnBuildStateChanged.AddSP(this, &STheatreGenerateTab::HandleBuildStateChanged);
+		StepsChangedHandle = Service->OnJobStepsChanged.AddSP(this, &STheatreGenerateTab::HandleJobStepsChanged);
+		bApproved = Service->WasApproved(Key);
+	}
+	bWasBuilding = IsBuilding();
+	SeenBuildingVersion = GetBuildingVersion();
+
 	if (LoadSession())
 	{
 		FinishStaleBuildingRows();
@@ -316,41 +275,61 @@ void STheatreGenerateWindow::Construct(const FArguments& InArgs)
 		{
 			SetBanner(Session.Refusal.IsEmpty() ? FString(TEXT("This asset cannot be generated here.")) : Session.Refusal, true);
 		}
-		SelectVersion(Session.DefaultShownVersion(), /*bForceReload*/ false);
+		// A build already running for this key (e.g. a seed's v001): show it, so its parts are seen landing.
+		SelectVersion(bWasBuilding && SeenBuildingVersion > 0 ? SeenBuildingVersion : Session.DefaultShownVersion(), /*bForceReload*/ false);
+	}
+	// A build that ended while no tab showed this asset (a seed's v001): its outcome is the first thing said here.
+	FTheatreGenerateOutcome Outcome;
+	if (UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get(); Service && Service->TakeOutcome(Key, Outcome))
+	{
+		SetBanner(Outcome.Text, Outcome.bError);
 	}
 	RebuildVersions();
 	RebuildSteps();
+	RebuildReferences();
 }
 
-STheatreGenerateWindow::~STheatreGenerateWindow()
+STheatreGenerateTab::~STheatreGenerateTab()
 {
-	// HandleWindowClosed has normally run already; this is the backstop (no Python here: the editor may be exiting).
-	ReleaseRequest(/*bCancelHttp*/ true);
+	// The build is the service's and goes on (doc 140 s2). Only the subscriptions end here; the shared viewport is the
+	// host's and is re-claimed by the next foreground tab.
+	if (UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get())
+	{
+		Service->OnBuildStateChanged.Remove(StateChangedHandle);
+		Service->OnJobStepsChanged.Remove(StepsChangedHandle);
+	}
 }
 
-void STheatreGenerateWindow::HandleWindowClosed()
+void STheatreGenerateTab::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
 {
-	if (bBuilding)
+	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+	// The catalog description is a warehouse (network) read on the game thread: done when the tab is first SEEN, never
+	// for a tab opened in the background by a finished build or a sequence reopen.
+	if (!bDescribed && BaseKwargs.IsValid())
 	{
-		if (IsEngineExitRequested())
-		{
-			bBuilding = false;
-			ReleaseRequest(/*bCancelHttp*/ true);	// no Python at exit; the row stays `building` and is marked stopped on the next open
-		}
-		else
-		{
-			OnStopClicked();
-		}
+		bDescribed = true;
+		LoadSession(/*bDescribe*/ true);
 	}
-	if (Viewport.IsValid())
+	// Only the foreground tab of a stack is ticked: that is the tab the one shared viewport belongs in.
+	if (ViewportSlot.IsValid() && TheatreGenerateHost::ClaimViewport(StaticCastSharedRef<STheatreGenerateTab>(AsShared()), ViewportSlot.ToSharedRef()))
 	{
-		Viewport->ClearStage();
+		ShowSelectedVersion(/*bForceReload*/ false);
 	}
+}
+
+FText STheatreGenerateTab::GetLabel() const
+{
+	return FText::FromString(bHasSession && !Session.Asset.Name.IsEmpty() ? Session.Asset.Name : Target.DisplayName());
+}
+
+TSharedPtr<STheatreGeneratePreviewViewport> STheatreGenerateTab::Viewport() const
+{
+	return TheatreGenerateHost::GetViewportFor(this);
 }
 
 // --- theatre_py --------------------------------------------------------------------------------------------------------
 
-TSharedRef<FJsonObject> STheatreGenerateWindow::CopyKwargs() const
+TSharedRef<FJsonObject> STheatreGenerateTab::CopyKwargs() const
 {
 	TSharedRef<FJsonObject> Copy = MakeShared<FJsonObject>();
 	if (BaseKwargs.IsValid())
@@ -360,7 +339,7 @@ TSharedRef<FJsonObject> STheatreGenerateWindow::CopyKwargs() const
 	return Copy;
 }
 
-bool STheatreGenerateWindow::CallGenerate(const FString& Command, const TSharedRef<FJsonObject>& Kwargs, FString& OutJson)
+bool STheatreGenerateTab::CallGenerate(const FString& Command, const TSharedRef<FJsonObject>& Kwargs, FString& OutJson)
 {
 	FString Error;
 	if (!BaseKwargs.IsValid())
@@ -376,10 +355,15 @@ bool STheatreGenerateWindow::CallGenerate(const FString& Command, const TSharedR
 	return true;
 }
 
-bool STheatreGenerateWindow::LoadSession()
+bool STheatreGenerateTab::LoadSession(bool bDescribe)
 {
 	FString Json;
-	if (!CallGenerate(TEXT("generate_session_open"), CopyKwargs(), Json))
+	TSharedRef<FJsonObject> Kwargs = CopyKwargs();
+	if (!bDescribe)
+	{
+		Kwargs->SetBoolField(TEXT("describe"), false);
+	}
+	if (!CallGenerate(TEXT("generate_session_open"), Kwargs, Json))
 	{
 		return false;
 	}
@@ -400,17 +384,23 @@ bool STheatreGenerateWindow::LoadSession()
 	}
 	Session = MoveTemp(Loaded);
 	bHasSession = true;
+	if (UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get())
+	{
+		Service->NoteSession(Key, Session.Versions);
+	}
 	return true;
 }
 
-void STheatreGenerateWindow::FinishStaleBuildingRows()
+void STheatreGenerateTab::FinishStaleBuildingRows()
 {
-	// One window per asset (Open brings an existing one forward), so a `building` row with no window building it is left
-	// over from a closed or crashed editor: its request died with that editor. Mark it stopped (the contract's own state).
+	// The build service is the only builder (doc 140 s2), so a `building` row it is not building is left over from a closed
+	// or crashed editor: its request died with that editor. Mark it stopped (the contract's own state). The row the
+	// service IS building (a seed's v001 running while this tab opens) is left alone.
+	const UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get();
 	TArray<int32> Stale;
 	for (const FTheatreGenerateVersion& Row : Session.Versions)
 	{
-		if (Row.State == ETheatreGenerateState::Building)
+		if (Row.State == ETheatreGenerateState::Building && !(Service && Service->IsBuildingVersion(Key, Row.Version)))
 		{
 			Stale.Add(Row.Version);
 		}
@@ -430,7 +420,7 @@ void STheatreGenerateWindow::FinishStaleBuildingRows()
 		*FString::Join(Names, TEXT(", "))), false);
 }
 
-void STheatreGenerateWindow::FinishVersion(int32 Version, ETheatreGenerateState State)
+void STheatreGenerateTab::FinishVersion(int32 Version, ETheatreGenerateState State)
 {
 	TSharedRef<FJsonObject> Kwargs = CopyKwargs();
 	// Written as a bare integer (a number value could print as 4.0, and the handler names a folder from it).
@@ -446,143 +436,160 @@ void STheatreGenerateWindow::FinishVersion(int32 Version, ETheatreGenerateState 
 	if (!TheatreGenerateJson::ParseVersionRowText(Json, Row, Error))
 	{
 		SetBanner(Error, true);
-		return;
-	}
-	if (FTheatreGenerateVersion* Existing = Session.Versions.FindByPredicate([Version](const FTheatreGenerateVersion& R) { return R.Version == Version; }))
-	{
-		const FString KeepDraft = Existing->DraftLayer;
-		*Existing = Row;
-		if (Existing->DraftLayer.IsEmpty())
-		{
-			Existing->DraftLayer = KeepDraft;
-		}
 	}
 }
 
-namespace TheatreGenerateSite
+// --- the build service ---------------------------------------------------------------------------------------------------
+
+bool STheatreGenerateTab::IsBuilding() const
 {
-	/**
-	 * Where Approve publishes to, for display and for the Approve gate. The session's own publish_dir_site wins; when the
-	 * host did not report one, the site root comes from PROJECTS_ROOT_DIR (TheatreSiteRoot) - never a guessed drive.
-	 * False = OutError says why (names PROJECTS_ROOT_DIR); OutSite is empty.
-	 */
-	bool Resolve(const FTheatreGenerateSession& Session, FString& OutSite, FText& OutError)
+	const UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get();
+	return Service && Service->IsBuilding(Key);
+}
+
+bool STheatreGenerateTab::IsQueued() const
+{
+	const UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get();
+	return Service && Service->IsQueued(Key);
+}
+
+int32 STheatreGenerateTab::GetBuildingVersion() const
+{
+	const UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get();
+	const FTheatreGenerateActiveJob* Job = Service ? Service->GetActiveJob(Key) : nullptr;
+	return Job ? Job->Version : 0;
+}
+
+FString STheatreGenerateTab::GetBuildingDirection() const
+{
+	const UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get();
+	const FTheatreGenerateActiveJob* Job = Service ? Service->GetActiveJob(Key) : nullptr;
+	return Job ? Job->Direction : FString();
+}
+
+void STheatreGenerateTab::HandleBuildStateChanged(const FString& ChangedKey)
+{
+	if (ChangedKey != Key)
 	{
-		OutSite.Reset();
-		OutError = FText::GetEmpty();
-		if (!Session.PublishDirSite.IsEmpty())
-		{
-			OutSite = Session.PublishDirSite;
-			return true;
-		}
-		return TheatreSiteRoot::Get(OutSite, OutError);
+		return;
 	}
+	UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get();
+	const bool bNowBuilding = IsBuilding();
+	const int32 NowVersion = GetBuildingVersion();
+	if (Service && Service->WasApproved(Key))
+	{
+		bApproved = true;
+	}
+
+	if (bNowBuilding && (!bWasBuilding || NowVersion != SeenBuildingVersion))
+	{
+		// Started: the begin call added the row. Watch the parts land: the agent's tools author this layer in-process
+		// (theatre_dispatch via /exec), the same Sdf layer object the preview stage holds, so its USD notices update it live.
+		LoadSession();
+		SetBanner(FString(), false);
+		if (NowVersion > 0)
+		{
+			SelectVersion(NowVersion, /*bForceReload*/ true);
+		}
+	}
+	else if (!bNowBuilding && bWasBuilding)
+	{
+		// Finished (ready / failed / stopped): a fresh open of the finished layer, so what is shown is what it now holds.
+		const int32 Finished = SeenBuildingVersion;
+		LoadSession();
+		SelectVersion(Finished > 0 ? Finished : Session.DefaultShownVersion(), /*bForceReload*/ true);
+	}
+	bWasBuilding = bNowBuilding;
+	SeenBuildingVersion = NowVersion;
+
+	FTheatreGenerateOutcome Outcome;
+	if (Service && Service->TakeOutcome(Key, Outcome))
+	{
+		SetBanner(Outcome.Text, Outcome.bError);
+	}
+	RebuildVersions();
+	RebuildSteps();
+}
+
+void STheatreGenerateTab::HandleJobStepsChanged(const FString& ChangedKey)
+{
+	if (ChangedKey != Key)
+	{
+		return;
+	}
+	// A sign-in warning arrives this way too (the request still goes out).
+	FTheatreGenerateOutcome Outcome;
+	if (UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get(); Service && Service->TakeOutcome(Key, Outcome))
+	{
+		SetBanner(Outcome.Text, Outcome.bError);
+	}
+	RebuildSteps();
 }
 
 // --- actions -------------------------------------------------------------------------------------------------------------
 
-bool STheatreGenerateWindow::CanGenerate() const
+bool STheatreGenerateTab::CanGenerate() const
 {
-	return bHasSession && Session.bAllowed && BaseKwargs.IsValid() && !Proj.IsEmpty() && !bBuilding && !bApproved && !bApproveConfirmOpen;
+	return bHasSession && Session.bAllowed && BaseKwargs.IsValid() && !Proj.IsEmpty() && !IsBuilding() && !IsQueued() && !bApproved && !bApproveConfirmOpen;
 }
 
-bool STheatreGenerateWindow::CanApprove() const
+bool STheatreGenerateTab::CanApprove() const
 {
 	const FTheatreGenerateVersion* Row = GetShownRow();
 	FString Site;
 	FText SiteError;
-	return Row && Row->State == ETheatreGenerateState::Ready && !bBuilding && !bApproved && Session.bAllowed
+	return Row && Row->State == ETheatreGenerateState::Ready && !IsBuilding() && !IsQueued() && !bApproved && Session.bAllowed
 		&& TheatreGenerateSite::Resolve(Session, Site, SiteError);
 }
 
-bool STheatreGenerateWindow::CanDiscard() const
+bool STheatreGenerateTab::CanDiscard() const
 {
-	return bHasSession && Session.Versions.Num() > 0 && !bBuilding && !bApproved && !bApproveConfirmOpen;
+	return bHasSession && Session.Versions.Num() > 0 && !IsBuilding() && !IsQueued() && !bApproved && !bApproveConfirmOpen;
 }
 
-const FTheatreGenerateVersion* STheatreGenerateWindow::GetShownRow() const
+const FTheatreGenerateVersion* STheatreGenerateTab::GetShownRow() const
 {
 	return bHasSession ? Session.FindVersion(ShownVersion) : nullptr;
 }
 
-FReply STheatreGenerateWindow::OnGenerateClicked()
+FReply STheatreGenerateTab::OnGenerateClicked()
 {
-	if (!CanGenerate())
+	UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get();
+	if (!CanGenerate() || !Service)
 	{
 		return FReply::Handled();
 	}
-	const FString Direction = DirectionBox.IsValid() ? DirectionBox->GetText().ToString().TrimStartAndEnd() : FString();
-
-	TSharedRef<FJsonObject> Kwargs = CopyKwargs();
-	Kwargs->SetStringField(TEXT("direction"), Direction);
-	FString Json;
-	if (!CallGenerate(TEXT("generate_version_begin"), Kwargs, Json))
-	{
-		return FReply::Handled();
-	}
-	int32 Version = 0;
-	FString DraftLayer, Error;
-	if (!TheatreGenerateJson::ParseBegin(Json, Version, DraftLayer, Error))
+	UTheatreGenerateBuildService::FRequest Request;
+	Request.Target = Target;
+	Request.Direction = DirectionBox.IsValid() ? DirectionBox->GetText().ToString().TrimStartAndEnd() : FString();
+	Request.ReferenceImages = Service->GetReferences(Key);
+	FString Error;
+	if (!Service->Enqueue(Request, Error))
 	{
 		SetBanner(Error, true);
 		return FReply::Handled();
 	}
-
-	// The new row, as begin recorded it, until the next session load replaces it.
-	FTheatreGenerateVersion Row;
-	Row.Version = Version;
-	Row.Direction = Direction;
-	Row.State = ETheatreGenerateState::Building;
-	Row.DraftLayer = DraftLayer;
-	Session.Versions.RemoveAll([Version](const FTheatreGenerateVersion& R) { return R.Version == Version; });
-	Session.Versions.Insert(Row, 0);
-
-	bBuilding = true;
-	BuildingVersion = Version;
-	BuildingDirection = Direction;
-	Mapper = FTheatreGenerateStreamMapper();
-	SetBanner(FString(), false);
 	if (DirectionBox.IsValid())
 	{
 		DirectionBox->SetText(FText::GetEmpty());
 	}
-
-	// Watch the parts land: the agent's tools author this layer in-process (theatre_dispatch via /exec), the same Sdf
-	// layer object the preview stage holds, so its USD notices update the preview live.
-	SelectVersion(Version, /*bForceReload*/ true);
-
-	FString SendError;
-	if (!SendChatRequest(Version, DraftLayer, Direction, SendError))
-	{
-		Mapper.MarkInterrupted(SendError);
-		CompleteBuild();
-		return FReply::Handled();
-	}
-	RebuildVersions();
+	const FString Ahead = Service->GetActiveName();
+	SetBanner(Ahead.IsEmpty() ? FString(TEXT("Queued: it starts in a moment."))
+		: FString::Printf(TEXT("Queued behind %s: one agent build runs at a time."), *Ahead), false);
 	RebuildSteps();
 	return FReply::Handled();
 }
 
-FReply STheatreGenerateWindow::OnStopClicked()
+FReply STheatreGenerateTab::OnStopClicked()
 {
-	if (!bBuilding)
+	if (UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get())
 	{
-		return FReply::Handled();
+		Service->Stop(Key);	// OnBuildStateChanged reloads this tab and shows the outcome
 	}
-	const int32 Version = BuildingVersion;
-	Mapper.MarkInterrupted(TEXT("Stopped."));
-	bBuilding = false;
-	ReleaseRequest(/*bCancelHttp*/ true);
-	FinishVersion(Version, ETheatreGenerateState::Stopped);
-	LoadSession();
-	SetBanner(FString::Printf(TEXT("v%d stopped. Nothing more is read from the agent; the other versions are unchanged."), Version), false);
-	SelectVersion(Version, /*bForceReload*/ true);
-	RebuildVersions();
-	RebuildSteps();
 	return FReply::Handled();
 }
 
-FReply STheatreGenerateWindow::OnDiscardClicked()
+FReply STheatreGenerateTab::OnDiscardClicked()
 {
 	if (!CanDiscard())
 	{
@@ -591,7 +598,7 @@ FReply STheatreGenerateWindow::OnDiscardClicked()
 	// Not on the canvas: deleting every version is irreversible, so it is confirmed like any other destructive action.
 	const bool bConfirmed = STheatreConfirmDialog::Ask(
 		LOCTEXT("DiscardWindowTitle", "Discard all versions"),
-		FText::Format(LOCTEXT("DiscardTitle", "Discard every version of {0}?"), FText::FromString(AssetName)),
+		FText::Format(LOCTEXT("DiscardTitle", "Discard every version of {0}?"), FText::FromString(Target.DisplayName())),
 		LOCTEXT("DiscardMessage", "This deletes all versions and their drafts from your local work area. Nothing published is touched. It cannot be undone."),
 		LOCTEXT("DiscardConfirm", "Discard all"),
 		/*bDestructive*/ true);
@@ -601,9 +608,9 @@ FReply STheatreGenerateWindow::OnDiscardClicked()
 	}
 
 	// Release the drafts before their folders are deleted (a stage holds its layers; a crate can be memory-mapped).
-	if (Viewport.IsValid())
+	if (const TSharedPtr<STheatreGeneratePreviewViewport> View = Viewport())
 	{
-		Viewport->ClearStage();
+		View->ClearStage();
 	}
 	FString Json;
 	if (CallGenerate(TEXT("generate_discard_all"), CopyKwargs(), Json))
@@ -625,7 +632,7 @@ FReply STheatreGenerateWindow::OnDiscardClicked()
 	return FReply::Handled();
 }
 
-FReply STheatreGenerateWindow::OnApproveClicked()
+FReply STheatreGenerateTab::OnApproveClicked()
 {
 	if (CanApprove())
 	{
@@ -634,13 +641,13 @@ FReply STheatreGenerateWindow::OnApproveClicked()
 	return FReply::Handled();
 }
 
-FReply STheatreGenerateWindow::OnApproveBack()
+FReply STheatreGenerateTab::OnApproveBack()
 {
 	bApproveConfirmOpen = false;
 	return FReply::Handled();
 }
 
-FReply STheatreGenerateWindow::OnApproveConfirmed()
+FReply STheatreGenerateTab::OnApproveConfirmed()
 {
 	bApproveConfirmOpen = false;
 	if (!CanApprove())
@@ -650,9 +657,9 @@ FReply STheatreGenerateWindow::OnApproveConfirmed()
 	const int32 Version = ShownVersion;
 
 	// The publish flattens and copies the draft: release it from the preview first.
-	if (Viewport.IsValid())
+	if (const TSharedPtr<STheatreGeneratePreviewViewport> View = Viewport())
 	{
-		Viewport->ClearStage();
+		View->ClearStage();
 	}
 	TSharedRef<FJsonObject> Kwargs = CopyKwargs();
 	Kwargs->SetField(TEXT("version"), MakeShared<FJsonValueNumberString>(FString::FromInt(Version)));
@@ -669,6 +676,13 @@ FReply STheatreGenerateWindow::OnApproveConfirmed()
 			{
 				Library->RebuildAssetLibrary();
 			}
+			if (UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get())
+			{
+				Service->NoteApproved(Key);
+			}
+			// Doc 140 s4: the user's Approve is the action that may write master - swap this code's stand-ins in the open
+			// sequence through the tag sweep (only when its plan has prims for the code; refusals are shown).
+			UTheatreGenerateBuildService::SweepAfterApprove(Target);
 		}
 		else
 		{
@@ -680,255 +694,311 @@ FReply STheatreGenerateWindow::OnApproveConfirmed()
 	return FReply::Handled();
 }
 
-void STheatreGenerateWindow::SelectVersion(int32 Version, bool bForceReload)
+void STheatreGenerateTab::SelectVersion(int32 Version, bool bForceReload)
 {
 	ShownVersion = Version;
-	if (!Viewport.IsValid())
+	ShowSelectedVersion(bForceReload);
+	RebuildVersions();
+}
+
+void STheatreGenerateTab::ShowSelectedVersion(bool bForceReload)
+{
+	const TSharedPtr<STheatreGeneratePreviewViewport> View = Viewport();
+	if (!View.IsValid())
 	{
-		return;
+		return;	// a background tab: shown when it comes to the foreground and claims the viewport
 	}
 	const FTheatreGenerateVersion* Row = GetShownRow();
 	if (!Row || Row->DraftLayer.IsEmpty())
 	{
-		Viewport->ClearStage();
+		View->ClearStage();
+		return;
 	}
-	else
+	FString Error;
+	if (!View->ShowLayer(Row->DraftLayer, bForceReload, Error))
 	{
-		FString Error;
-		if (!Viewport->ShowLayer(Row->DraftLayer, bForceReload, Error))
-		{
-			SetBanner(Error, true);
-		}
+		SetBanner(Error, true);
 	}
-	RebuildVersions();
 }
 
-// --- the agent stream ----------------------------------------------------------------------------------------------------
+// --- reference strip (doc 140 s6) ---------------------------------------------------------------------------------------
 
-bool STheatreGenerateWindow::SendChatRequest(int32 Version, const FString& DraftLayer, const FString& Direction, FString& OutError)
+FReply STheatreGenerateTab::OnAddReferenceFiles()
 {
-	// Doc 135 s4: the existing chat request (the host's ChatRequest: prompt, conversation_id, context), surface "generate".
-	const TSharedRef<FJsonObject> Context = MakeShared<FJsonObject>();
-	Context->SetStringField(TEXT("surface"), TEXT("generate"));
-	Context->SetObjectField(TEXT("asset"), Session.AssetJson.IsValid() ? Session.AssetJson : MakeShared<FJsonObject>());
-	Context->SetField(TEXT("version"), MakeShared<FJsonValueNumberString>(FString::FromInt(Version)));
-	Context->SetStringField(TEXT("draft_layer"), DraftLayer);
-	Context->SetStringField(TEXT("proj_root"), BaseKwargs.IsValid() ? BaseKwargs->GetStringField(TEXT("proj_root")) : FString());
-
-	const TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
-	// The direction IS the message. An empty one reads as the version row's own label for it.
-	Body->SetStringField(TEXT("prompt"), Direction.IsEmpty() ? FString(TEXT("From the description only.")) : Direction);
-	Body->SetStringField(TEXT("conversation_id"), TheatreGenerateJson::MakeConversationId(Proj, Session.Asset.Type.IsEmpty() ? AssetType : Session.Asset.Type,
-		Session.Asset.Category.IsEmpty() ? Category : Session.Asset.Category, Session.Asset.Code.IsEmpty() ? AssetCode : Session.Asset.Code));
-	Body->SetObjectField(TEXT("context"), Context);
-	FString BodyText;
+	IDesktopPlatform* Desktop = FDesktopPlatformModule::Get();
+	if (!Desktop)
 	{
-		TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&BodyText);
-		FJsonSerializer::Serialize(Body, Writer);
+		SetBanner(TEXT("No file dialog is available here: paste the image paths instead."), true);
+		return FReply::Handled();
 	}
-
-	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Request = TheatreAgentChatShared::CreateChatRequest();
-	const FString Url = Request->GetURL();
-	if (Url.IsEmpty())
+	void* ParentWindow = nullptr;
+	if (const TSharedPtr<SWindow> Window = FSlateApplication::Get().FindWidgetWindow(AsShared()))
 	{
-		OutError = TEXT("Project Settings > Plugins > Theatre Agents > Chat Backend Url is empty.");
-		return false;
+		ParentWindow = Window->GetNativeWindow() ? Window->GetNativeWindow()->GetOSWindowHandle() : nullptr;
 	}
-	Request->SetContentAsString(BodyText);
-
-	const TSharedRef<FTheatreAgentTurn, ESPMode::ThreadSafe> Turn = FTheatreAgentTurn::Begin(TheatreGenerateLook::TurnSource());
-	const TSharedRef<TheatreAgentChatShared::FNdjsonCursor, ESPMode::ThreadSafe> Cursor = MakeShared<TheatreAgentChatShared::FNdjsonCursor, ESPMode::ThreadSafe>();
-	const TSharedRef<bool, ESPMode::ThreadSafe> Cancelled = MakeShared<bool, ESPMode::ThreadSafe>(false);
-	const TWeakPtr<STheatreGenerateWindow> WeakSelf = StaticCastSharedRef<STheatreGenerateWindow>(AsShared());
-	const uint32 Serial = ++RequestSerial;
-
-	// HTTP delegates complete on the game thread (the engine default, as the chat panels rely on), so the widget and the
-	// Python calls below are only ever touched there. Nothing here cancels the request from inside its own callback.
-	Request->OnRequestProgress64().BindLambda(
-		[WeakSelf, Cursor, Cancelled, Serial](FHttpRequestPtr Req, uint64, uint64)
-		{
-			TSharedPtr<STheatreGenerateWindow> Live = WeakSelf.Pin();
-			if (*Cancelled || !Live.IsValid() || Live->RequestSerial != Serial)
-			{
-				return;
-			}
-			TheatreAgentChatShared::DrainNdjson(Req->GetResponse(), *Cursor,
-				[&Live](const TSharedPtr<FJsonObject>& Event) { Live->HandleStreamEvent(Event); });
-		});
-
-	Request->OnProcessRequestComplete().BindLambda(
-		[WeakSelf, Cursor, Cancelled, Serial, Turn, Url](FHttpRequestPtr, FHttpResponsePtr Response, bool bSuccess)
-		{
-			Turn->End();	// every completion ends the turn, before any early-out (idempotent)
-			TSharedPtr<STheatreGenerateWindow> Live = WeakSelf.Pin();
-			if (*Cancelled || !Live.IsValid() || Live->RequestSerial != Serial)
-			{
-				return;
-			}
-			TheatreAgentChatShared::DrainNdjson(Response, *Cursor,
-				[&Live](const TSharedPtr<FJsonObject>& Event) { Live->HandleStreamEvent(Event); });
-			TheatreAgentChatShared::FlushNdjsonTail(*Cursor,
-				[&Live](const TSharedPtr<FJsonObject>& Event) { Live->HandleStreamEvent(Event); });
-
-			if (Live->bBuilding && Live->Mapper.IsRunning())
-			{
-				FString Reason;
-				if (!bSuccess || !Response.IsValid())
-				{
-					Reason = FString::Printf(TEXT("No response from the agent service at %s. Is the agent host running? (Project Settings > Plugins > Theatre Agents > Chat Backend Url)"), *Url);
-				}
-				else if (Response->GetResponseCode() < 200 || Response->GetResponseCode() >= 300)
-				{
-					const FString Detail = Response->GetContentAsString().TrimStartAndEnd().Left(300);
-					Reason = Detail.IsEmpty()
-						? FString::Printf(TEXT("The agent service returned HTTP %d."), Response->GetResponseCode())
-						: FString::Printf(TEXT("The agent service returned HTTP %d: %s"), Response->GetResponseCode(), *Detail);
-				}
-				else
-				{
-					Reason = TEXT("The agent stream ended without a final line, so the version was not finished.");
-				}
-				Live->Mapper.MarkInterrupted(Reason);
-				Live->CompleteBuild();
-			}
-			Live->ActiveRequest.Reset();
-			Live->ActiveCancelled.Reset();
-			Live->ActiveTurn.Reset();
-		});
-
-	ActiveRequest = Request;
-	ActiveCancelled = Cancelled;
-	ActiveTurn = Turn;
-	// Sent once the sign-in token is on it, never stalling the editor. With no token it is sent without one (the banner says
-	// so); a ProcessRequest that refuses (UE 5.8 fires the completion itself then) reaches the completion above, which marks
-	// the version interrupted with the reason; so this always returns true.
-	TheatreAgentChatShared::SendChatRequest(Request, Cancelled,
-		[WeakSelf](const FString& Reason)
-		{
-			if (TSharedPtr<STheatreGenerateWindow> Live = WeakSelf.Pin())
-			{
-				Live->SetBanner(TheatreAgentChatShared::FormatChatTokenFailure(Reason), /*bError*/ true);
-			}
-		});
-	return true;
+	TArray<FString> Files;
+	const TArray<FString>& Existing = UTheatreGenerateBuildService::Get() ? UTheatreGenerateBuildService::Get()->GetReferences(Key) : TArray<FString>();
+	const bool bPicked = Desktop->OpenFileDialog(ParentWindow, TEXT("Add reference images"),
+		Existing.Num() > 0 ? FPaths::GetPath(Existing.Last()) : FString(), FString(),
+		TEXT("Images (*.png, *.jpg, *.jpeg, *.webp)|*.png;*.jpg;*.jpeg;*.webp"), EFileDialogFlags::Multiple, Files);
+	if (bPicked)
+	{
+		AddReferences(Files);
+	}
+	return FReply::Handled();
 }
 
-void STheatreGenerateWindow::HandleStreamEvent(const TSharedPtr<FJsonObject>& Event)
+FReply STheatreGenerateTab::OnAddReferencePaths()
 {
-	if (!bBuilding)
+	if (!ReferencePathBox.IsValid())
+	{
+		return FReply::Handled();
+	}
+	TArray<FString> Lines;
+	ReferencePathBox->GetText().ToString().ParseIntoArrayLines(Lines, /*bCullEmpty*/ true);
+	AddReferences(Lines);
+	ReferencePathBox->SetText(FText::GetEmpty());
+	return FReply::Handled();
+}
+
+void STheatreGenerateTab::AddReferences(const TArray<FString>& Paths)
+{
+	UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get();
+	if (!Service)
 	{
 		return;
 	}
-	TheatreAgentChatShared::EndTurnIfTerminal(Event, ActiveTurn);
-	if (Mapper.HandleEvent(Event))
+	TArray<FString> Current = Service->GetReferences(Key);
+	TArray<FString> Refused;
+	for (const FString& Raw : Paths)
 	{
-		RebuildSteps();
-		if (!Mapper.IsRunning())
+		const FString Path = TheatreGenerateReferences::CleanPastedPath(Raw);
+		if (Path.IsEmpty() || Current.Contains(Path))
 		{
-			CompleteBuild();
+			continue;
+		}
+		const int64 Size = IFileManager::Get().FileSize(*Path);
+		if (Size < 0)
+		{
+			Refused.Add(FString::Printf(TEXT("%s (no such file)"), *Path));
+		}
+		else if (!TheatreGenerateReferences::IsImageExtension(Path))
+		{
+			Refused.Add(FString::Printf(TEXT("%s (not a .png / .jpg / .webp image)"), *Path));
+		}
+		else if (Size > TheatreGenerateReferences::MaxBytes)
+		{
+			Refused.Add(FString::Printf(TEXT("%s (larger than 20 MB)"), *Path));
+		}
+		else
+		{
+			Current.Add(Path);
 		}
 	}
+	Service->SetReferences(Key, MoveTemp(Current));
+	if (Refused.Num() > 0)
+	{
+		SetBanner(FString::Printf(TEXT("Not added:\n%s"), *FString::Join(Refused, TEXT("\n"))), true);
+	}
+	RebuildReferences();
 }
 
-void STheatreGenerateWindow::ReleaseRequest(bool bCancelHttp)
+void STheatreGenerateTab::RemoveReference(const FString& Path)
 {
-	// Flag first: a CancelRequest may fire the completion re-entrantly, and it must see itself as abandoned.
-	++RequestSerial;
-	if (ActiveCancelled.IsValid())
+	if (UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get())
 	{
-		*ActiveCancelled = true;
+		TArray<FString> Current = Service->GetReferences(Key);
+		Current.Remove(Path);
+		Service->SetReferences(Key, MoveTemp(Current));
 	}
-	if (bCancelHttp && ActiveRequest.IsValid())
-	{
-		ActiveRequest->CancelRequest();
-	}
-	if (ActiveTurn.IsValid())
-	{
-		ActiveTurn->End();
-	}
-	ActiveRequest.Reset();
-	ActiveCancelled.Reset();
-	ActiveTurn.Reset();
+	Thumbnails.Remove(Path);
+	RebuildReferences();
 }
 
-void STheatreGenerateWindow::CompleteBuild()
+const FSlateBrush* STheatreGenerateTab::GetThumbnail(const FString& Path)
 {
-	if (!bBuilding)
+	TSharedPtr<FThumbnail>& Thumb = Thumbnails.FindOrAdd(Path);
+	if (!Thumb.IsValid())
+	{
+		Thumb = MakeShared<FThumbnail>();
+		// Plain image file through the loader the library's thumbnails use; no asset, no import. Kept alive by this tab.
+		if (UTexture2D* Texture = FImageUtils::ImportFileAsTexture2D(Path))
+		{
+			Thumb->Texture.Reset(Texture);
+			Thumb->Brush.SetResourceObject(Texture);
+			Thumb->Brush.ImageSize = FVector2D(TheatreGenerateReferences::ThumbSize, TheatreGenerateReferences::ThumbSize);
+			Thumb->Brush.DrawAs = ESlateBrushDrawType::Image;
+			Thumb->bLoaded = true;
+		}
+	}
+	return Thumb->bLoaded ? &Thumb->Brush : nullptr;
+}
+
+TSharedRef<SWidget> STheatreGenerateTab::BuildReferenceStrip()
+{
+	using namespace TheatreGenerateLook;
+	return SNew(SVerticalBox)
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(0.f, 0.f, 0.f, 6.f)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+			[
+				SectionLabel(LOCTEXT("ReferencesLabel", "REFERENCE IMAGES · SENT WITH THE NEXT VERSION"))
+			]
+			+ SHorizontalBox::Slot().AutoWidth()
+			[
+				SNew(SButton)
+				.ButtonStyle(&ToolbarButton())
+				.IsEnabled_Lambda([this]() { return !IsBuilding(); })
+				.ToolTipText(LOCTEXT("AddFilesTip", "Pick image files (.png, .jpg, .webp; up to 20 MB each). Kept for this asset until the editor closes."))
+				.OnClicked(this, &STheatreGenerateTab::OnAddReferenceFiles)
+				[
+					SNew(STextBlock).Font(Small()).ColorAndOpacity(FSlateColor(TextPrimary())).Text(LOCTEXT("AddFiles", "Add files..."))
+				]
+			]
+		]
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.f)
+			[
+				SNew(SBox)
+				.HeightOverride(30.f)
+				[
+					SAssignNew(ReferencePathBox, SMultiLineEditableTextBox)
+					.Style(&DirectionStyle())
+					.Font(Small())
+					.HintText(LOCTEXT("PastePathsHint", "or paste image paths, one per line"))
+				]
+			]
+			+ SHorizontalBox::Slot().AutoWidth().Padding(6.f, 0.f, 0.f, 0.f).VAlign(VAlign_Center)
+			[
+				SNew(SButton)
+				.ButtonStyle(&ToolbarButton())
+				.IsEnabled_Lambda([this]() { return ReferencePathBox.IsValid() && !ReferencePathBox->GetText().IsEmpty(); })
+				.OnClicked(this, &STheatreGenerateTab::OnAddReferencePaths)
+				[
+					SNew(STextBlock).Font(Small()).ColorAndOpacity(FSlateColor(TextPrimary())).Text(LOCTEXT("AddPaths", "Add"))
+				]
+			]
+		]
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(0.f, 6.f, 0.f, 0.f)
+		[
+			SAssignNew(ReferencesBox, SWrapBox)
+			.UseAllottedSize(true)
+			.InnerSlotPadding(FVector2D(6.f, 6.f))
+		];
+}
+
+void STheatreGenerateTab::RebuildReferences()
+{
+	using namespace TheatreGenerateLook;
+	if (!ReferencesBox.IsValid())
 	{
 		return;
 	}
-	const int32 Version = BuildingVersion;
-	const bool bReady = Mapper.GetOutcome() == FTheatreGenerateStreamMapper::EOutcome::Ready;
-	bBuilding = false;
-	// Possibly inside the request's own progress callback: abandon it (callbacks become no-ops) without cancelling it
-	// from in there. A `final` ends the host's stream anyway; after an `error` the rest is ignored.
-	ReleaseRequest(/*bCancelHttp*/ false);
-
-	SetBanner(FString(), false);
-	FinishVersion(Version, bReady ? ETheatreGenerateState::Ready : ETheatreGenerateState::Failed);
-	const bool bFinishFailed = bBannerIsError;
-	const FString FinishError = BannerText;
-	LoadSession();
-	if (!bReady)
+	ReferencesBox->ClearChildren();
+	const UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get();
+	if (!Service)
 	{
-		FString Text = FString::Printf(TEXT("v%d failed: %s"), Version, *Mapper.GetFailureReason());
-		if (bFinishFailed)
-		{
-			Text += TEXT("\n") + FinishError;
-		}
-		SetBanner(Text, true);
+		return;
 	}
-	else if (!bFinishFailed)
+	for (const FString& Path : Service->GetReferences(Key))
 	{
-		SetBanner(FString::Printf(TEXT("v%d is ready."), Version), false);
+		const FSlateBrush* Brush = GetThumbnail(Path);
+		const FString Name = FPaths::GetCleanFilename(Path);
+		ReferencesBox->AddSlot()
+		[
+			SNew(SBox)
+			.WidthOverride(TheatreGenerateReferences::ThumbSize)
+			.HeightOverride(TheatreGenerateReferences::ThumbSize)
+			.ToolTipText(FText::FromString(Path))
+			[
+				SNew(SOverlay)
+				+ SOverlay::Slot()
+				[
+					SNew(SBorder)
+					.BorderImage(CardBrush())
+					.Padding(0.f)
+					.HAlign(HAlign_Fill)
+					.VAlign(VAlign_Fill)
+					[
+						Brush
+							? StaticCastSharedRef<SWidget>(SNew(SImage).Image(Brush))
+							: StaticCastSharedRef<SWidget>(SNew(STextBlock).Font(Small()).AutoWrapText(true)
+								.ColorAndOpacity(FSlateColor(TextMuted())).Text(FText::FromString(Name)))
+					]
+				]
+				+ SOverlay::Slot()
+				.HAlign(HAlign_Right)
+				.VAlign(VAlign_Top)
+				[
+					SNew(SButton)
+					.ButtonStyle(&FlatButton())
+					.ContentPadding(FMargin(3.f, 0.f))
+					.IsEnabled_Lambda([this]() { return !IsBuilding(); })
+					.ToolTipText(LOCTEXT("RemoveReference", "Remove this image"))
+					.OnClicked_Lambda([this, Path]() { RemoveReference(Path); return FReply::Handled(); })
+					[
+						SNew(STextBlock).Font(Label()).ColorAndOpacity(FSlateColor(TextPrimary())).Text(FText::FromString(TEXT("x")))
+					]
+				]
+			]
+		];
 	}
-	// A fresh open of the finished layer: what is shown is what the version now holds.
-	SelectVersion(Version, /*bForceReload*/ true);
-	RebuildVersions();
-	RebuildSteps();
 }
 
 // --- view ------------------------------------------------------------------------------------------------------------------
 
-void STheatreGenerateWindow::SetBanner(const FString& Text, bool bError)
+void STheatreGenerateTab::SetBanner(const FString& Text, bool bError)
 {
 	BannerText = Text;
 	bBannerIsError = bError && !Text.IsEmpty();
 	if (bBannerIsError)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("Generate It [%s]: %s"), *TheatreAssetGenerate::MakeKey(AssetType, Category, AssetCode), *Text);
+		UE_LOG(LogTemp, Warning, TEXT("Generate It [%s]: %s"), *Key, *Text);
 	}
 }
 
-void STheatreGenerateWindow::SetMode(ETheatreGeneratePreviewMode Mode)
+void STheatreGenerateTab::SetMode(ETheatreGeneratePreviewMode Mode)
 {
-	if (Viewport.IsValid())
+	if (const TSharedPtr<STheatreGeneratePreviewViewport> View = Viewport())
 	{
-		Viewport->SetMode(Mode);
+		View->SetMode(Mode);
 	}
 }
 
-FText STheatreGenerateWindow::GetBadgeText() const
+FText STheatreGenerateTab::GetBadgeText() const
 {
 	if (bApproved)
 	{
 		return LOCTEXT("BadgePublished", "Published");
 	}
-	if (bBuilding)
+	if (IsBuilding())
 	{
-		return FText::Format(LOCTEXT("BadgeGenerating", "Generating v{0}"), FText::AsNumber(BuildingVersion));
+		return FText::Format(LOCTEXT("BadgeGenerating", "Generating v{0}"), FText::AsNumber(GetBuildingVersion()));
+	}
+	if (IsQueued())
+	{
+		return LOCTEXT("BadgeQueued", "Queued");
 	}
 	return LOCTEXT("BadgeNotGenerated", "Not generated");
 }
 
-FText STheatreGenerateWindow::GetShownText() const
+FText STheatreGenerateTab::GetShownText() const
 {
-	return ShownVersion > 0 && Viewport.IsValid() && !Viewport->GetShownLayer().IsEmpty()
+	const TSharedPtr<STheatreGeneratePreviewViewport> View = Viewport();
+	return ShownVersion > 0 && View.IsValid() && !View->GetShownLayer().IsEmpty()
 		? FText::Format(LOCTEXT("ShowingVersion", "Showing v{0}"), FText::AsNumber(ShownVersion))
 		: LOCTEXT("ShowingNothing", "Nothing shown");
 }
 
-FText STheatreGenerateWindow::GetSizeText() const
+FText STheatreGenerateTab::GetSizeText() const
 {
 	const FTheatreGenerateVersion* Row = GetShownRow();
 	if (!Row)
@@ -943,7 +1013,7 @@ FText STheatreGenerateWindow::GetSizeText() const
 		FMath::RoundToInt(Row->BoundsCm.X), FMath::RoundToInt(Row->BoundsCm.Y), FMath::RoundToInt(Row->BoundsCm.Z)));
 }
 
-FText STheatreGenerateWindow::GetPublishLineText() const
+FText STheatreGenerateTab::GetPublishLineText() const
 {
 	FString Site;
 	FText SiteError;
@@ -960,19 +1030,25 @@ FText STheatreGenerateWindow::GetPublishLineText() const
 		: FString::Printf(TEXT("Approve publishes the shown version to %s and keeps a local copy."), *Site));
 }
 
-FText STheatreGenerateWindow::GetBuildingStatusText() const
+FText STheatreGenerateTab::GetBuildingStatusText() const
 {
+	const UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get();
+	const FTheatreGenerateActiveJob* Job = Service ? Service->GetActiveJob(Key) : nullptr;
 	FString Current;
-	for (int32 Index = Mapper.GetSteps().Num() - 1; Index >= 0 && Current.IsEmpty(); --Index)
+	if (Job)
 	{
-		Current = Mapper.GetSteps()[Index].DisplayLabel(80);
+		for (int32 Index = Job->Mapper.GetSteps().Num() - 1; Index >= 0 && Current.IsEmpty(); --Index)
+		{
+			Current = Job->Mapper.GetSteps()[Index].DisplayLabel(80);
+		}
 	}
+	const int32 Version = GetBuildingVersion();
 	return FText::FromString(Current.IsEmpty()
-		? FString::Printf(TEXT("The set-design agent is building v%d"), BuildingVersion)
-		: FString::Printf(TEXT("The set-design agent is building v%d: %s"), BuildingVersion, *Current));
+		? FString::Printf(TEXT("The set-design agent is building v%d"), Version)
+		: FString::Printf(TEXT("The set-design agent is building v%d: %s"), Version, *Current));
 }
 
-TSharedRef<SWidget> STheatreGenerateWindow::BuildViewportColumn()
+TSharedRef<SWidget> STheatreGenerateTab::BuildViewportColumn()
 {
 	using namespace TheatreGenerateLook;
 
@@ -985,14 +1061,14 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildViewportColumn()
 			[
 				SNew(SBorder)
 				.Padding(FMargin(12.f, 6.f))
-				.BorderImage_Lambda([this, Mode]() { return Viewport.IsValid() && Viewport->GetMode() == Mode ? ModeActive() : NoBrush(); })
+				.BorderImage_Lambda([this, Mode]() { return Viewport().IsValid() && Viewport()->GetMode() == Mode ? ModeActive() : NoBrush(); })
 				[
 					SNew(STextBlock)
 					.Text(Text)
 					.Font(Label())
 					.ColorAndOpacity_Lambda([this, Mode]()
 					{
-						return FSlateColor(Viewport.IsValid() && Viewport->GetMode() == Mode ? FLinearColor::White : TextSecondary());
+						return FSlateColor(Viewport().IsValid() && Viewport()->GetMode() == Mode ? FLinearColor::White : TextSecondary());
 					})
 				]
 			];
@@ -1030,9 +1106,9 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildViewportColumn()
 						.ButtonStyle(&ToolbarButton())
 						.OnClicked_Lambda([this]()
 						{
-							if (Viewport.IsValid())
+							if (Viewport().IsValid())
 							{
-								Viewport->SetFigureVisible(!Viewport->IsFigureVisible());
+								Viewport()->SetFigureVisible(!Viewport()->IsFigureVisible());
 							}
 							return FReply::Handled();
 						})
@@ -1042,7 +1118,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildViewportColumn()
 							.ColorAndOpacity(FSlateColor(TextPrimary()))
 							.Text_Lambda([this]()
 							{
-								return Viewport.IsValid() && Viewport->IsFigureVisible()
+								return Viewport().IsValid() && Viewport()->IsFigureVisible()
 									? LOCTEXT("FigureOn", "Scale figure (180 cm): on") : LOCTEXT("FigureOff", "Scale figure (180 cm): off");
 							})
 						]
@@ -1054,9 +1130,9 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildViewportColumn()
 						.ButtonStyle(&ToolbarButton())
 						.OnClicked_Lambda([this]()
 						{
-							if (Viewport.IsValid())
+							if (Viewport().IsValid())
 							{
-								Viewport->Frame();
+								Viewport()->Frame();
 							}
 							return FReply::Handled();
 						})
@@ -1086,7 +1162,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildViewportColumn()
 			SNew(SOverlay)
 			+ SOverlay::Slot()
 			[
-				SAssignNew(Viewport, STheatreGeneratePreviewViewport)
+				SAssignNew(ViewportSlot, SBox)
 			]
 			+ SOverlay::Slot()
 			.HAlign(HAlign_Center)
@@ -1095,7 +1171,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildViewportColumn()
 				SNew(STextBlock)
 				.Visibility_Lambda([this]()
 				{
-					return !bBuilding && Viewport.IsValid() && Viewport->GetShownLayer().IsEmpty() ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+					return !IsBuilding() && Viewport().IsValid() && Viewport()->GetShownLayer().IsEmpty() ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
 				})
 				.Font(Body())
 				.ColorAndOpacity(FSlateColor(TextMuted()))
@@ -1107,7 +1183,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildViewportColumn()
 			.Padding(16.f)
 			[
 				SNew(SBorder)
-				.Visibility_Lambda([this]() { return bBuilding ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+				.Visibility_Lambda([this]() { return IsBuilding() ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
 				.BorderImage(ReadoutCard())
 				.Padding(FMargin(14.f, 10.f))
 				[
@@ -1158,7 +1234,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildViewportColumn()
 		];
 }
 
-TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
+TSharedRef<SWidget> STheatreGenerateTab::BuildPanel()
 {
 	using namespace TheatreGenerateLook;
 	EVisibility (*VisibleIf)(bool) = [](bool b) { return b ? EVisibility::Visible : EVisibility::Collapsed; };
@@ -1176,13 +1252,13 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 10.f, 0.f)
 				[
 					SNew(STextBlock).Font(Title()).ColorAndOpacity(FSlateColor(TextPrimary()))
-					.Text_Lambda([this]() { return FText::FromString(bHasSession && !Session.Asset.Name.IsEmpty() ? Session.Asset.Name : AssetName); })
+					.Text_Lambda([this]() { return FText::FromString(bHasSession && !Session.Asset.Name.IsEmpty() ? Session.Asset.Name : Target.DisplayName()); })
 				]
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 				[
 					SNew(SBorder)
 					.Padding(FMargin(7.f, 2.f))
-					.BorderImage_Lambda([this]() { return bApproved ? GreenChip() : (bBuilding ? AccentChip() : PlainChip()); })
+					.BorderImage_Lambda([this]() { return bApproved ? GreenChip() : (IsBuilding() ? AccentChip() : PlainChip()); })
 					[
 						SNew(STextBlock).Font(Caps()).ColorAndOpacity(FSlateColor(TextPrimary())).Text_Lambda([this]() { return GetBadgeText(); })
 					]
@@ -1193,7 +1269,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 			.Padding(0.f, 6.f, 0.f, 0.f)
 			[
 				SNew(STextBlock).Font(Small()).ColorAndOpacity(FSlateColor(TextMuted()))
-				.Text(FText::FromString(FString::Printf(TEXT("Code %s \u00B7 %s \u00B7 %s \u00B7 set-design agent"), *AssetCode, *AssetType, *Category)))
+				.Text(FText::FromString(FString::Printf(TEXT("Code %s \u00B7 %s \u00B7 %s \u00B7 set-design agent"), *Target.Code, *Target.Type, *Target.Category)))
 			]
 			// Banner: every failure lands here (and in the log).
 			+ SVerticalBox::Slot()
@@ -1269,7 +1345,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 				.ColorAndOpacity(FSlateColor(TextMuted()))
 				.Text_Lambda([this]()
 				{
-					return bBuilding ? FText::Format(LOCTEXT("DirectionForLabel", "YOUR DIRECTION FOR V{0}"), FText::AsNumber(BuildingVersion))
+					return IsBuilding() ? FText::Format(LOCTEXT("DirectionForLabel", "YOUR DIRECTION FOR V{0}"), FText::AsNumber(GetBuildingVersion()))
 						: LOCTEXT("DirectionLabel", "YOUR DIRECTION");
 				})
 			]
@@ -1278,7 +1354,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 			[
 				SNew(SBox)
 				.HeightOverride(96.f)
-				.Visibility_Lambda([this, VisibleIf]() { return VisibleIf(!bBuilding); })
+				.Visibility_Lambda([this, VisibleIf]() { return VisibleIf(!IsBuilding()); })
 				[
 					SAssignNew(DirectionBox, SMultiLineEditableTextBox)
 					.Style(&DirectionStyle())
@@ -1292,16 +1368,23 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 			.AutoHeight()
 			[
 				SNew(SBorder)
-				.Visibility_Lambda([this, VisibleIf]() { return VisibleIf(bBuilding); })
+				.Visibility_Lambda([this, VisibleIf]() { return VisibleIf(IsBuilding()); })
 				.BorderImage(CardBrush())
 				.Padding(FMargin(14.f, 12.f))
 				[
 					SNew(STextBlock).AutoWrapText(true).Font(Body()).ColorAndOpacity(FSlateColor(TextSecondary()))
 					.Text_Lambda([this]()
 					{
-						return BuildingDirection.IsEmpty() ? LOCTEXT("FromDescriptionOnly", "From the description only.") : FText::FromString(BuildingDirection);
+						return GetBuildingDirection().IsEmpty() ? LOCTEXT("FromDescriptionOnly", "From the description only.") : FText::FromString(GetBuildingDirection());
 					})
 				]
+			]
+			// Reference images (doc 140 s6): sent with the next version as context.reference_images.
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.f, 12.f, 0.f, 0.f)
+			[
+				BuildReferenceStrip()
 			]
 			// Generating board: agent progress.
 			+ SVerticalBox::Slot()
@@ -1309,7 +1392,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 			.Padding(0.f, 16.f, 0.f, 8.f)
 			[
 				SNew(SBox)
-				.Visibility_Lambda([this, VisibleIf]() { return VisibleIf(bBuilding); })
+				.Visibility_Lambda([this, VisibleIf]() { return VisibleIf(IsBuilding()); })
 				[
 					SectionLabel(LOCTEXT("ProgressLabel", "AGENT PROGRESS"))
 				]
@@ -1319,7 +1402,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 			[
 				SNew(SBox)
 				.MaxDesiredHeight(180.f)
-				.Visibility_Lambda([this, VisibleIf]() { return VisibleIf(bBuilding); })
+				.Visibility_Lambda([this, VisibleIf]() { return VisibleIf(IsBuilding()); })
 				[
 					SNew(SScrollBox)
 					+ SScrollBox::Slot()
@@ -1340,12 +1423,16 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 					.HAlign(HAlign_Center)
 					.VAlign(VAlign_Center)
 					.IsEnabled_Lambda([this]() { return CanGenerate(); })
-					.OnClicked(this, &STheatreGenerateWindow::OnGenerateClicked)
+					.OnClicked(this, &STheatreGenerateTab::OnGenerateClicked)
 					[
 						ButtonLabel(TAttribute<FText>::CreateLambda([this]()
 						{
-							const int32 Next = bBuilding ? BuildingVersion : (bHasSession ? Session.NextVersionNumber() : 1);
-							return bBuilding ? FText::Format(LOCTEXT("GeneratingButton", "Generating v{0}..."), FText::AsNumber(Next))
+							if (IsQueued())
+							{
+								return LOCTEXT("QueuedButton", "Queued...");
+							}
+							const int32 Next = IsBuilding() ? GetBuildingVersion() : (bHasSession ? Session.NextVersionNumber() : 1);
+							return IsBuilding() ? FText::Format(LOCTEXT("GeneratingButton", "Generating v{0}..."), FText::AsNumber(Next))
 								: FText::Format(LOCTEXT("GenerateButton", "Generate version v{0}"), FText::AsNumber(Next));
 						}), FLinearColor::White)
 					]
@@ -1357,15 +1444,18 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 			[
 				SNew(SBox)
 				.HeightOverride(40.f)
-				.Visibility_Lambda([this, VisibleIf]() { return VisibleIf(bBuilding); })
+				.Visibility_Lambda([this, VisibleIf]() { return VisibleIf(IsBuilding() || IsQueued()); })
 				[
 					SNew(SButton)
 					.ButtonStyle(&OutlineButton())
 					.HAlign(HAlign_Center)
 					.VAlign(VAlign_Center)
-					.OnClicked(this, &STheatreGenerateWindow::OnStopClicked)
+					.OnClicked(this, &STheatreGenerateTab::OnStopClicked)
 					[
-						ButtonLabel(LOCTEXT("Stop", "Stop"), TextPrimary())
+						ButtonLabel(TAttribute<FText>::CreateLambda([this]()
+						{
+							return IsQueued() ? LOCTEXT("RemoveFromQueue", "Remove from the queue") : LOCTEXT("Stop", "Stop");
+						}), TextPrimary())
 					]
 				]
 			]
@@ -1374,15 +1464,22 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 			.Padding(0.f, 8.f, 0.f, 0.f)
 			[
 				SNew(STextBlock)
-				.Visibility_Lambda([this, VisibleIf]() { return VisibleIf(bBuilding); })
+				.Visibility_Lambda([this, VisibleIf]() { return VisibleIf(IsBuilding() || IsQueued()); })
 				.AutoWrapText(true)
 				.Font(Small())
 				.ColorAndOpacity(FSlateColor(TextMuted()))
 				.Text_Lambda([this]()
 				{
-					return BuildingVersion > 1
-						? FText::Format(LOCTEXT("StopNoteMany", "v1 to v{0} stay as they were. Stopping marks v{1} stopped."), FText::AsNumber(BuildingVersion - 1), FText::AsNumber(BuildingVersion))
-						: FText::Format(LOCTEXT("StopNoteOne", "Stopping marks v{0} stopped."), FText::AsNumber(BuildingVersion));
+					if (IsQueued())
+					{
+						const UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get();
+						const FString Ahead = Service ? Service->GetActiveName() : FString();
+						return Ahead.IsEmpty() ? LOCTEXT("QueuedNoteNext", "Starts next: one agent build runs at a time.")
+							: FText::Format(LOCTEXT("QueuedNote", "Waiting for {0} to finish: one agent build runs at a time."), FText::FromString(Ahead));
+					}
+					return GetBuildingVersion() > 1
+						? FText::Format(LOCTEXT("StopNoteMany", "v1 to v{0} stay as they were. Stopping marks v{1} stopped."), FText::AsNumber(GetBuildingVersion() - 1), FText::AsNumber(GetBuildingVersion()))
+						: FText::Format(LOCTEXT("StopNoteOne", "Stopping marks v{0} stopped."), FText::AsNumber(GetBuildingVersion()));
 				})
 			]
 			// Discard all + Approve vN, the publish path under them.
@@ -1408,7 +1505,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 						.HAlign(HAlign_Center)
 						.VAlign(VAlign_Center)
 						.IsEnabled_Lambda([this]() { return CanDiscard(); })
-						.OnClicked(this, &STheatreGenerateWindow::OnDiscardClicked)
+						.OnClicked(this, &STheatreGenerateTab::OnDiscardClicked)
 						[
 							ButtonLabel(LOCTEXT("DiscardAll", "Discard all"), TextPrimary())
 						]
@@ -1433,11 +1530,11 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 							FText SiteError;
 							return TheatreGenerateSite::Resolve(Session, Site, SiteError) ? FText::GetEmpty() : SiteError;
 						})
-						.OnClicked(this, &STheatreGenerateWindow::OnApproveClicked)
+						.OnClicked(this, &STheatreGenerateTab::OnApproveClicked)
 						[
 							ButtonLabel(TAttribute<FText>::CreateLambda([this]()
 							{
-								return ShownVersion > 0 && !bBuilding ? FText::Format(LOCTEXT("ApproveVersion", "Approve v{0}"), FText::AsNumber(ShownVersion))
+								return ShownVersion > 0 && !IsBuilding() ? FText::Format(LOCTEXT("ApproveVersion", "Approve v{0}"), FText::AsNumber(ShownVersion))
 									: LOCTEXT("Approve", "Approve");
 							}), FLinearColor::White)
 						]
@@ -1454,7 +1551,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 				.ColorAndOpacity(FSlateColor(TextMuted()))
 				.Text_Lambda([this]()
 				{
-					return bBuilding ? LOCTEXT("OffWhileBuilding", "Approve and Discard are off while a version is being built.") : GetPublishLineText();
+					return IsBuilding() || IsQueued() ? LOCTEXT("OffWhileBuilding", "Approve and Discard are off while a version is being built or queued.") : GetPublishLineText();
 				})
 			]
 			// Versions.
@@ -1476,7 +1573,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildPanel()
 		];
 }
 
-void STheatreGenerateWindow::RebuildVersions()
+void STheatreGenerateTab::RebuildVersions()
 {
 	using namespace TheatreGenerateLook;
 	if (!VersionsBox.IsValid())
@@ -1562,7 +1659,7 @@ void STheatreGenerateWindow::RebuildVersions()
 	}
 }
 
-void STheatreGenerateWindow::RebuildSteps()
+void STheatreGenerateTab::RebuildSteps()
 {
 	using namespace TheatreGenerateLook;
 	if (!StepsBox.IsValid())
@@ -1570,7 +1667,10 @@ void STheatreGenerateWindow::RebuildSteps()
 		return;
 	}
 	StepsBox->ClearChildren();
-	const TArray<FTheatreGenerateStep>& Steps = Mapper.GetSteps();
+	static const TArray<FTheatreGenerateStep> NoSteps;
+	const UTheatreGenerateBuildService* Service = UTheatreGenerateBuildService::Get();
+	const FTheatreGenerateActiveJob* Job = Service ? Service->GetActiveJob(Key) : nullptr;
+	const TArray<FTheatreGenerateStep>& Steps = Job ? Job->Mapper.GetSteps() : NoSteps;
 	if (Steps.Num() == 0)
 	{
 		StepsBox->AddSlot()
@@ -1583,7 +1683,7 @@ void STheatreGenerateWindow::RebuildSteps()
 	for (int32 Index = 0; Index < Steps.Num(); ++Index)
 	{
 		const FTheatreGenerateStep& Step = Steps[Index];
-		const bool bRunning = bBuilding && Index == Steps.Num() - 1 && !Step.bDone;
+		const bool bRunning = IsBuilding() && Index == Steps.Num() - 1 && !Step.bDone;
 		TSharedRef<SWidget> Icon = SNullWidget::NullWidget;
 		if (Step.bError)
 		{
@@ -1625,7 +1725,7 @@ void STheatreGenerateWindow::RebuildSteps()
 	}
 }
 
-TSharedRef<SWidget> STheatreGenerateWindow::BuildApproveOverlay()
+TSharedRef<SWidget> STheatreGenerateTab::BuildApproveOverlay()
 {
 	using namespace TheatreGenerateLook;
 
@@ -1682,7 +1782,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildApproveOverlay()
 								.Text_Lambda([this]()
 								{
 									return FText::Format(LOCTEXT("ApproveTitle", "Approve {0} v{1}?"),
-										FText::FromString(bHasSession && !Session.Asset.Name.IsEmpty() ? Session.Asset.Name : AssetName), FText::AsNumber(ShownVersion));
+										FText::FromString(bHasSession && !Session.Asset.Name.IsEmpty() ? Session.Asset.Name : Target.DisplayName()), FText::AsNumber(ShownVersion));
 								})
 							]
 							+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 4.f, 0.f, 0.f)
@@ -1691,7 +1791,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildApproveOverlay()
 								.Text_Lambda([this]()
 								{
 									const FTheatreGenerateVersion* Row = GetShownRow();
-									FString Line = FString::Printf(TEXT("%s \u00B7 %s"), *AssetType, *Category);
+									FString Line = FString::Printf(TEXT("%s \u00B7 %s"), *Target.Type, *Target.Category);
 									if (Row && Row->bHasBounds)
 									{
 										Line += TEXT(" \u00B7 ") + SizeLine(*Row);
@@ -1768,7 +1868,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildApproveOverlay()
 							SNew(SBox).HeightOverride(40.f)
 							[
 								SNew(SButton).ButtonStyle(&OutlineButton()).VAlign(VAlign_Center)
-								.OnClicked(this, &STheatreGenerateWindow::OnApproveBack)
+								.OnClicked(this, &STheatreGenerateTab::OnApproveBack)
 								[
 									ButtonLabel(LOCTEXT("ApproveBack", "Back"), TextPrimary())
 								]
@@ -1779,7 +1879,7 @@ TSharedRef<SWidget> STheatreGenerateWindow::BuildApproveOverlay()
 							SNew(SBox).HeightOverride(40.f)
 							[
 								SNew(SButton).ButtonStyle(&PrimaryButton()).VAlign(VAlign_Center)
-								.OnClicked(this, &STheatreGenerateWindow::OnApproveConfirmed)
+								.OnClicked(this, &STheatreGenerateTab::OnApproveConfirmed)
 								[
 									ButtonLabel(LOCTEXT("ApproveAndPublish", "Approve and publish"), FLinearColor::White)
 								]

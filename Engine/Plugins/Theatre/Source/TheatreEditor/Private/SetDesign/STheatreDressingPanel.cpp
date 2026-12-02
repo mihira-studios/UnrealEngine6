@@ -4,6 +4,10 @@
 
 #include "SetDesign/TheatreDressingProposal.h"
 
+#include "Generate/TheatreGenerateBuildModel.h"
+#include "Generate/TheatreGenerateBuildService.h"
+#include "Generate/TheatreGenerateHost.h"
+
 #include "FTheatreAppStyle.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
@@ -28,6 +32,52 @@ namespace TheatreDressingPanel
 	FText SizeText(const FVector& Size)
 	{
 		return FText::FromString(FString::Printf(TEXT("%.0f x %.0f x %.0f cm"), Size.X, Size.Y, Size.Z));
+	}
+
+	/** The Generate It target of a script prop (doc 140 s1: published under its OWN catalog category, never the room's). */
+	FTheatreGenerateTarget ScriptPropTarget(const FTheatreDressingEntry& Entry)
+	{
+		FTheatreGenerateTarget Target;
+		Target.Type = TEXT("props");
+		Target.Category = Entry.CatalogCategory;
+		Target.Code = Entry.Code;
+		Target.Name = Entry.Name;
+		return Target;
+	}
+
+	/** Doc 140 s4: "Generate It: building | vNNN ready | published | not offered (<why>)" - empty for anything else. */
+	FText ScriptPropStatus(const FTheatreDressingEntry& Entry)
+	{
+		if (!Entry.bInScript)
+		{
+			return FText::GetEmpty();
+		}
+		FTheatreScriptPropStatusInput In;
+		In.bInScript = true;
+		In.CatalogCategory = Entry.CatalogCategory;
+		In.bPublished = Entry.bPublished;
+		if (Entry.CatalogCategory.IsEmpty())
+		{
+			const UTheatreDressingProposalService* S = Service();
+			In.NotOfferedReason = TheatreGenerateBuild::NotOfferedReason(S ? S->GetView().Warnings : TArray<FString>(), Entry.Code);
+		}
+		else if (const UTheatreGenerateBuildService* Builds = UTheatreGenerateBuildService::Get())
+		{
+			const FString Key = ScriptPropTarget(Entry).Key();
+			In.bPublished = In.bPublished || Builds->WasApproved(Key);
+			In.bBuilding = Builds->IsBuilding(Key);
+			if (const FTheatreGenerateActiveJob* Job = Builds->GetActiveJob(Key))
+			{
+				In.BuildingVersion = Job->Version;
+			}
+			In.bQueued = Builds->IsQueued(Key);
+			In.QueuePosition = Builds->GetQueuePosition(Key);
+			if (const FTheatreGenerateKeySummary* Summary = Builds->FindSummary(Key))
+			{
+				In.Summary = *Summary;
+			}
+		}
+		return FText::FromString(TheatreGenerateBuild::FormatScriptPropStatus(In));
 	}
 }
 
@@ -82,6 +132,14 @@ void STheatreDressingPanel::Construct(const FArguments& InArgs)
 						.ToolTipText(LOCTEXT("RejectTip", "Drop the proposal. Nothing is written."))
 						.IsEnabled(this, &STheatreDressingPanel::CanAcceptOrReject)
 						.OnClicked_Lambda([]() { if (UTheatreDressingProposalService* S = Service()) { S->Reject(); } return FReply::Handled(); })
+					]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(6.f, 0.f, 0.f, 0.f)
+					[
+						SNew(SButton)
+						.Text(LOCTEXT("Close", "Close"))
+						.ToolTipText(LOCTEXT("CloseTip", "Close this card. The placed items and the catalog registration stay as they are; a new proposal opens the card again. A registration that could not reach the catalog can no longer be retried from here."))
+						.Visibility_Lambda([]() { const UTheatreDressingProposalService* S = Service(); return (S && S->CanDismiss()) ? EVisibility::Visible : EVisibility::Collapsed; })
+						.OnClicked_Lambda([]() { if (UTheatreDressingProposalService* S = Service()) { S->Dismiss(); } return FReply::Handled(); })
 					]
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 8.f, 0.f, 0.f)
@@ -156,6 +214,10 @@ TSharedRef<SWidget> STheatreDressingPanel::MakeRow(int32 Index)
 	const FTheatreDressingEntry Entry = Service()->GetView().Entries[Index];
 	const FString EntryId = Entry.EntryId;
 
+	const bool bScriptProp = Entry.bInScript;
+	const bool bOffered = bScriptProp && !Entry.CatalogCategory.IsEmpty() && !Entry.Code.IsEmpty();
+	const FTheatreGenerateTarget Target = ScriptPropTarget(Entry);
+
 	TSharedRef<SBorder> Row = SNew(SBorder)
 		.Padding(FMargin(4.f, 2.f))
 		.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
@@ -167,23 +229,49 @@ TSharedRef<SWidget> STheatreDressingPanel::MakeRow(int32 Index)
 		})
 		.ToolTipText(FText::FromString(Entry.Reason.IsEmpty() ? Entry.Name : FString::Printf(TEXT("%s\n\n%s"), *Entry.Name, *Entry.Reason)))
 		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().FillWidth(0.34f).VAlign(VAlign_Center)
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()
 			[
-				SNew(STextBlock).Font(Style.GetFontStyle("Theatre.Font.Body")).Text(FText::FromString(Entry.Name)).OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(0.34f).VAlign(VAlign_Center)
+				[
+					SNew(STextBlock).Font(Style.GetFontStyle("Theatre.Font.Body")).Text(FText::FromString(Entry.Name)).OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+				]
+				+ SHorizontalBox::Slot().FillWidth(0.24f).VAlign(VAlign_Center).Padding(4.f, 0.f)
+				[
+					SNew(STextBlock).Font(Style.GetFontStyle("Theatre.Font.Small")).Text(SizeText(Entry.SizeCm))
+				]
+				+ SHorizontalBox::Slot().FillWidth(0.30f).VAlign(VAlign_Center)
+				[
+					SNew(STextBlock).Font(Style.GetFontStyle("Theatre.Font.Small")).Text(FText::FromString(TheatreDressing::TrimReason(Entry.Reason, 34)))
+					.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+				]
+				+ SHorizontalBox::Slot().FillWidth(0.12f).VAlign(VAlign_Center).HAlign(HAlign_Right)
+				[
+					SNew(STextBlock).Font(Style.GetFontStyle("Theatre.Font.Small")).Text(FText::FromString(Entry.Status))
+				]
 			]
-			+ SHorizontalBox::Slot().FillWidth(0.24f).VAlign(VAlign_Center).Padding(4.f, 0.f)
+			// Script props only (doc 140 s4): the Generate It state of its asset, and Open.
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 2.f, 0.f, 0.f)
 			[
-				SNew(STextBlock).Font(Style.GetFontStyle("Theatre.Font.Small")).Text(SizeText(Entry.SizeCm))
-			]
-			+ SHorizontalBox::Slot().FillWidth(0.30f).VAlign(VAlign_Center)
-			[
-				SNew(STextBlock).Font(Style.GetFontStyle("Theatre.Font.Small")).Text(FText::FromString(TheatreDressing::TrimReason(Entry.Reason, 34)))
-				.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
-			]
-			+ SHorizontalBox::Slot().FillWidth(0.12f).VAlign(VAlign_Center).HAlign(HAlign_Right)
-			[
-				SNew(STextBlock).Font(Style.GetFontStyle("Theatre.Font.Small")).Text(FText::FromString(Entry.Status))
+				SNew(SHorizontalBox)
+				.Visibility(bScriptProp ? EVisibility::Visible : EVisibility::Collapsed)
+				+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.Font(Style.GetFontStyle("Theatre.Font.Small"))
+					.AutoWrapText(true)
+					.Text_Lambda([Entry]() { return ScriptPropStatus(Entry); })
+				]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(6.f, 0.f, 0.f, 0.f).VAlign(VAlign_Center)
+				[
+					SNew(SButton)
+					.Visibility(bOffered ? EVisibility::Visible : EVisibility::Collapsed)
+					.Text(LOCTEXT("OpenGenerate", "Open"))
+					.ToolTipText(FText::Format(LOCTEXT("OpenGenerateTip", "Open {0} in Generate It ({1} / {2})."),
+						FText::FromString(Target.DisplayName()), FText::FromString(Target.Category), FText::FromString(Target.Code)))
+					.OnClicked_Lambda([Target]() { TheatreGenerateHost::Open(Target); return FReply::Handled(); })
+				]
 			]
 		];
 

@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "TheatreEditor.h"
-#include "Generate/STheatreGenerateWindow.h"
+#include "Generate/TheatreGenerateHost.h"
 #include "TheatreRenderChild.h"
 #include "TheatreSceneViewLightLock.h"
 #include "TheatreDefaultLightRig.h"
@@ -86,6 +86,7 @@
 #include "ITheatreChipFactory.h"
 #include "TheatreChipFactory.h"
 #include "TheatreSceneDraftCloseGuard.h"
+#include "TheatreUnsavedStageCloseGuard.h"
 #include "TheatreCameraConsoleModule.h"
 #include "Features/IModularFeatures.h"
 #include "Widgets/Layout/SBox.h"
@@ -292,8 +293,9 @@ void FTheatreEditorModule::StartupModule()
 	FTheatreTagOutline::Startup();
 	FTheatreSceneViewLightLock::Startup();
 	FTheatreMatteView::Startup();
-	// Generate It window (doc 135): the asset library opens it through FTheatreGenerateWindowHooks.
-	TheatreGenerateWindow::Startup();
+	// Generate It (doc 135; doc 140 s3: one host tab, one document tab per asset): the asset library opens it through
+	// FTheatreGenerateWindowHooks. The builds themselves belong to UTheatreGenerateBuildService (an editor subsystem).
+	TheatreGenerateHost::Startup();
 	// Blocking mode shell (C4). Constructed here (not on first use) so FTheatreBlockingMode::Get() / IsActive() are
 	// valid for every visibility lambda below; it stays inert until Enter().
 	{
@@ -312,6 +314,13 @@ void FTheatreEditorModule::StartupModule()
 
 	SceneDraftCloseGuard = MakeShared<FTheatreSceneDraftCloseGuard>();
 	IModularFeatures::Get().RegisterModularFeature(ITheatreAppCloseGuard::GetFeatureName(), SceneDraftCloseGuard.Get());
+
+	// After the scene-draft guard (registration order = ask order): applying a draft rewrites shot files and reloads
+	// the scene first, and only then is "is the stage dirty" the right question.
+	UnsavedStageCloseGuard = MakeShared<FTheatreUnsavedStageCloseGuard>(
+		[this]() { return ResolveStageActorForAutoSave(); },
+		[this]() { return IsInShotDesignSceneView(); });
+	IModularFeatures::Get().RegisterModularFeature(ITheatreAppCloseGuard::GetFeatureName(), UnsavedStageCloseGuard.Get());
 
 	// --- Engine console command executor ("Cmd") --------------------------------------------------
 	// Without this, the Log window's console offers ONLY Python and Python (REPL), so every engine
@@ -1833,7 +1842,7 @@ void FTheatreEditorModule::OnMainFrameLoaded(TSharedPtr<SWindow> InRootWindow, b
 
 void FTheatreEditorModule::ShutdownModule()
 {
-	TheatreGenerateWindow::Shutdown();
+	TheatreGenerateHost::Shutdown();
 	FTheatreMatteView::Shutdown();
 	FTheatreSceneViewLightLock::Shutdown();
 	FTheatreTagOutline::Shutdown();
@@ -2001,6 +2010,11 @@ void FTheatreEditorModule::ShutdownModule()
 	{
 		IModularFeatures::Get().UnregisterModularFeature(ITheatreAppCloseGuard::GetFeatureName(), SceneDraftCloseGuard.Get());
 		SceneDraftCloseGuard.Reset();
+	}
+	if (UnsavedStageCloseGuard.IsValid())
+	{
+		IModularFeatures::Get().UnregisterModularFeature(ITheatreAppCloseGuard::GetFeatureName(), UnsavedStageCloseGuard.Get());
+		UnsavedStageCloseGuard.Reset();
 	}
 
 	FTheatreTabFactory::UnregisterAll();

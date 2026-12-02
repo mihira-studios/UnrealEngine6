@@ -55,6 +55,15 @@ struct FTheatreDressingEntry
 	FVector BoxCenterCm = FVector::ZeroVector;
 	FVector BoxSizeCm = FVector::ZeroVector;
 	double BoxYawDeg = 0.0;
+	/**
+	 * Script props (doc 140). `in_script` is true / false / null in the view (null = the registry could not be asked):
+	 * only an explicit true counts. `catalog_category` is the listing's ONE props category for the code (null = not offered
+	 * for Generate It; the seed's warning says why). `published` (added in parallel by theatre_py; absent = false) = the
+	 * props interface exists on the site or the local publish (theatre_py _generate.published_interface).
+	 */
+	bool bInScript = false;
+	FString CatalogCategory;
+	bool bPublished = false;
 
 	bool IsProposed() const { return Status.Equals(TEXT("proposed"), ESearchCase::IgnoreCase); }
 };

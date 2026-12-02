@@ -125,6 +125,13 @@ namespace TheatreDressingViewParse
 		Out.Reason = Str(E, TEXT("reason"));
 		Out.Category = Str(E, TEXT("category"));
 		Out.Status = Str(E, TEXT("status"));
+		{
+			bool bFlag = false;
+			Out.bInScript = E.IsValid() && E->TryGetBoolField(TEXT("in_script"), bFlag) && bFlag;	// null / absent = false
+			bFlag = false;
+			Out.bPublished = E.IsValid() && E->TryGetBoolField(TEXT("published"), bFlag) && bFlag;
+		}
+		Out.CatalogCategory = Str(E, TEXT("catalog_category")).TrimStartAndEnd();
 		SizeWdh(Object(E, TEXT("size_cm")), Out.SizeCm);
 		Vec3Field(E, TEXT("location_cm"), Out.LocationCm);
 		Out.YawDeg = Num(E, TEXT("yaw_deg"));

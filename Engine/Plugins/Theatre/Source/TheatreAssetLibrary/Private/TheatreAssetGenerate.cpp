@@ -445,9 +445,25 @@ bool FTheatreGenerateStreamMapper::HandleEvent(const TSharedPtr<FJsonObject>& Ev
 		FString Status;
 		Event->TryGetStringField(TEXT("status"), Status);
 		Event->TryGetStringField(TEXT("text"), FinalText);
-		if (Status == TEXT("ok"))
+		// The agent host's AgentStatus wire values: "success" is a finished build. "ok" kept for older hosts / mocks.
+		if (Status == TEXT("success") || Status == TEXT("ok"))
 		{
 			Finish(EOutcome::Ready, FString());
+			return true;
+		}
+		// "partial": the host's report gate requires a measured, non-empty draft for it exactly as for success, so the
+		// version exists and is shown; the user reads the caveat and decides (hem sc14 2026-12-01: a built, measured
+		// draft was thrown away as failed).
+		if (Status == TEXT("partial"))
+		{
+			bPartial = true;
+			Finish(EOutcome::Ready, FString());
+			return true;
+		}
+		// A question-only turn (doc 140 s5): nothing was built; the answer is FinalText. Never a ready version.
+		if (Status == TEXT("answered"))
+		{
+			Finish(EOutcome::Answered, FString());
 			return true;
 		}
 
