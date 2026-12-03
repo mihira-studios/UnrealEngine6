@@ -36,6 +36,7 @@
 #include "FTheatreAppStyle.h"
 #include "SlateOptMacros.h"
 #include "TheatreAgentChatShared.h"
+#include "SetDesign/TheatreDressingChat.h"
 #include "SetDesign/TheatreDressingProposal.h"
 #include "Widgets/TheatreAgentChatLook.h"
 
@@ -212,6 +213,14 @@ namespace
 			FString Question;
 			Event->TryGetStringField(TEXT("question"), Question);
 			WriteToHistory(ETheatreAgentChatRole::Agent, Question);
+		}
+		else if (Type == TheatreDressingChat::EventType)
+		{
+			// "Build my set": the list goes to a Dress it / Cancel notification; only that click seeds.
+			FString Text;
+			Event->TryGetStringField(TEXT("text"), Text);
+			WriteToHistory(ETheatreAgentChatRole::Agent, Text + TEXT(" (Dress it / Cancel in the notification.)"));
+			TheatreDressingChat::OfferFromEvent(Event);
 		}
 		else if (Type == TEXT("final"))
 		{
