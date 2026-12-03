@@ -56,4 +56,39 @@ namespace TheatreMocap
 
 	/** Opens a file with its default application (logs), or a folder in Explorer. */
 	void OpenPath(const FString& Path);
+
+	/**
+	 * Where the solve runs on a Theatre install (release 2026-12-03, deployments `packaging/mocap/mocap.ps1`). The
+	 * launcher ships three components - mocap-to-metahuman (the tool), mocap-models (the plugin's weights) and
+	 * mocap-solver (the MocapSolver seed + the plugin precompiled for exactly one engine build + mocap.cmd) - and
+	 * <root>\current.json records the active version of each. Theatre runs mocap.cmd; the wrapper picks the engine,
+	 * seeds its own writable project and links the weights. Theatre no longer copies a project or names an engine.
+	 */
+	struct FMocapInstall
+	{
+		FString Root;            // the install root that holds current.json (C:/Theatre)
+		FString MocapCmd;        // <root>/mocap-solver/<ver>/mocap.cmd (or the Editor Preferences override)
+		FString SolverVersion;   // the ACTIVE mocap-solver version in current.json (names the wrapper's project folder)
+		FString WorkProjectDir;  // <root>/projects/MocapSolver/<ver>: where the wrapper solves (its log is read from here)
+	};
+
+	/**
+	 * Finds the install: the Editor Preferences "Mocap command" when set (its install = two folders up, as the wrapper
+	 * itself resolves it), else the nearest current.json above the running engine. Fails with a plain reason when
+	 * there is no install or one of the three components is not active / not on disk.
+	 */
+	bool ResolveMocapInstall(FMocapInstall& Out, FString& OutError);
+
+	/**
+	 * Deletes solve data in the background: Dir is first renamed to "<Dir>.deleting-<id>" on the game thread (so the
+	 * next solve never sees a half-deleted folder: the wrapper simply seeds a fresh one), then removed on a worker.
+	 * NEVER follows a junction or symlink: the wrapper's project links Plugins/MetaHumanBodyTracker/Content to the
+	 * INSTALLED model weights, and a following delete would wipe them; links are removed as links. A folder that
+	 * cannot be renamed (a file still open, e.g. a solve still running) is left alone and logged. Returns true when
+	 * the rename happened (or Dir was already gone).
+	 */
+	bool RetireAndDeleteAsync(const FString& Dir, const TCHAR* What);
+
+	/** Deletes, in the background, every "*.deleting-*" folder directly inside Parent (left by an interrupted delete). */
+	void DeleteRetiredLeftovers(const FString& Parent);
 }

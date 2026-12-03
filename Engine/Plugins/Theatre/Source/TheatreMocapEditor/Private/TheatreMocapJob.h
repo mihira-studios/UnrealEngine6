@@ -120,6 +120,16 @@ public:
 	/** %LOCALAPPDATA%\Theatre (FPlatformProcess::UserSettingsDir()/Theatre). */
 	static FString GetTheatreLocalDir();
 
+	/**
+	 * Module start: deletes solve data that a finished (or long-dead) solve left behind - the pre-release solver copy
+	 * (%LOCALAPPDATA%\Theatre\MocapSolver), out\ of every job that is no longer running, the wrapper's working
+	 * projects when no solve is running, and any interrupted delete. Unless UTheatreMocapSettings::bKeepSolveData.
+	 */
+	static void CleanUpFinishedSolves();
+
+	/** Deletes JobDir's out\ folder in the background (Review closed, or the solve failed). */
+	static void DeleteJobOutput(const FString& InJobDir);
+
 private:
 	static constexpr int32 SolverPasses = 5;
 
@@ -134,9 +144,6 @@ private:
 	void WriteJobJson() const;
 	void SetStage(ETheatreMocapStage NewStage);
 
-	/** Copies the shipped MocapSolver project (uproject + Config) to %LOCALAPPDATA% on first use. */
-	static bool EnsureSolverProject(FString& OutProject, FString& OutError);
-
 	/** Reads lines appended to Path since Offset (shared read; a shorter file = rotated, read from 0). */
 	static void ReadNewLines(const FString& Path, int64& InOutOffset, FString& InOutPartial, TArray<FString>& OutLines);
 
@@ -146,8 +153,8 @@ private:
 
 	FString JobDir;
 	FString OutDir;
-	FString SolverProject;
 	FString SolverLogPath;
+	FString WorkProjectDir;   // the wrapper's project for this solve: deleted when the solve ends
 
 	FProcHandle ToolProcess;
 	uint32 ToolPid = 0;

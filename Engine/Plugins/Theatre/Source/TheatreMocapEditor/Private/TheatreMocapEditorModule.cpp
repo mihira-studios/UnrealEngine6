@@ -22,6 +22,8 @@ public:
 			return;
 		}
 		Launcher = MakeUnique<FTheatreMocapLauncher>();
+		// Solve data a finished solve left behind (Theatre closed during Review, a crash, the pre-release solver copy).
+		FTheatreMocapJob::CleanUpFinishedSolves();
 		IModularFeatures::Get().RegisterModularFeature(ITheatreMocapLauncher::GetModularFeatureName(), Launcher.Get());
 
 		// Console twins, for tests without the dialogs.
