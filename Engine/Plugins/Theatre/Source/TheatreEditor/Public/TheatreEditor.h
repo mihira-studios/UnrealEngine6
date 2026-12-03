@@ -274,6 +274,9 @@ private:
 	/** Asked by the launcher before the app closes: offers to apply or discard unapplied scene edits. */
 	TSharedPtr<ITheatreAppCloseGuard> SceneDraftCloseGuard;
 
+	/** Asked by the launcher before the app closes, after SceneDraftCloseGuard: offers to save unsaved stage edits. */
+	TSharedPtr<ITheatreAppCloseGuard> UnsavedStageCloseGuard;
+
 	/**
 	 * The engine "Cmd" console executor, which this shell has to register itself: UnrealEd registers it
 	 * from FUnrealEdMisc::OnInit via EditorInit(), and the Theatre launcher deliberately skips

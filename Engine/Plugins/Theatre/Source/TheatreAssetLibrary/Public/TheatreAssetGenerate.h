@@ -144,7 +144,8 @@ struct THEATREASSETLIBRARY_API FTheatreGenerateStep
 class THEATREASSETLIBRARY_API FTheatreGenerateStreamMapper
 {
 public:
-	enum class EOutcome : uint8 { Running, Ready, Failed };
+	/** Answered = the agent answered a question and built nothing (host final status "answered"; doc 140 s5). */
+	enum class EOutcome : uint8 { Running, Ready, Failed, Answered };
 
 	/** Apply one event. Returns true when the steps or the outcome changed (the window repaints). */
 	bool HandleEvent(const TSharedPtr<FJsonObject>& Event);
@@ -158,6 +159,9 @@ public:
 	const FString& GetFailureReason() const { return FailureReason; }
 	/** The `final` line's text (Ready or Failed-by-final). */
 	const FString& GetFinalText() const { return FinalText; }
+	/** The agent finished with status "partial": the host only allows it on a measured, non-empty draft, so the
+	 *  version is Ready, and the agent's own caveat (FinalText) is shown with it. */
+	bool WasPartial() const { return bPartial; }
 	const TArray<FTheatreGenerateStep>& GetSteps() const { return Steps; }
 
 	/** "primlib.add_assembly_part" -> "Add assembly part". */
@@ -171,6 +175,7 @@ private:
 	EOutcome Outcome = EOutcome::Running;
 	FString FailureReason;
 	FString FinalText;
+	bool bPartial = false;
 	/** The last event was assistant_text: the next text delta grows the same step. */
 	bool bTextOpen = false;
 };

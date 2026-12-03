@@ -54,7 +54,11 @@ def main() -> int:
     ap.add_argument("--new-approvals", action="store_true", help="overwrite an existing approvals.json")
     args = ap.parse_args()
 
-    store = os.environ.get("PROJECTS_ROOT_DIR") or "T:"
+    store = os.environ.get("PROJECTS_ROOT_DIR")
+    if not store:
+        print("PROJECTS_ROOT_DIR is not set (the launcher injects it); this script has no default site root.",
+              file=sys.stderr)
+        return 2
     _PROTECTED.extend(os.path.normcase(os.path.abspath(p)) for p in (args.projects_root, store + os.sep))
     if _protected(args.out):
         print(f"--out must not be inside {args.projects_root} or the store {store}", file=sys.stderr)

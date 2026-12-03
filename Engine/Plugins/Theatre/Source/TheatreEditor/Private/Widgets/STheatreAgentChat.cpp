@@ -10,6 +10,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
+#include "SetDesign/TheatreDressingProposal.h"
 #include "Styling/AppStyle.h"
 #include "TheatreAgentChatHistory.h"
 #include "TheatreAgentChatShared.h"
@@ -470,6 +471,15 @@ void STheatreAgentChat::DispatchPrompt(const FString& Prompt)
 		{
 			Writer->WriteValue(TEXT("conversation_id"), ConversationId);
 		}
+		// Brief 138: an OPEN set dressing proposal in Set Design routes the turn to SetDesg's dressing mode (the host reads
+		// only context.surface). No proposal = no context, byte-identical to before.
+		const FString Surface = UTheatreDressingProposalService::CurrentChatSurface();
+		if (!Surface.IsEmpty())
+		{
+			Writer->WriteObjectStart(TEXT("context"));
+			Writer->WriteValue(TEXT("surface"), Surface);
+			Writer->WriteObjectEnd();
+		}
 		Writer->WriteObjectEnd();
 		Writer->Close();
 	}
@@ -561,7 +571,8 @@ void STheatreAgentChat::DispatchPrompt(const FString& Prompt)
 			}
 		});
 
-	Request->ProcessRequest();
+	// Sent once the sign-in token is on it, never stalling the editor; with no token it is sent without one and the line is shown.
+	SendChatRequest(Request, Cancelled, [](const FString& Reason) { WriteToHistory(FAgentChatMessage::ERole::System, FormatChatTokenFailure(Reason)); });
 }
 
 #undef LOCTEXT_NAMESPACE

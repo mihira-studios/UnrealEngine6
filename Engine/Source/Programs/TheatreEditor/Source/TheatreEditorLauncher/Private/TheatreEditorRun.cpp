@@ -18,6 +18,7 @@
 #include "GameFramework/Actor.h"
 #include "Selection.h"
 #include "TheatreSplash.h"
+#include "TheatreShellKeyGuard.h"
 #include "LaunchEngineLoop.h"
 #include "Misc/App.h"
 #include "Misc/CommandLine.h"
@@ -632,6 +633,10 @@ int32 RunTheatreEditor(const TCHAR* CommandLine)
 		TEXT("Splash progress calibration: %d modules loaded during boot (ExpectedModuleLoads = %d)."),
 		ModulesLoaded, ExpectedModuleLoads);
 
+	// Brief 138 ruling 8: no keyboard route to Save All / Choose Files to Save (MainFrame maps them into the action list its
+	// unhandled-key handler runs). MainFrame is up by now; the run loop re-applies below for any later load.
+	TheatreShellKeyGuard::Apply();
+
 	FTheatreSplash::Get().SetStage(NSLOCTEXT("Theatre", "SplashPreparingLevel", "Preparing level..."), 0.72f);
 
 	// At this point GEditor (UUnrealEdEngine) exists and the editor world is live.
@@ -721,6 +726,9 @@ int32 RunTheatreEditor(const TCHAR* CommandLine)
 
 		if ((TickCount % AnimFixPollIntervalTicks) == 0)
 		{
+			// Idempotent (logs only when it actually unmaps): covers a MainFrame that loads after Init().
+			TheatreShellKeyGuard::Apply();
+
 			const int32 NumFixed = FixUsdAnimCompressionSettings();
 			if (NumFixed > 0)
 			{

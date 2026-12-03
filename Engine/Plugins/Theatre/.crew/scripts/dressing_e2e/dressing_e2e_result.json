@@ -1,0 +1,916 @@
+{
+  "script": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/dressing_e2e.py",
+  "started_utc": "2026-11-30T10:43:12.721437+00:00",
+  "checks": {
+    "a_hash_before": {
+      "status": "PASS",
+      "summary": "17 files under C:\\projects\\cor\\publish\\sequences\\sc_02 hashed (sha256)"
+    },
+    "b_set_design": {
+      "status": "PASS",
+      "summary": "edit target = master C:/projects/cor/publish/sequences/sc_02/master/sc_02_master.usda; master text 285002 chars, dirty at start False"
+    },
+    "c_seed_ghosts": {
+      "status": "PASS",
+      "summary": "proposal b0eb4bfc-3863-4de2-acb5-d18931d1f5d9 rev 1 state OPEN: 6 proposed entries (fixture expects 6), ghost look 2; ghost AABB vs entry parts / box_cm worst axis diff 0.000 cm (tol 0.5); warnings [\"'Rag Rug' (rag_rug) is not seeded: the research gives no size for ['w', 'd', 'h'] (a dimension is never invented).\"]",
+      "entries": [
+        {
+          "entry_id": "cot-1",
+          "name": "Cot",
+          "code": "cot",
+          "size_cm": {
+            "w": 80.0,
+            "d": 190.0,
+            "h": 40.0
+          },
+          "yaw_deg": 25.0,
+          "box_cm": {
+            "center": [
+              356.6572496189631,
+              16.904730469627978,
+              34.99999904632563
+            ],
+            "size": [
+              80.0,
+              190.0,
+              40.0
+            ],
+            "yaw_deg": 25.0
+          },
+          "ghost_aabb": [
+            [
+              280.26,
+              -86.1,
+              15.0
+            ],
+            [
+              433.06,
+              119.91,
+              55.0
+            ]
+          ],
+          "diff_vs_parts_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diff_vs_box_cm_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "ghost_components": 1
+        },
+        {
+          "entry_id": "basin-1",
+          "name": "Wash Basin",
+          "code": "wash_basin",
+          "size_cm": {
+            "w": 50.0,
+            "d": 40.0,
+            "h": 85.0
+          },
+          "yaw_deg": 25.0,
+          "box_cm": {
+            "center": [
+              460.88264512817784,
+              65.50583056980841,
+              57.49999904632563
+            ],
+            "size": [
+              50.0,
+              40.0,
+              85.0
+            ],
+            "yaw_deg": 25.0
+          },
+          "ghost_aabb": [
+            [
+              429.77,
+              36.81,
+              15.0
+            ],
+            [
+              491.99,
+              94.2,
+              100.0
+            ]
+          ],
+          "diff_vs_parts_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diff_vs_box_cm_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "ghost_components": 1
+        },
+        {
+          "entry_id": "closet-1",
+          "name": "Closet",
+          "code": "closet",
+          "size_cm": {
+            "w": 90.0,
+            "d": 55.0,
+            "h": 190.0
+          },
+          "yaw_deg": 25.0,
+          "box_cm": {
+            "center": [
+              569.6395795725758,
+              116.22002197869234,
+              109.99999904632563
+            ],
+            "size": [
+              90.0,
+              55.00000000000001,
+              190.0
+            ],
+            "yaw_deg": 25.0
+          },
+          "ghost_aabb": [
+            [
+              517.23,
+              72.28,
+              15.0
+            ],
+            [
+              622.05,
+              160.16,
+              205.0
+            ]
+          ],
+          "diff_vs_parts_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diff_vs_box_cm_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "ghost_components": 1
+        },
+        {
+          "entry_id": "folded_towel-1",
+          "name": "Folded Towel",
+          "code": "folded_towel",
+          "size_cm": {
+            "w": 35.0,
+            "d": 25.0,
+            "h": 6.0
+          },
+          "yaw_deg": 25.0,
+          "box_cm": {
+            "center": [
+              671.5992056141989,
+              163.76457642452104,
+              17.999999046325627
+            ],
+            "size": [
+              35.0,
+              25.0,
+              6.0
+            ],
+            "yaw_deg": 25.0
+          },
+          "ghost_aabb": [
+            [
+              650.46,
+              145.04,
+              15.0
+            ],
+            [
+              692.74,
+              182.49,
+              21.0
+            ]
+          ],
+          "diff_vs_parts_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diff_vs_box_cm_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "ghost_components": 1
+        },
+        {
+          "entry_id": "folded_towel-2",
+          "name": "Folded Towel",
+          "code": "folded_towel",
+          "size_cm": {
+            "w": 35.0,
+            "d": 25.0,
+            "h": 6.0
+          },
+          "yaw_deg": 25.0,
+          "box_cm": {
+            "center": [
+              748.6353675123141,
+              199.6871286724805,
+              17.999999046325627
+            ],
+            "size": [
+              35.0,
+              25.0,
+              6.0
+            ],
+            "yaw_deg": 25.0
+          },
+          "ghost_aabb": [
+            [
+              727.49,
+              180.96,
+              15.0
+            ],
+            [
+              769.78,
+              218.41,
+              21.0
+            ]
+          ],
+          "diff_vs_parts_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diff_vs_box_cm_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "ghost_components": 1
+        },
+        {
+          "entry_id": "chair-1",
+          "name": "Chair",
+          "code": "chair",
+          "size_cm": {
+            "w": 45.0,
+            "d": 50.0,
+            "h": 87.5
+          },
+          "yaw_deg": 25.0,
+          "box_cm": {
+            "center": [
+              830.2030683456127,
+              237.72277222914343,
+              58.74999904632563
+            ],
+            "size": [
+              45.0,
+              50.0,
+              87.5
+            ],
+            "yaw_deg": 25.0
+          },
+          "ghost_aabb": [
+            [
+              799.25,
+              205.56,
+              15.0
+            ],
+            [
+              861.16,
+              269.89,
+              102.5
+            ]
+          ],
+          "diff_vs_parts_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diff_vs_box_cm_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "ghost_components": 1
+        }
+      ]
+    },
+    "d_screens_hover": {
+      "status": "FAIL",
+      "summary": "hovered 'cot-1' label 'Cot' (want 'Cot'); after Hover none: hovered 'closet-1' label 'Closet'; shots [\"OK 3732x2324 frame 174 look 2 hovered ''\", \"OK 3732x2324 frame 218 look 2 hovered 'c\"]"
+    },
+    "d2_matte_view": {
+      "status": "PASS",
+      "summary": "Matte View on with ghosts shown, screenshot e2e_3_matteview_with_ghosts.png (visual check: no ghost outline on matte-stamped prims)"
+    },
+    "e_forced_failure": {
+      "status": "PASS",
+      "summary": "status 'Not accepted: forced failure after a successful accept (Theatre.Dressing.Debug.FailAfterAccept) Master is unchanged.'; master text == pre-Seed True; undo queue 0 -> 0, redo-able 0 -> 0 (newest []); store state after 'ACCEPTED'; ghosts still shown False; registration started False/''",
+      "ghosts_still_shown": false,
+      "store_state_after": "ACCEPTED"
+    },
+    "e_reseed_ghosts": {
+      "status": "PASS",
+      "summary": "proposal b4671b7c-a241-48aa-95e4-c8b851ca1232 rev 1 state OPEN: 6 proposed entries (fixture expects 6), ghost look 2; ghost AABB vs entry parts / box_cm worst axis diff 0.000 cm (tol 0.5); warnings [\"'Rag Rug' (rag_rug) is not seeded: the research gives no size for ['w', 'd', 'h'] (a dimension is never invented).\"]",
+      "entries": [
+        {
+          "entry_id": "cot-1",
+          "name": "Cot",
+          "code": "cot",
+          "size_cm": {
+            "w": 80.0,
+            "d": 190.0,
+            "h": 40.0
+          },
+          "yaw_deg": 25.0,
+          "box_cm": {
+            "center": [
+              736.5060927117131,
+              203.7997994825002,
+              34.99999904632563
+            ],
+            "size": [
+              80.0,
+              190.0,
+              40.0
+            ],
+            "yaw_deg": 25.0
+          },
+          "ghost_aabb": [
+            [
+              660.11,
+              100.8,
+              15.0
+            ],
+            [
+              812.91,
+              306.8,
+              55.0
+            ]
+          ],
+          "diff_vs_parts_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diff_vs_box_cm_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "ghost_components": 1
+        },
+        {
+          "entry_id": "basin-1",
+          "name": "Wash Basin",
+          "code": "wash_basin",
+          "size_cm": {
+            "w": 50.0,
+            "d": 40.0,
+            "h": 85.0
+          },
+          "yaw_deg": 25.0,
+          "box_cm": {
+            "center": [
+              840.7314882209279,
+              252.40089958268064,
+              57.49999904632563
+            ],
+            "size": [
+              50.0,
+              40.0,
+              85.0
+            ],
+            "yaw_deg": 25.0
+          },
+          "ghost_aabb": [
+            [
+              809.62,
+              223.71,
+              15.0
+            ],
+            [
+              871.84,
+              281.09,
+              100.0
+            ]
+          ],
+          "diff_vs_parts_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diff_vs_box_cm_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "ghost_components": 1
+        },
+        {
+          "entry_id": "closet-1",
+          "name": "Closet",
+          "code": "closet",
+          "size_cm": {
+            "w": 90.0,
+            "d": 55.0,
+            "h": 190.0
+          },
+          "yaw_deg": 25.0,
+          "box_cm": {
+            "center": [
+              949.4884226653259,
+              303.11509099156456,
+              109.99999904632563
+            ],
+            "size": [
+              90.0,
+              55.00000000000001,
+              190.0
+            ],
+            "yaw_deg": 25.0
+          },
+          "ghost_aabb": [
+            [
+              897.08,
+              259.17,
+              15.0
+            ],
+            [
+              1001.89,
+              347.06,
+              205.0
+            ]
+          ],
+          "diff_vs_parts_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diff_vs_box_cm_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "ghost_components": 1
+        },
+        {
+          "entry_id": "folded_towel-1",
+          "name": "Folded Towel",
+          "code": "folded_towel",
+          "size_cm": {
+            "w": 35.0,
+            "d": 25.0,
+            "h": 6.0
+          },
+          "yaw_deg": 25.0,
+          "box_cm": {
+            "center": [
+              1051.448048706949,
+              350.65964543739324,
+              17.999999046325627
+            ],
+            "size": [
+              35.0,
+              25.0,
+              6.0
+            ],
+            "yaw_deg": 25.0
+          },
+          "ghost_aabb": [
+            [
+              1030.3,
+              331.93,
+              15.0
+            ],
+            [
+              1072.59,
+              369.38,
+              21.0
+            ]
+          ],
+          "diff_vs_parts_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diff_vs_box_cm_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "ghost_components": 1
+        },
+        {
+          "entry_id": "folded_towel-2",
+          "name": "Folded Towel",
+          "code": "folded_towel",
+          "size_cm": {
+            "w": 35.0,
+            "d": 25.0,
+            "h": 6.0
+          },
+          "yaw_deg": 25.0,
+          "box_cm": {
+            "center": [
+              1128.4842106050642,
+              386.58219768535275,
+              17.999999046325627
+            ],
+            "size": [
+              35.0,
+              25.0,
+              6.0
+            ],
+            "yaw_deg": 25.0
+          },
+          "ghost_aabb": [
+            [
+              1107.34,
+              367.86,
+              15.0
+            ],
+            [
+              1149.63,
+              405.31,
+              21.0
+            ]
+          ],
+          "diff_vs_parts_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diff_vs_box_cm_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "ghost_components": 1
+        },
+        {
+          "entry_id": "chair-1",
+          "name": "Chair",
+          "code": "chair",
+          "size_cm": {
+            "w": 45.0,
+            "d": 50.0,
+            "h": 87.5
+          },
+          "yaw_deg": 25.0,
+          "box_cm": {
+            "center": [
+              1210.0519114383628,
+              424.61784124201563,
+              58.74999904632563
+            ],
+            "size": [
+              45.0,
+              50.0,
+              87.5
+            ],
+            "yaw_deg": 25.0
+          },
+          "ghost_aabb": [
+            [
+              1179.09,
+              392.45,
+              15.0
+            ],
+            [
+              1241.01,
+              456.78,
+              102.5
+            ]
+          ],
+          "diff_vs_parts_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diff_vs_box_cm_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "ghost_components": 1
+        }
+      ]
+    },
+    "f_accept": {
+      "status": "PASS",
+      "summary": "6 placed in master of 6 entries; blockout tags all present True; undo queue 0 -> 1 newest ['Accept set dressing']; ghosts hidden True; placed component AABB vs ghost worst axis diff 0.000 cm; oriented mesh corners vs entry part worst 0.000 cm (tol 0.5)",
+      "placed": [
+        {
+          "entry_id": "cot-1",
+          "prim_path": "/world/sc_02/prp/cot_1",
+          "in_master": true,
+          "blockout_tag": "cot",
+          "placed_aabb": [
+            [
+              660.11,
+              100.8,
+              15.0
+            ],
+            [
+              812.91,
+              306.8,
+              55.0
+            ]
+          ],
+          "ghost_aabb": [
+            [
+              660.11,
+              100.8,
+              15.0
+            ],
+            [
+              812.91,
+              306.8,
+              55.0
+            ]
+          ],
+          "diff_vs_ghost_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "oriented_corner_err_cm": 0.0,
+          "mesh_corners": 8
+        },
+        {
+          "entry_id": "basin-1",
+          "prim_path": "/world/sc_02/prp/wash_basin_1",
+          "in_master": true,
+          "blockout_tag": "wash_basin",
+          "placed_aabb": [
+            [
+              809.62,
+              223.71,
+              15.0
+            ],
+            [
+              871.84,
+              281.09,
+              100.0
+            ]
+          ],
+          "ghost_aabb": [
+            [
+              809.62,
+              223.71,
+              15.0
+            ],
+            [
+              871.84,
+              281.09,
+              100.0
+            ]
+          ],
+          "diff_vs_ghost_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "oriented_corner_err_cm": 0.0,
+          "mesh_corners": 8
+        },
+        {
+          "entry_id": "closet-1",
+          "prim_path": "/world/sc_02/prp/closet_1",
+          "in_master": true,
+          "blockout_tag": "closet",
+          "placed_aabb": [
+            [
+              897.08,
+              259.17,
+              15.0
+            ],
+            [
+              1001.89,
+              347.06,
+              205.0
+            ]
+          ],
+          "ghost_aabb": [
+            [
+              897.08,
+              259.17,
+              15.0
+            ],
+            [
+              1001.89,
+              347.06,
+              205.0
+            ]
+          ],
+          "diff_vs_ghost_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "oriented_corner_err_cm": 0.0,
+          "mesh_corners": 8
+        },
+        {
+          "entry_id": "folded_towel-1",
+          "prim_path": "/world/sc_02/prp/folded_towel_1",
+          "in_master": true,
+          "blockout_tag": "folded_towel",
+          "placed_aabb": [
+            [
+              1030.3,
+              331.93,
+              15.0
+            ],
+            [
+              1072.59,
+              369.38,
+              21.0
+            ]
+          ],
+          "ghost_aabb": [
+            [
+              1030.3,
+              331.93,
+              15.0
+            ],
+            [
+              1072.59,
+              369.38,
+              21.0
+            ]
+          ],
+          "diff_vs_ghost_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "oriented_corner_err_cm": 0.0,
+          "mesh_corners": 8
+        },
+        {
+          "entry_id": "folded_towel-2",
+          "prim_path": "/world/sc_02/prp/folded_towel_2",
+          "in_master": true,
+          "blockout_tag": "folded_towel",
+          "placed_aabb": [
+            [
+              1107.34,
+              367.86,
+              15.0
+            ],
+            [
+              1149.63,
+              405.31,
+              21.0
+            ]
+          ],
+          "ghost_aabb": [
+            [
+              1107.34,
+              367.86,
+              15.0
+            ],
+            [
+              1149.63,
+              405.31,
+              21.0
+            ]
+          ],
+          "diff_vs_ghost_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "oriented_corner_err_cm": 0.0,
+          "mesh_corners": 8
+        },
+        {
+          "entry_id": "chair-1",
+          "prim_path": "/world/sc_02/prp/chair_1",
+          "in_master": true,
+          "blockout_tag": "chair",
+          "placed_aabb": [
+            [
+              1179.09,
+              392.45,
+              15.0
+            ],
+            [
+              1241.01,
+              456.78,
+              102.5
+            ]
+          ],
+          "ghost_aabb": [
+            [
+              1179.09,
+              392.45,
+              15.0
+            ],
+            [
+              1241.01,
+              456.78,
+              102.5
+            ]
+          ],
+          "diff_vs_ghost_cm": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "oriented_corner_err_cm": 0.0,
+          "mesh_corners": 8
+        }
+      ],
+      "accept_status": "Placed 6 items in master. Registering them in the catalog... Undo (Ctrl+Z) removes the placements but not the catalog entries."
+    },
+    "f_registration": {
+      "status": "FAIL",
+      "summary": "state 'failed' key 'b4671b7c-a241-48aa-95e4-c8b851ca1232:1' message 'warehouse: MVL_WAREHOUSE_URL is not set (the launcher injects it when it starts Theatre)'; items []; sandbox listing rows None -> None, codes present {'cot': False, 'wash_basin': False, 'closet': False, 'folded_towel': False, 'chair': False}",
+      "registration": {
+        "present": true,
+        "state": "failed",
+        "registration_key": "b4671b7c-a241-48aa-95e4-c8b851ca1232:1",
+        "message": "warehouse: MVL_WAREHOUSE_URL is not set (the launcher injects it when it starts Theatre)",
+        "items": []
+      }
+    },
+    "g_undo_once": {
+      "status": "PASS",
+      "summary": "one TRANSACTION UNDO: placements left none; master text == pre-Seed True; redo-able 0 -> 1"
+    },
+    "h_safety": {
+      "status": "PASS",
+      "summary": "17 sequence files; content changed none; mtime changed none; master dirty now False; ['master clean at start, dirty after undo with identical text -> Reload() True, dirty False']",
+      "changed": [],
+      "mtime_changed": []
+    }
+  },
+  "shots": [
+    {
+      "name": "e2e_1_lookB_overview",
+      "path": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/e2e_1_lookB_overview.png",
+      "result": "OK 3732x2324 frame 174 look 2 hovered ''"
+    },
+    {
+      "name": "e2e_2_lookB_hover_label",
+      "path": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/e2e_2_lookB_hover_label.png",
+      "result": "OK 3732x2324 frame 218 look 2 hovered 'cot-1'"
+    },
+    {
+      "name": "e2e_3_matteview_with_ghosts",
+      "path": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/e2e_3_matteview_with_ghosts.png",
+      "result": "OK 3732x2324 frame 479 look 2 hovered ''"
+    }
+  ],
+  "notes": [],
+  "sandbox_label": "SANDBOX PLUMBING: the cor sc_02 test scene registers into the adopted hem project in the sandbox catalog_real (MVL_PROJECT_ID / MVL_SEQUENCE_ID)",
+  "autosave": "Theatre autosave property 'bAutoSaveEnabled' switched off (was True); left off until quit",
+  "root_layer": "C:\\projects\\cor\\publish\\sequences\\sc_02\\sc_02_scene.usda",
+  "sequence_dir": "C:\\projects\\cor\\publish\\sequences\\sc_02",
+  "master": "C:/projects/cor/publish/sequences/sc_02/master/sc_02_master.usda",
+  "sequence_files": 17,
+  "master_dirty_at_start": false,
+  "master_text_len": 285002,
+  "undo_at_start": {
+    "queue_length": 0,
+    "undo_count": 0,
+    "newest_titles": []
+  },
+  "listing_before": {
+    "rows": null,
+    "error": "<listing error WarehouseError('warehouse: MVL_WAREHOUSE_URL is not set (the launcher injects it when it starts Theatre)')>"
+  },
+  "camera": {
+    "location": [
+      78.3,
+      -269.2,
+      471.1
+    ],
+    "target": [
+      570.7,
+      91.9,
+      110.0
+    ],
+    "ok": true
+  },
+  "listing_after": {
+    "rows": null,
+    "codes_in_listing": {
+      "cot": false,
+      "wash_basin": false,
+      "closet": false,
+      "folded_towel": false,
+      "chair": false
+    }
+  },
+  "cleanup_notes": [
+    "master clean at start, dirty after undo with identical text -> Reload() True, dirty False"
+  ],
+  "finished_utc": "2026-11-30T10:44:15.178767+00:00"
+}

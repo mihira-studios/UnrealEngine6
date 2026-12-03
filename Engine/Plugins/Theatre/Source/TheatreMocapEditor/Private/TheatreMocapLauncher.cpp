@@ -166,6 +166,21 @@ void FTheatreMocapLauncher::RunPreflight(const FTheatreMocapJobSpec& Spec, bool 
 {
 	using namespace TheatreMocap;
 
+	// 0. The mocap components (release 2026-12-03): named here, before the GPU card and the pause, not as a failed solve.
+	{
+		FMocapInstall Install;
+		FString InstallError;
+		if (!ResolveMocapInstall(Install, InstallError))
+		{
+			FTheatreMocapCard Card;
+			Card.Title = TEXT("Mocap isn't installed on this computer");
+			Card.Body = InstallError + TEXT(" The solve has not started and Theatre is not paused.");
+			Card.Buttons = { { TEXT("Solve"), EButton::Primary, /*bEnabled*/ false }, { TEXT("Close"), EButton::Normal } };
+			Card.Show([OnBack](int32) { OnBack(); });
+			return;
+		}
+	}
+
 	// 1. GPU: a hard stop below 12 GB (measured peak with Theatre open: 9.4-9.9 GB).
 	const FGpuInfo Gpu = QueryGpu();
 	if (!IsGpuBigEnough(Gpu))
@@ -480,6 +495,7 @@ void FTheatreMocapLauncher::OpenReview(const FTheatreMocapResult& Result, const 
 		.SolveSeconds(SolveSeconds)
 		.OnCloseRequested_Lambda([this]() { DeferToNextTick([this]() { CloseReview(); }); });
 	ReviewWidget = Review;
+	ReviewJobDir = Result.JobDir;
 	ReviewToken = FTheatreMocapPanelHost::Get().Push(Review, /*bBlocking*/ true);
 }
 
@@ -490,6 +506,9 @@ void FTheatreMocapLauncher::CloseReview()
 		FTheatreMocapPanelHost::Get().Remove(ReviewToken);
 		ReviewToken = 0;
 	}
+	// The solve is done once its Review closes (Export or Close): its out\ folder goes. The take never reads it.
+	FTheatreMocapJob::DeleteJobOutput(ReviewJobDir);
+	ReviewJobDir.Reset();
 }
 
 void FTheatreMocapLauncher::OpenReviewFromFolder(const FString& InTakeDir)

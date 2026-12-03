@@ -77,6 +77,8 @@ private:
 	int32 VideoToken = 0;
 	int32 SolveToken = 0;
 	int32 ReviewToken = 0;
+	/** The open Review's job folder: its out\ is deleted when Review closes (FTheatreMocapJob::DeleteJobOutput). */
+	FString ReviewJobDir;
 	TWeakPtr<class STheatreMocapReview> ReviewWidget;
 	TWeakPtr<class STheatreMocapVideoStep> VideoWidget;
 	bool bSolveFlowActive = false;

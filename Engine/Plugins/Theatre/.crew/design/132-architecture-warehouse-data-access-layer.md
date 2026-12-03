@@ -937,6 +937,12 @@ credentials (LD-16).
     T: asset dir; 18 textures in `J:/gen63/work/.../lookdev/<artist>/houdini/tex/`). A copied asset would still read J:,
     so (a) needs the asset PUBLISHER to write relative, self-contained assets; until republished, decision 9's default
     (refuse + list on add) applies. Not ruled yet: lead asked.
+    **RULED 2026-12-03 (lead): "leave those gen63 assets alone; they are what they are and shouldn't be touched. I will
+    probably retire them at some point."** My reading: the existing gen63 assets are frozen legacy, never republished,
+    rewritten or "fixed" by any tool or agent. They keep working as today (placed straight from T: by absolute path);
+    copy-on-add never applies to them: it refuses them with the list (decision 9's default, now permanent for them),
+    never a fallback that copies an asset still reading J:. The relative-paths rule binds NEW publishes only. Still open:
+    who makes the publisher write relative, self-contained assets for new publishes.
 12. **Blockout sweep authors relative local copies**, reversing the documented absolute-`T:` rule. Default: approve
     (brief decision 3 implies it; it is not marked as a lead line).
 13. **Where authority, conflicts and Theatre shot records live**: intelligence Mongo, no DSQL writes in v1 (default) vs a

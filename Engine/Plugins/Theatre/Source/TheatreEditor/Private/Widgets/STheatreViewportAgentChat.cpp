@@ -36,6 +36,7 @@
 #include "FTheatreAppStyle.h"
 #include "SlateOptMacros.h"
 #include "TheatreAgentChatShared.h"
+#include "SetDesign/TheatreDressingProposal.h"
 #include "Widgets/TheatreAgentChatLook.h"
 
 using namespace TheatreAgentChatShared;
@@ -2884,6 +2885,17 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 	{
 		BodyObj->SetStringField(TEXT("conversation_id"), ConversationId);
 	}
+	// Brief 138: an OPEN set dressing proposal in Set Design routes the turn to SetDesg's dressing mode (the host reads
+	// only context.surface). No proposal = no context, byte-identical to before. A structured `context` below wins.
+	{
+		const FString Surface = UTheatreDressingProposalService::CurrentChatSurface();
+		if (!Surface.IsEmpty())
+		{
+			const TSharedRef<FJsonObject> Context = MakeShared<FJsonObject>();
+			Context->SetStringField(TEXT("surface"), Surface);
+			BodyObj->SetObjectField(TEXT("context"), Context);
+		}
+	}
 	if (Structured.IsValid())
 	{
 		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : Structured->Values)
@@ -3008,8 +3020,7 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 
 			if (!bSuccess || !Response.IsValid())
 			{
-				WriteToHistory(ETheatreAgentChatRole::System,
-					TEXT("Request failed: no response from agent service."));
+				WriteToHistory(ETheatreAgentChatRole::System, TEXT("Request failed: no response from agent service."));
 				return;
 			}
 
@@ -3021,7 +3032,8 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 			}
 		});
 
-	Request->ProcessRequest();
+	// Sent once the sign-in token is on it, never stalling the editor; with no token it is sent without one and the line is shown.
+	SendChatRequest(Request, Cancelled, [](const FString& Reason) { WriteToHistory(ETheatreAgentChatRole::System, FormatChatTokenFailure(Reason)); });
 }
 
 // ── Clarification navigation ──────────────────────────────────────────────────

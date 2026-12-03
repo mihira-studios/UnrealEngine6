@@ -1,0 +1,12 @@
+{
+  "timeout_s": 3000,
+  "quit": true,
+  "steps": [
+    {"settle_s": 45, "timeout_s": 900, "wait_stage": true},
+    {"wait_log_ever": "mounted mode switch overlay", "timeout_s": 600},
+    {"sleep_s": 5},
+    {"py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/dressing_e2e.py"},
+    {"wait_log": "DRESSINGE2E DONE", "timeout_s": 1800},
+    {"sleep_s": 3}
+  ]
+}

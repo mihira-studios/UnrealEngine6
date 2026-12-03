@@ -3,6 +3,7 @@
 #include "TheatreMocapJob.h"
 
 #include "TheatreMocapSettings.h"
+#include "TheatreMocapUtils.h"
 #include "TheatreStatics.h"
 
 #include "Dom/JsonObject.h"
@@ -64,6 +65,28 @@ namespace TheatreMocapJob
 		return FString::Printf(TEXT("\"%s\""), *FPaths::ConvertRelativePathToFull(Path).Replace(TEXT("/"), TEXT("\\")));
 	}
 
+	/**
+	 * The install wrapper (mocap.ps1) stops with a PowerShell error before the tool runs (no current.json, a component
+	 * missing, the seed failing). Windows PowerShell prints the message, then "At <path>\mocap.ps1:<line> char:<col>":
+	 * the line before that is the reason. Empty when the log holds no such error.
+	 */
+	FString ReadWrapperError(const FString& LogPath)
+	{
+		TArray<FString> Lines;
+		if (!FFileHelper::LoadFileToStringArray(Lines, *LogPath))
+		{
+			return FString();
+		}
+		for (int32 Index = 1; Index < Lines.Num(); ++Index)
+		{
+			if (Lines[Index].StartsWith(TEXT("At ")) && Lines[Index].Contains(TEXT("mocap.ps1:")))
+			{
+				return Lines[Index - 1].TrimStartAndEnd().Left(400);
+			}
+		}
+		return FString();
+	}
+
 	TSharedPtr<FJsonObject> ReadJsonFile(const FString& Path)
 	{
 		FString Text;
@@ -96,6 +119,72 @@ FTheatreMocapJob::~FTheatreMocapJob()
 	}
 }
 
+void FTheatreMocapJob::DeleteJobOutput(const FString& InJobDir)
+{
+	if (!InJobDir.IsEmpty() && !GetDefault<UTheatreMocapSettings>()->bKeepSolveData)
+	{
+		TheatreMocap::RetireAndDeleteAsync(FPaths::Combine(InJobDir, TEXT("out")), TEXT("a solve's output"));
+	}
+}
+
+void FTheatreMocapJob::CleanUpFinishedSolves()
+{
+	if (GetDefault<UTheatreMocapSettings>()->bKeepSolveData)
+	{
+		return;
+	}
+	const FString LocalDir = GetTheatreLocalDir();
+	// Before the 2026-12-03 release, every machine that solved kept a copy of the solver project here (several GB).
+	TheatreMocap::RetireAndDeleteAsync(FPaths::Combine(LocalDir, TEXT("MocapSolver")), TEXT("the pre-release solver copy"));
+	TheatreMocap::DeleteRetiredLeftovers(LocalDir);
+
+	// A solve runs in its own process and outlives Theatre: a job whose job.json says "running" and was updated in
+	// the last two days may still be solving (this Theatre or another one), so its data and the wrapper's project stay.
+	const FDateTime Stale = FDateTime::UtcNow() - FTimespan::FromDays(2.0);
+	bool bAnyRunning = false;
+	const FString JobsDir = FPaths::Combine(LocalDir, TEXT("MocapJobs"));
+	TArray<FString> Jobs;
+	IFileManager::Get().FindFiles(Jobs, *FPaths::Combine(JobsDir, TEXT("*")), /*Files*/ false, /*Directories*/ true);
+	for (const FString& Job : Jobs)
+	{
+		const FString Dir = FPaths::Combine(JobsDir, Job);
+		TheatreMocap::DeleteRetiredLeftovers(Dir);
+		bool bRunning = false;
+		if (const TSharedPtr<FJsonObject> Record = TheatreMocapJob::ReadJsonFile(FPaths::Combine(Dir, TEXT("job.json"))))
+		{
+			FDateTime Updated;
+			bRunning = Record->GetStringField(TEXT("state")) == TEXT("running")
+				&& FDateTime::ParseIso8601(*Record->GetStringField(TEXT("updated_utc")), Updated) && Updated > Stale;
+		}
+		bAnyRunning |= bRunning;
+		if (!bRunning)
+		{
+			DeleteJobOutput(Dir);
+		}
+	}
+
+	TheatreMocap::FMocapInstall Install;
+	FString Ignored;
+	if (TheatreMocap::ResolveMocapInstall(Install, Ignored))
+	{
+		const FString WorkRoot = FPaths::GetPath(Install.WorkProjectDir);
+		TheatreMocap::DeleteRetiredLeftovers(WorkRoot);
+		if (!bAnyRunning)
+		{
+			TArray<FString> Versions;
+			IFileManager::Get().FindFiles(Versions, *FPaths::Combine(WorkRoot, TEXT("*")), /*Files*/ false, /*Directories*/ true);
+			for (const FString& Version : Versions)
+			{
+				// "<ver>.seeding-*" belongs to the wrapper (it clears its own); ".deleting-*" was handled above.
+				if (!Version.Contains(TEXT(".seeding-")) && !Version.Contains(TEXT(".deleting-")))
+				{
+					TheatreMocap::RetireAndDeleteAsync(FPaths::Combine(WorkRoot, Version), TEXT("a solver working project"));
+				}
+			}
+		}
+	}
+}
+
 FString FTheatreMocapJob::GetTheatreLocalDir()
 {
 	return FPaths::Combine(FPlatformProcess::UserSettingsDir(), TEXT("Theatre"));
@@ -106,67 +195,9 @@ FString FTheatreMocapJob::GetToolLogPath() const
 	return FPaths::Combine(OutDir, TEXT("run.log"));
 }
 
-bool FTheatreMocapJob::EnsureSolverProject(FString& OutProject, FString& OutError)
-{
-	// The solver writes Content / Saved / Intermediate (several GB of caches) into its project, so it never runs where
-	// it is kept: the project (uproject + Config + Binaries receipt) is copied to %LOCALAPPDATA% on first use. The tool
-	// edits the copy's .uproject (it adds MovieRenderPipeline), so an existing copy is never overwritten. The path
-	// must stay short (MAX_PATH: a deep scratchpad path broke the solve on 2026-11-03). Where the project is kept is a
-	// setting (outside the engine, like the tool; user decision 2026-11-11).
-	const FString SourceProject = FPaths::ConvertRelativePathToFull(GetDefault<UTheatreMocapSettings>()->SolverProject.FilePath);
-	const FString SourceDir = FPaths::GetPath(SourceProject);
-	const FString DestDir = FPaths::Combine(GetTheatreLocalDir(), TEXT("MocapSolver"));
-	OutProject = FPaths::Combine(DestDir, TEXT("MocapSolver.uproject"));
-
-	IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
-	// Binaries/Win64/UnrealEditor.target is the build receipt that tells the solver's editor which engine plugins were
-	// built; without it Unreal reads the engine's receipt, tries an unbuilt default plugin (TextureGraph) and quits at
-	// startup (2026-11-05, exit code 3). Copied even into an existing copy that lacks it.
-	auto CopyBinaries = [&]() -> bool
-	{
-		const FString DestBinaries = FPaths::Combine(DestDir, TEXT("Binaries"));
-		const FString SourceBinaries = FPaths::Combine(SourceDir, TEXT("Binaries"));
-		if (PlatformFile.DirectoryExists(*DestBinaries) || !PlatformFile.DirectoryExists(*SourceBinaries))
-		{
-			return true;
-		}
-		return PlatformFile.CopyDirectoryTree(*DestBinaries, *SourceBinaries, /*bOverwriteAllExisting*/ false);
-	};
-	if (PlatformFile.FileExists(*OutProject))
-	{
-		if (!CopyBinaries())
-		{
-			OutError = FString::Printf(TEXT("could not copy the solver project's Binaries to %s"), *DestDir);
-			return false;
-		}
-		return true;
-	}
-	if (!PlatformFile.FileExists(*SourceProject))
-	{
-		OutError = FString::Printf(TEXT("the MocapSolver project was not found at '%s'. Set it in Editor Preferences > Plugins > Theatre Mocap."), *SourceProject);
-		return false;
-	}
-	if (!PlatformFile.CreateDirectoryTree(*DestDir)
-		|| !PlatformFile.CopyFile(*OutProject, *SourceProject)
-		|| !PlatformFile.CopyDirectoryTree(*FPaths::Combine(DestDir, TEXT("Config")), *FPaths::Combine(SourceDir, TEXT("Config")), /*bOverwriteAllExisting*/ false)
-		|| !CopyBinaries())
-	{
-		OutError = FString::Printf(TEXT("could not copy the solver project to %s"), *DestDir);
-		return false;
-	}
-	UE_LOG(LogTheatreMocap, Display, TEXT("Copied the solver project %s -> %s"), *SourceDir, *DestDir);
-	return true;
-}
-
 bool FTheatreMocapJob::Start(FString& OutError)
 {
 	const UTheatreMocapSettings* Settings = GetDefault<UTheatreMocapSettings>();
-	const FString ToolExe = FPaths::ConvertRelativePathToFull(Settings->ToolExe.FilePath);
-	if (ToolExe.IsEmpty() || !FPaths::FileExists(ToolExe))
-	{
-		OutError = FString::Printf(TEXT("mocap-to-metahuman.exe was not found at '%s'. Set it in Editor Preferences > Plugins > Theatre Mocap."), *ToolExe);
-		return false;
-	}
 	if (!FPaths::FileExists(Spec.VideoPath))
 	{
 		OutError = FString::Printf(TEXT("the video is missing: %s"), *Spec.VideoPath);
@@ -177,7 +208,10 @@ bool FTheatreMocapJob::Start(FString& OutError)
 		OutError = FString::Printf(TEXT("one or two performers only (asked for %d)"), Spec.People);
 		return false;
 	}
-	if (!EnsureSolverProject(SolverProject, OutError))
+	// Release 2026-12-03: the install's mocap.cmd picks the active engine, tool and model weights, and seeds and
+	// solves in its own writable project. Theatre no longer copies a project or names an engine.
+	TheatreMocap::FMocapInstall Install;
+	if (!TheatreMocap::ResolveMocapInstall(Install, OutError))
 	{
 		return false;
 	}
@@ -193,19 +227,17 @@ bool FTheatreMocapJob::Start(FString& OutError)
 
 	// The solver editor's log. An older file is skipped: Unreal renames it to a -backup- copy when the editor starts,
 	// and the new, shorter file is then read from its start (ReadNewLines).
-	SolverLogPath = FPaths::Combine(FPaths::GetPath(SolverProject), TEXT("Saved/Logs/MocapSolver_mocap.log"));
+	// The wrapper's project is <root>/projects/MocapSolver/<solver version> (mocap.ps1); that rule is duplicated here.
+	SolverLogPath = FPaths::Combine(Install.WorkProjectDir, TEXT("Saved/Logs/MocapSolver_mocap.log"));
+	WorkProjectDir = Install.WorkProjectDir;
 	SolverLogOffset = IFileManager::Get().FileSize(*SolverLogPath);
 	SolverLogOffset = FMath::Max<int64>(SolverLogOffset, 0);
 
-	// Theatre's own engine: the root that holds Engine/ (the tool takes the install root, not Engine/).
-	FString EngineRoot = FPaths::ConvertRelativePathToFull(FPaths::RootDir());
-	EngineRoot.RemoveFromEnd(TEXT("/"));
-
+	// --engine and --project come from the wrapper (never passed here: a later one on the command line would win).
 	// Body only (--no-face), USD only (--no-fbx; the take is saved inside the shot as USD, user rule 2026-11-03), no
 	// per-take Unreal project (--take-project off). Never --extra-projects: one solve at a time (decision 2026-11-04).
-	FString Args = FString::Printf(TEXT("%s --out %s --engine %s --project %s --no-fbx --take-project off --no-face --people %d"),
-		*TheatreMocapJob::Quote(Spec.VideoPath), *TheatreMocapJob::Quote(OutDir), *TheatreMocapJob::Quote(EngineRoot),
-		*TheatreMocapJob::Quote(SolverProject), Spec.People);
+	FString Args = FString::Printf(TEXT("%s --out %s --no-fbx --take-project off --no-face --people %d"),
+		*TheatreMocapJob::Quote(Spec.VideoPath), *TheatreMocapJob::Quote(OutDir), Spec.People);
 	if (Spec.InSeconds >= 0.0)
 	{
 		Args += FString::Printf(TEXT(" --start %.3f"), Spec.InSeconds);
@@ -219,19 +251,19 @@ bool FTheatreMocapJob::Start(FString& OutError)
 		Args += FString::Printf(TEXT(" --comfy \"%s\""), *Settings->TrackingServerUrl);
 	}
 
-	UE_LOG(LogTheatreMocap, Display, TEXT("Mocap job %s: \"%s\" %s"), *JobName, *ToolExe, *Args);
+	UE_LOG(LogTheatreMocap, Display, TEXT("Mocap job %s: \"%s\" %s"), *JobName, *Install.MocapCmd, *Args);
 
 	// The tool writes no log file of its own: its progress lines go to the console. They are redirected into run.log in
 	// the job folder through cmd.exe (a file, not a pipe, so the log keeps growing if Theatre goes away), with Python
 	// unbuffered so each line lands as it is printed. Detached: the solve runs in its own process.
 	FPlatformMisc::SetEnvironmentVar(TEXT("PYTHONUNBUFFERED"), TEXT("1"));
 	const FString CmdLine = FString::Printf(TEXT("/S /C \"%s %s > %s 2>&1\""),
-		*TheatreMocapJob::Quote(ToolExe), *Args, *TheatreMocapJob::Quote(GetToolLogPath()));
+		*TheatreMocapJob::Quote(Install.MocapCmd), *Args, *TheatreMocapJob::Quote(GetToolLogPath()));
 	ToolProcess = FPlatformProcess::CreateProc(TEXT("cmd.exe"), *CmdLine, /*bLaunchDetached*/ true, /*bLaunchHidden*/ true,
 		/*bLaunchReallyHidden*/ true, &ToolPid, /*PriorityModifier*/ 0, /*OptionalWorkingDirectory*/ *OutDir, /*PipeWriteChild*/ nullptr);
 	if (!ToolProcess.IsValid())
 	{
-		OutError = FString::Printf(TEXT("could not start '%s'"), *ToolExe);
+		OutError = FString::Printf(TEXT("could not start '%s'"), *Install.MocapCmd);
 		return false;
 	}
 
@@ -660,6 +692,10 @@ void FTheatreMocapJob::OnToolExited()
 	}
 	if (ExitCode != 0)
 	{
+		if (ToolFailure.IsEmpty())
+		{
+			ToolFailure = TheatreMocapJob::ReadWrapperError(GetToolLogPath());
+		}
 		Finish(ETheatreMocapJobState::Failed, ToolFailure.IsEmpty()
 			? FString::Printf(TEXT("the solver stopped (exit code %d); see the log"), ExitCode)
 			: ToolFailure);
@@ -753,6 +789,22 @@ void FTheatreMocapJob::Finish(ETheatreMocapJobState InState, const FString& InEr
 	Result.Stage = Progress.Stage;
 	Result.Error = InError;
 	WriteJobJson();
+
+	// The solve is done: delete its data unless the user keeps it. The solver editor's log is copied next to run.log
+	// first (support), then the wrapper's working project goes (the next solve re-seeds it, 16 MB). out\ stays for a
+	// successful solve until Review closes (two-performer Review plays the tracking crops from it).
+	if (!GetDefault<UTheatreMocapSettings>()->bKeepSolveData)
+	{
+		if (FPaths::FileExists(SolverLogPath))
+		{
+			IFileManager::Get().Copy(*FPaths::Combine(JobDir, TEXT("solver.log")), *SolverLogPath, /*Replace*/ true, /*EvenIfReadOnly*/ true, /*Attributes*/ false, nullptr, FILEREAD_AllowWrite, FILEWRITE_AllowRead);
+		}
+		TheatreMocap::RetireAndDeleteAsync(WorkProjectDir, TEXT("the solver's working project"));
+		if (InState != ETheatreMocapJobState::Succeeded)
+		{
+			DeleteJobOutput(JobDir);
+		}
+	}
 
 	UE_LOG(LogTheatreMocap, Display, TEXT("Mocap job %s at %s after %.0f s%s%s"), TheatreMocapJob::StateName(InState),
 		TheatreMocapJob::StageName(Progress.Stage), Progress.ElapsedSeconds, InError.IsEmpty() ? TEXT("") : TEXT(": "), *InError);

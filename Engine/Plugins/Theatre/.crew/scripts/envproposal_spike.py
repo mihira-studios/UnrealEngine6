@@ -6,6 +6,12 @@ Run in the Theatre editor, Set Design, on a scene that has a stage (format 3, wr
 
 Optional argument `noswitch` skips check 5 (the Set -> Shot -> Set Design round trip; see "Check 5 writes" below).
 
+Check 3 (reworded 2026-11-30, lead): "a proposal leaves nothing an ordinary placement would not", as a MEASURED A/B. Run
+the spike with `ordinary` FIRST, in its own fresh editor session (plan_envspike_s0_ordinary.json): it places the same new
+kit asset at the same prim path in MASTER, in memory (Theatre autosave suppressed), measures the dirty /Game packages + USD
+prompt rows, discards it with master.Reload() and writes envproposal_spike_ordinary_result.json. Then the normal run (fresh
+session again: the asset cache is per session, so both sides start empty) compares its attach / after-detach deltas to it.
+
 UNATTENDED: the line returns at once and the spike runs on Slate ticks (about a minute; longer if the catalog sample is
 heavy). Do not touch the editor until the log prints "ENVSPIKE VERDICT". It prints a PASS / FAIL table and writes
 envproposal_spike_result.json next to this file.
@@ -18,6 +24,9 @@ WHAT IT DOES (doc 137 section 3, option A):
        envspike_kit      def Xform, payload = the blockout kit cube IN PLACE, absolute path (stands in for a T: asset)
        envspike_draft    def Xform, payload = a copy of the kit cube in the work area, RELATIVE path (a Generate-It draft)
        envspike_catalog  def Xform, payload = the first real catalog prop master already payloads (absolute; optional)
+       envspike_newasset def Xform, payload = a blockout kit item the scene does NOT use (absolute, straight from the
+                         plugin kit; item 5b): check 1n proves its mesh is new to /Game; 3n / 4n answer which /Game
+                         packages it makes, whether Save All would write them, the USD prompt rows, and after detach.
      and sublayers it at index 0 of the stage's SESSION layer. Waits for the stage actor to generate components, reports
      component class, materials (real vs override / ghost / engine default), mesh + material packages, bounds.
   2. Saving: the sequence's unsaved-layer set (a Python mirror of CollectUnsavedSequenceLayers, TheatreStatics.cpp:414)
@@ -64,7 +73,7 @@ PY_API = os.environ.get("THEATRE_PY_API", r"C:\dev\python")
 if PY_API not in sys.path:
     sys.path.append(PY_API)
 
-from pxr import Sdf, UsdGeom, UsdUtils  # noqa: E402
+from pxr import Sdf, Usd, UsdGeom, UsdUtils  # noqa: E402
 from scripts.theatre_dispatch import theatre_dispatch  # noqa: E402
 from theatre_py.python.utils import ue_bridge  # noqa: E402
 from theatre_py.python.utils import write_guard  # noqa: E402
@@ -82,13 +91,28 @@ SPIKE_FILE = "spike_proposal.usda"
 DRAFT_DIR = "spike_draft_cube"
 PREFIX = "envspike_"
 # UE world cm. Spaced 3 m apart so the three are told apart in the viewport; their position is irrelevant to the checks.
-LOCATIONS = {"kit": (0.0, 0.0, 0.0), "draft": (300.0, 0.0, 0.0), "catalog": (600.0, 0.0, 0.0)}
+LOCATIONS = {"kit": (0.0, 0.0, 0.0), "draft": (300.0, 0.0, 0.0), "catalog": (600.0, 0.0, 0.0),
+             "newasset": (-300.0, 0.0, 0.0)}
+# Role "newasset" (2026-11-30, item 5b): a blockout kit item whose mesh is NOT yet placed anywhere in the scene, payloaded
+# DIRECTLY from the plugin's kit folder (no ensure_dprim, nothing copied into the project tree), so the proposal brings in a
+# mesh the asset cache has never made. The cube is excluded (SM_block_1 is already cached). First candidate not in use wins;
+# the run then PROVES it was new (its mesh package absent from the pre-attach /Game registry + dirty list).
+NEW_ASSET_CANDIDATES = ("torus", "frustumrect", "tube", "hemisphere", "arch", "wedge", "cone", "frame", "slab", "sphere",
+                        "cylinder", "plane")
+KIT_ROOT = os.path.join(PLUGIN_ROOT, "Content", "BlockoutKit")
 
 WAIT_GENERATE_S = 120.0
 WAIT_GONE_S = 60.0
 WAIT_MODE_S = 45.0
 SETTLE_TICKS = 30
 NO_SWITCH = "noswitch" in [a.lower() for a in sys.argv[1:]]
+# `ordinary` (2026-11-30, reworded check 3): run ONLY the A side of check 3's A/B - an ORDINARY placement of the same new kit
+# asset, at the same prim path, authored in MASTER (the Set Design edit target) in memory, never saved: measured, then
+# discarded with master.Reload(). Needs a fresh editor session (an empty asset cache, like the proposal run's) and a master
+# with no unsaved work. Writes ORDINARY_RESULT_PATH, which the proposal run's check 3 reads.
+ORDINARY = "ordinary" in [a.lower() for a in sys.argv[1:]]
+ORDINARY_RESULT_PATH = os.path.join(HERE, "envproposal_spike_ordinary_result.json")
+ORDINARY_MAX_AGE_S = 24 * 3600.0
 _RUN_FLAG = "_theatre_envproposal_spike_running"
 
 
@@ -204,6 +228,174 @@ def dirty_packages():
     except Exception as exc:  # noqa: BLE001 - reported, never fatal
         out["error"] = repr(exc)
     return out
+
+
+LAYER_SAVED_COMMENT = "unreal:layerSaved"     # UnrealIdentifiers::LayerSavedComment
+
+
+def usd_presave_rows_stock(stage):
+    """The USD stage editor's save-prompt rows BEFORE item 5: every dirty used layer without the saved-comment marker."""
+    return [lyr.identifier for lyr in stage.GetUsedLayers() if lyr.dirty and lyr.comment != LAYER_SAVED_COMMENT]
+
+
+def usd_presave_rows_revised(stage):
+    """Mirror of UE::UsdStageEditorModule::SaveRows::ShouldOfferLayerForSave (THEATRE edit, lead ruling 2026-11-30): the
+    stock rule, minus the stage's session layer when it is anonymous."""
+    session = stage.GetSessionLayer()
+    return [lyr.identifier for lyr in stage.GetUsedLayers()
+            if lyr.dirty and lyr.comment != LAYER_SAVED_COMMENT
+            and not (session and lyr.identifier == session.identifier and lyr.anonymous)]
+
+
+def existing_placement_packages(stage_actor):
+    """Mesh + material packages of every primitive component the stage actor (and actors attached under it) generated
+    for the placements already on the stage. Read-only."""
+    actors = [stage_actor]
+    try:
+        actors += list(stage_actor.get_attached_actors(True))
+    except Exception:  # noqa: BLE001 - older API: the stage actor's own components only
+        pass
+    out = set()
+    for actor in actors:
+        for c in actor.get_components_by_class(unreal.PrimitiveComponent):
+            try:
+                for i in range(c.get_num_materials()):
+                    m = c.get_material(i)
+                    if m:
+                        out.add(m.get_outermost().get_name())
+            except Exception:  # noqa: BLE001
+                pass
+            if isinstance(c, unreal.StaticMeshComponent):
+                mesh = c.get_editor_property("static_mesh")
+                if mesh:
+                    out.add(mesh.get_outermost().get_name())
+    return sorted(out)
+
+
+def existing_placement_mesh_paths(stage_actor):
+    """Object paths of every static mesh the existing placements use (preflight). With a TRANSIENT asset cache (Theatre
+    since 2026-11-30) every mesh shares the package /Engine/Transient, so novelty is judged by object, not package."""
+    actors = [stage_actor]
+    try:
+        actors += list(stage_actor.get_attached_actors(True))
+    except Exception:  # noqa: BLE001
+        pass
+    out = set()
+    for actor in actors:
+        for c in actor.get_components_by_class(unreal.StaticMeshComponent):
+            mesh = c.get_editor_property("static_mesh")
+            if mesh:
+                out.add(mesh.get_path_name())
+    return out
+
+
+def package_root(p):
+    return "/".join(p.split("/")[:3])
+
+
+TRANSIENT_PACKAGE = "/Engine/Transient"
+
+
+def game_registry_packages():
+    """Every /Game package the asset registry knows, IN-MEMORY ones included (UUsdAssetCache3 calls
+    FAssetRegistryModule::AssetCreated for what it makes). Read-only."""
+    try:
+        ar = unreal.AssetRegistryHelpers.get_asset_registry()
+        data = ar.get_assets_by_path("/Game", recursive=True, include_only_on_disk_assets=False)
+        return sorted({str(a.package_name) for a in data})
+    except Exception as exc:  # noqa: BLE001 - reported
+        return [f"<error {exc!r}>"]
+
+
+def asset_cache_info(stage_actor):
+    """The stage actor's UUsdAssetCache3: where it lives and whether it is transient (USDAssetCache3.cpp:1479
+    IsTransientCache = outermost is the transient package; :510-537 a NON-transient cache in the editor creates each asset
+    in its own standalone /Game package, RF_Transient cleared, and :574-586 marks that package dirty)."""
+    try:
+        cache = stage_actor.get_editor_property("asset_cache")
+    except Exception as exc:  # noqa: BLE001
+        return {"error": repr(exc)}
+    if cache is None:
+        return {"cache": None}
+    out = {"cache": cache.get_path_name(), "package": cache.get_outermost().get_name()}
+    out["transient_cache"] = out["package"] == TRANSIENT_PACKAGE
+    for prop in ("asset_directory", "clean_up_unreferenced_assets", "only_handle_assets_within_asset_directory"):
+        try:
+            v = cache.get_editor_property(prop)
+            out[prop] = str(v.path) if prop == "asset_directory" else bool(v)
+        except Exception as exc:  # noqa: BLE001
+            out[prop] = f"<unreadable {exc!r}>"
+    out["cache_package_on_disk"] = package_on_disk(out["package"])
+    return out
+
+
+def content_dir():
+    """The folder /Game resolves to. Theatre.exe REMOUNTS /Game onto the show project's Content (TheatreEditorRun.cpp,
+    "B1": -showprojectpath=<.uproject or dir>, else <PackagesRoot>/<MVL_PROJECT>/Content), so project_content_dir() (the
+    shell's own, empty Content) is wrong there. Mirrors the launcher's rule; falls back to project_content_dir()."""
+    cmd = unreal.SystemLibrary.get_command_line()
+    low = cmd.lower()
+    i = low.find("-showprojectpath=")
+    if i >= 0:
+        rest = cmd[i + len("-showprojectpath="):].strip()
+        arg = rest[1:].split('"', 1)[0] if rest.startswith('"') else rest.split(" ", 1)[0]
+        proj_dir = os.path.dirname(arg) if arg.lower().endswith(".uproject") else arg
+        return slash(os.path.join(proj_dir, "Content"))
+    return slash(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_content_dir()))
+
+
+def package_on_disk(pkg):
+    """Is there a .uasset / .umap for this /Game package in the project content folder? (/Game only.)"""
+    if not pkg.startswith("/Game/"):
+        return None
+    base = os.path.join(content_dir(), pkg[len("/Game/"):])
+    return os.path.isfile(base + ".uasset") or os.path.isfile(base + ".umap")
+
+
+def kit_items_in_use(stage, seq_dir):
+    """{kit item name: [where]} for every kit item the scene already uses: a composition dependency of any used layer
+    under the item's kit folder or a project dprim copy (dprims/{name}/), or a mention of either in any .usda file of the
+    sequence folder (shot layers / unloaded payloads that GetUsedLayers does not open). Read-only."""
+    found = {}
+    names = [n for n in NEW_ASSET_CANDIDATES + ("cube",)]
+
+    def note(text, where):
+        t = text.replace("\\", "/").lower()
+        for n in names:
+            if f"blockoutkit/props/{n}/" in t or f"/dprims/{n}/" in t:
+                found.setdefault(n, []).append(where)
+    for lyr in stage.GetUsedLayers():
+        if lyr.realPath:
+            note(lyr.realPath, lyr.realPath)
+        try:
+            for d in lyr.GetCompositionAssetDependencies():
+                note(lyr.ComputeAbsolutePath(d), f"{lyr.identifier} -> {d}")
+        except Exception:  # noqa: BLE001
+            pass
+    for dirpath, _dirs, files in os.walk(seq_dir):
+        for f in files:
+            if f.lower().endswith(".usda"):
+                full = os.path.join(dirpath, f)
+                try:
+                    with open(full, "r", encoding="utf-8", errors="replace") as fh:
+                        note(fh.read(), slash(full))
+                except OSError:
+                    pass
+    return {k: sorted(set(v))[:5] for k, v in found.items()}
+
+
+def object_facts(path_name):
+    """Where a generated asset lives: outer, package, transient package or not, on disk or not."""
+    try:
+        obj = unreal.find_object(None, path_name)
+    except Exception:  # noqa: BLE001
+        obj = None
+    if obj is None:
+        return {"exists": False}
+    pkg = obj.get_outermost().get_name()
+    outer = obj.get_outer()
+    return {"exists": True, "class": obj.get_class().get_name(), "outer": outer.get_path_name() if outer else None,
+            "package": pkg, "in_transient_package": pkg == TRANSIENT_PACKAGE, "package_on_disk": package_on_disk(pkg)}
 
 
 def all_actors():
@@ -417,6 +609,22 @@ class Spike:
             raise RuntimeError(f"no blockout kit cube at {KIT_CUBE_DIR}")
 
         self.prims = {"kit": f"/world/{scope}/prp/{PREFIX}kit", "draft": f"/world/{scope}/prp/{PREFIX}draft"}
+        # Role "newasset": the first candidate kit item the scene does not use anywhere (see NEW_ASSET_CANDIDATES).
+        in_use = kit_items_in_use(stage, self.seq_dir)
+        self.new_item = None
+        for name in NEW_ASSET_CANDIDATES:
+            if name not in in_use and os.path.isfile(os.path.join(KIT_ROOT, "props", name, f"{name}.usda")):
+                self.new_item = name
+                break
+        if self.new_item is None:
+            raise RuntimeError(f"every candidate kit item is already used by the scene ({sorted(in_use)})")
+        self.prims["newasset"] = f"/world/{scope}/prp/{PREFIX}newasset"
+        self.res["new_asset_selection"] = {"item": self.new_item,
+                                           "usda": slash(os.path.join(KIT_ROOT, "props", self.new_item,
+                                                                      f"{self.new_item}.usda")),
+                                           "kit_items_in_use": in_use,
+                                           "rule": "first of NEW_ASSET_CANDIDATES with no dependency / mention in the "
+                                                   "scene; payloaded straight from the plugin kit (no ensure_dprim, no copy)"}
         catalog = self.find_catalog_payload(master, scope, proj_root)
         if catalog:
             self.prims["catalog"] = f"/world/{scope}/prp/{PREFIX}catalog"
@@ -444,6 +652,17 @@ class Spike:
         self.et_dirty0 = et.dirty
         self.packages0 = dirty_packages()
         self.actor_count0 = len(all_actors())
+        # Check 3's asset baseline when 1c has no catalog sample (2026-11-30, item 5): the mesh / material packages of the
+        # placements that existed BEFORE anything was attached, i.e. how an existing placement is cached.
+        self.placement_packages0 = existing_placement_packages(self.actor)
+        self.placement_meshes0 = existing_placement_mesh_paths(self.actor)
+        # Check 3's revised USD rule (the engine hook after item 5): rows a level save would offer before the attach.
+        self.usd_rows_revised0 = usd_presave_rows_revised(stage)
+        # Role "newasset": what /Game held before the attach, and the asset cache the stage actor writes into.
+        self.registry0 = set(game_registry_packages())
+        self.cache_info0 = asset_cache_info(self.actor)
+        self.res["asset_cache"] = self.cache_info0
+        self.res["content_dir"] = content_dir()
         self.snapshot("0_start")
         self.res["baseline"] = {"unsaved_sequence_layers": self.unsaved0, "edit_target_dirty": self.et_dirty0,
                                 "has_unsaved_stage_changes": has_unsaved_stage_changes(stage),
@@ -454,6 +673,9 @@ class Spike:
         self.check("PRE", status, f"{seq} scope {scope}, format {fmt}, Set Design, writable; "
                                   f"{len(self.unsaved0)} unsaved sequence layer(s) at start; "
                                   f"catalog sample: {catalog['asset'] if catalog else 'none found'}")
+        if ORDINARY and (self.unsaved0 or self.et_dirty0 or Sdf.Layer.Find(self.master_path).dirty):
+            raise RuntimeError(f"`ordinary` needs a master with no unsaved work (its revert is master.Reload(), which would "
+                               f"discard it): unsaved {self.unsaved0 or 'edit target / master dirty'} - Save, then re-run")
         if self.unsaved0 or self.et_dirty0:
             warn(f"the scene has unsaved work ({self.unsaved0 or 'edit target'}); the save test (check 2) will be "
                  "SKIPPED. Press Save, then re-run for a complete answer.")
@@ -509,6 +731,8 @@ class Spike:
 
         slots = slot("kit", slash(os.path.join(KIT_CUBE_DIR, "cube.usda")), "/cube")
         slots += slot("draft", f"./{DRAFT_DIR}/cube.usda", "/cube")
+        slots += slot("newasset", slash(os.path.join(KIT_ROOT, "props", self.new_item, f"{self.new_item}.usda")),
+                      f"/{self.new_item}")
         if self.catalog:
             slots += slot("catalog", self.catalog["asset"], self.catalog["prim_path"])
         text = ("#usda 1.0\n(\n"
@@ -617,6 +841,29 @@ class Spike:
         else:
             self.check("1c", "SKIP", "no catalog (T:) prop payload found in master to sample")
 
+        # Role "newasset": generated like the others AND its mesh really is new (not in /Game before the attach).
+        nr = per_role["newasset"]
+        new_mesh_pkgs = sorted({c.get("mesh_package") for c in nr["components"] if c.get("mesh_package")})
+        dirty0 = set(self.packages0["content"])
+        preexisting = [p for p in new_mesh_pkgs if p != TRANSIENT_PACKAGE and (p in self.registry0 or p in dirty0)]
+        # Transient cache: the package is always /Engine/Transient, so judge the MESH OBJECT against the preflight ones.
+        new_mesh_objs = sorted({c.get("mesh") for c in nr["components"] if c.get("mesh")})
+        preexisting += [m for m in new_mesh_objs if m.startswith(TRANSIENT_PACKAGE + ".") and m in self.placement_meshes0]
+        self.new_asset_exercised = bool(new_mesh_pkgs) and not preexisting
+        if not role_ok("newasset"):
+            st1n = "FAIL"
+        elif not self.new_asset_exercised:
+            st1n = "INCOMPLETE"
+        else:
+            st1n = "PASS"
+        self.check("1n", st1n,
+                   f"new-asset role (kit '{self.new_item}', payloaded from the plugin kit): {role_line('newasset')}; "
+                   f"{nr['materials_reason']}; mesh package(s) {new_mesh_pkgs or 'none'} -> "
+                   + ("NEW (absent from /Game and from the existing placements before the attach)" if self.new_asset_exercised
+                      else f"NOT new: already there before the attach {preexisting}" if preexisting else "no mesh"),
+                   mesh_packages=new_mesh_pkgs, preexisting_before_attach=preexisting,
+                   new_asset_exercised=self.new_asset_exercised)
+
         # ---------------- 2. saving
         stage = self.stage()
         unsaved1 = unsaved_sequence_layers(stage)
@@ -689,10 +936,53 @@ class Spike:
         usd_presave_rows = [{"layer": lyr.identifier, "anonymous": lyr.anonymous, "comment": lyr.comment}
                             for lyr in stage.GetUsedLayers() if lyr.dirty]
         lvl_ok = not new_content and not persistent_owners and not persistent_assets
-        self.check("3", "PASS" if lvl_ok else "FAIL",
-                   f"new dirty maps {new_maps or 'none'}, new dirty content {new_content or 'none'}; generated owners "
+
+        # REVISED predicate (2026-11-30, item 5). Reported NEXT TO the original, never instead of it.
+        #  (i) the USD rows the engine hook now offers (stock rule minus the anonymous session layer) must be no more than
+        #      before the attach: a proposal must not make a level save prompt for anything.
+        #  (ii) asset baseline: 1c's catalog sample when there is one, else the packages of the placements that existed
+        #      before the attach (preflight) - the comment's "how an EXISTING placement is cached".
+        usd_rows_stock = usd_presave_rows_stock(stage)
+        usd_rows_revised = usd_presave_rows_revised(stage)
+        usd_rows_revised_new = sorted(set(usd_rows_revised) - set(self.usd_rows_revised0))
+        if baseline_roots:
+            baseline_source = "1c catalog sample"
+            baseline_roots_rev = set(baseline_roots)
+        else:
+            baseline_source = "pre-attach placements (stage actor's generated components at preflight)"
+            baseline_roots_rev = {package_root(p) for p in self.placement_packages0 if p.startswith("/Game")}
+        persistent_assets_rev = [p for p in asset_packages if p.startswith("/Game") and package_root(p) not in baseline_roots_rev]
+        lvl_ok_rev = not new_content and not persistent_owners and not persistent_assets_rev and not usd_rows_revised_new
+        # (iv) would a Save All write any package the proposal generated? = is it dirty now (and was it before?).
+        dirty_now = set(packages1["content"])
+        dirty_before = set(self.packages0["content"])
+        save_all = {p: {"dirty_now": p in dirty_now, "dirty_before_attach": p in dirty_before} for p in asset_packages}
+        save_all_new = [p for p, s in save_all.items() if s["dirty_now"] and not s["dirty_before_attach"]]
+        self.res["check3_original_vs_revised"] = {
+            "original": {"status": "PASS" if lvl_ok else "FAIL", "persistent_assets": persistent_assets,
+                         "baseline_roots": sorted(baseline_roots), "usd_rows_in_predicate": False},
+            "revised": {"status": "PASS" if lvl_ok_rev else "FAIL", "persistent_assets": persistent_assets_rev,
+                        "baseline_source": baseline_source, "baseline_roots": sorted(baseline_roots_rev),
+                        "baseline_placement_packages": len(self.placement_packages0),
+                        "usd_rows_stock_rule": usd_rows_stock, "usd_rows_revised_rule": usd_rows_revised,
+                        "usd_rows_revised_rule_before_attach": self.usd_rows_revised0,
+                        "usd_rows_revised_rule_new": usd_rows_revised_new},
+            "save_all": {"proposal_packages": save_all, "proposal_packages_newly_dirty": save_all_new,
+                         "new_dirty_content": new_content}}
+        self.res["check3_revised_status"] = "PASS" if lvl_ok_rev else "FAIL"
+        # Superseded 2026-11-30 (lead: check 3 = "a proposal leaves nothing an ordinary placement would not", measured
+        # A/B - the row "3" emitted after 4n). Kept as INFO evidence: the original and the first revised predicate.
+        self.attach_delta = {"new_dirty_content": new_content, "new_dirty_maps": new_maps,
+                             "usd_rows_revised_new": usd_rows_revised_new, "owners_saved_with_level": persistent_owners,
+                             "dirty_content_total": len(packages1["content"])}
+        self.check("3x", "INFO",
+                   f"(superseded predicates: original {'PASS' if lvl_ok else 'FAIL'}) new dirty maps {new_maps or 'none'}, new dirty content {new_content or 'none'}; generated owners "
                    f"saved with the level: {persistent_owners or 'none'}; generated asset packages {asset_packages}; "
-                   f"USD PreSaveWorld would visit {len(usd_presave_rows)} dirty layer(s)",
+                   f"USD PreSaveWorld would visit {len(usd_presave_rows)} dirty layer(s) | REVISED "
+                   f"{'PASS' if lvl_ok_rev else 'FAIL'}: hook rows now {usd_rows_revised or 'none'} (new "
+                   f"{usd_rows_revised_new or 'none'}, stock rule {len(usd_rows_stock)}); asset baseline "
+                   f"[{baseline_source}] {sorted(baseline_roots_rev) or 'none'} -> outside it "
+                   f"{persistent_assets_rev or 'none'}; Save All would write proposal packages {save_all_new or 'none'}",
                    dirty_packages_after_attach=packages1, new_dirty_maps=new_maps, new_dirty_content=new_content,
                    generated_owners_saved_with_level=owners, generated_asset_packages=asset_packages,
                    usd_presave_world_dirty_layers=usd_presave_rows,
@@ -701,10 +991,60 @@ class Spike:
                    theatre_autosave="Theatre autosave = UTheatreStatics::SaveStage (TheatreEditor.cpp:650-671), "
                                     "fires only when HasUnsavedStageChanges - covered by check 2")
 
+        # ---------------- 3n. the NEW asset: (a) packages, (b) would Save All write them, (c) USD save prompt rows
+        registry1 = set(game_registry_packages())
+        new_registry = sorted(registry1 - self.registry0)
+        self.new_role_objects = {}
+        for c in per_role["newasset"]["components"]:
+            if c.get("mesh"):
+                self.new_role_objects[c["mesh"]] = c["mesh_package"]
+            for m in (c.get("materials") or []):
+                if m:
+                    self.new_role_objects[m["path"]] = m["package"]
+        facts = {}
+        for path, pkg in sorted(self.new_role_objects.items()):
+            f = object_facts(path)
+            f.update({"in_game_before_attach": pkg in self.registry0 or pkg in dirty_before,
+                      "dirty_before_attach": pkg in dirty_before, "dirty_now": pkg in dirty_now,
+                      "save_all_would_write": pkg in dirty_now,
+                      "new_dirty_content": pkg in dirty_now and pkg not in dirty_before})
+            facts[path] = f
+        new_dirty_from_new_asset = sorted({self.new_role_objects[p] for p in facts if facts[p].get("new_dirty_content")})
+        cache_now = asset_cache_info(self.actor)
+        cache_pkg = cache_now.get("package")
+        self.res["new_asset"] = {
+            "item": self.new_item, "exercised": self.new_asset_exercised,
+            "a_packages": facts, "a_new_game_registry_packages_since_attach": new_registry,
+            "b_save_all": {"rule": "FEditorFileUtils::SaveDirtyPackages(content) writes exactly "
+                                   "GetDirtyContentPackages (FileHelpers.cpp:5733-5760: root, non-transient-package, "
+                                   "non-RF_Transient dirty packages) = EditorLoadingAndSavingUtils.get_dirty_content_packages",
+                           "would_write_new_asset_packages": sorted({self.new_role_objects[p] for p in facts
+                                                                     if facts[p].get("save_all_would_write")}),
+                           "of_which_newly_dirty": new_dirty_from_new_asset,
+                           "asset_cache": cache_now,
+                           "asset_cache_package_dirty": cache_pkg in dirty_now if cache_pkg else None,
+                           "asset_cache_package_dirty_before_attach": cache_pkg in dirty_before if cache_pkg else None,
+                           "performed_real_save_all": False},
+            "c_usd_prompt": {"revised_rule_rows_with_proposal": usd_rows_revised,
+                             "revised_rule_rows_new": usd_rows_revised_new, "stock_rule_rows": usd_rows_stock,
+                             "real_presave_world_triggered": False,
+                             "why_not": "PreSaveWorldWithContext is only broadcast by a real world save (not callable from "
+                                        "Python); the editor world is /Temp/Untitled_1, so a save would write a new .umap "
+                                        "into /Game and re-home the stage actor - not done. Rows = the Python mirror of "
+                                        "SaveRows::ShouldOfferLayerForSave over the same stage's used layers"}}
+        self.check("3n", "INFO" if self.new_asset_exercised else "INCOMPLETE",
+                   f"new asset '{self.new_item}': packages {sorted(set(self.new_role_objects.values())) or 'none'}; "
+                   f"NEW dirty /Game content from it {new_dirty_from_new_asset or 'none'}; Save All would write "
+                   f"{self.res['new_asset']['b_save_all']['would_write_new_asset_packages'] or 'none'}; asset cache "
+                   f"{cache_pkg} transient={cache_now.get('transient_cache')}; USD prompt rows (revised rule) "
+                   f"{len(usd_rows_revised)} (new {len(usd_rows_revised_new)})")
+
         # ---------------- 4. detaching
         stage = self.stage()
+        t_detach = time.monotonic()
         self.detach(stage)
         gone = yield from self.wait_until(self.none_generated, WAIT_GONE_S)
+        self.res["detach_seconds"] = round(time.monotonic() - t_detach, 2)
         yield from self.wait_ticks(5)
         stage = self.stage()
         actors = all_actors()
@@ -721,6 +1061,34 @@ class Spike:
                    f"{unsaved4 == self.unsaved0}; session layer dirty {self.session_dirty0} -> {session.dirty} (INFO)",
                    unsaved_after_detach=unsaved4, session_sublayers_after=list(session.subLayerPaths),
                    session_dirty_before=self.session_dirty0, session_dirty_after=session.dirty)
+
+        # ---------------- 4n. (d) after detach: does the new asset's package stay dirty (a later Save All would write it)?
+        yield from self.wait_ticks(10)            # let any delayed cache cleanup / AsyncTask MarkPackageDirty run
+        packages4 = dirty_packages()
+        dirty4 = set(packages4["content"])
+        registry4 = set(game_registry_packages())
+        after = {}
+        for path, pkg in sorted(getattr(self, "new_role_objects", {}).items()):
+            f = object_facts(path)
+            f.update({"package_name": pkg, "dirty_after_detach": pkg in dirty4, "in_registry_after_detach": pkg in registry4,
+                      "save_all_would_write_after_detach": pkg in dirty4,
+                      "was_dirty_before_attach": pkg in set(self.packages0["content"])})
+            after[path] = f
+        lingering = sorted({f["package_name"] for f in after.values()
+                            if f["save_all_would_write_after_detach"] and not f["was_dirty_before_attach"]})
+        still_new_vs_start = sorted(set(packages4["content"]) - set(self.packages0["content"]))
+        self.res.setdefault("new_asset", {})["d_after_detach"] = {
+            "objects": after, "lingering_new_dirty_packages": lingering,
+            "all_new_dirty_content_vs_start": still_new_vs_start}
+        self.check("4n", "INFO" if getattr(self, "new_asset_exercised", False) else "INCOMPLETE",
+                   f"after detach: new-asset packages still dirty (Save All would write them, proposal gone) "
+                   f"{lingering or 'none'}; all new dirty content vs start {still_new_vs_start or 'none'}")
+
+        # ---------------- 3. (reworded 2026-11-30) "a proposal leaves nothing an ordinary placement would not"
+        self.check3_reworded(self.stage(), packages4, persistent_owners)
+
+        # ---------------- R4M. measurement (2026-11-30, R4): which "clear" makes the stock PreSaveWorld hook offer nothing
+        self.measure_session_clear(self.stage())
 
         # ---------------- 5. Set -> Shot -> Set Design
         if NO_SWITCH:
@@ -784,9 +1152,227 @@ class Spike:
         self.detach(stage)
         yield from self.wait_until(self.none_generated, WAIT_GONE_S)
 
+    def check3_reworded(self, stage, packages4, persistent_owners):
+        """Check 3, MEASURED A/B (lead 2026-11-30): what the proposal leaves dirty / offered - at attach AND after detach -
+        must be a subset of what an ORDINARY placement of the same asset at the same prim path leaves - while placed AND
+        after it is removed. The A side comes from a separate fresh session (`ordinary`, ORDINARY_RESULT_PATH): the asset
+        cache is per session and not on disk, so both sides start from an empty cache; in ONE session the second side
+        would reuse the first side's mesh and measure nothing. Compared: new dirty /Game content + maps vs each session's
+        own preflight, new USD save-prompt rows (the engine hook's revised rule), generated owners saved with the level."""
+        detach = {"new_dirty_content": sorted(set(packages4["content"]) - set(self.packages0["content"])),
+                  "new_dirty_maps": sorted(set(packages4["maps"]) - set(self.packages0["maps"])),
+                  "usd_rows_revised_new": sorted(set(usd_presave_rows_revised(stage)) - set(self.usd_rows_revised0)),
+                  "dirty_content_total": len(packages4["content"])}
+        attach = getattr(self, "attach_delta", None)
+        ab = {"proposal_attach": attach, "proposal_detach": detach}
+        self.res["check3_ab"] = ab
+        try:
+            with open(ORDINARY_RESULT_PATH, "r", encoding="utf-8") as f:
+                o_res = json.load(f)
+        except (OSError, ValueError) as exc:
+            self.check("3", "INCOMPLETE", f"no ordinary-placement measurement ({exc.__class__.__name__}): run "
+                                          "the spike with `ordinary` in a fresh session first", **ab)
+            return
+        o = o_res.get("ordinary") or {}
+        age = time.time() - os.path.getmtime(ORDINARY_RESULT_PATH)
+        problems = []
+        if o_res.get("verdict") != "ORDINARY-OK":
+            problems.append(f"ordinary run verdict {o_res.get('verdict')}")
+        for k, mine in (("sequence", self.res.get("sequence")), ("new_item", self.new_item),
+                        ("prim_path", self.prims.get("newasset"))):
+            if o.get(k) != mine:
+                problems.append(f"{k} {o.get(k)!r} != {mine!r}")
+        if age > ORDINARY_MAX_AGE_S:
+            problems.append(f"ordinary measurement is {age / 3600:.1f} h old")
+        ab["ordinary_placed"], ab["ordinary_removed"] = o.get("placed"), o.get("removed")
+        ab["baselines"] = {"proposal_dirty_content": len(self.packages0["content"]),
+                           "ordinary_dirty_content": o.get("baseline_dirty_content"),
+                           "proposal_maps": self.packages0["maps"], "ordinary_maps": o.get("baseline_dirty_maps")}
+        if problems or attach is None:
+            self.check("3", "INCOMPLETE", f"ordinary measurement unusable: {problems or 'no attach delta'}", **ab)
+            return
+
+        def extra(p_side, o_side):
+            return {k: sorted(set(p_side.get(k) or []) - set(o_side.get(k) or []))
+                    for k in ("new_dirty_content", "new_dirty_maps", "usd_rows_revised_new")}
+
+        extra_attach = extra(attach, o["placed"])
+        extra_detach = extra(detach, o["removed"])
+        owners_extra = sorted(set(persistent_owners) - set(o["placed"].get("owners_saved_with_level") or []))
+        ok = not any(extra_attach.values()) and not any(extra_detach.values()) and not owners_extra
+        same = (sorted(attach["new_dirty_content"]) == sorted(o["placed"]["new_dirty_content"])
+                and sorted(detach["new_dirty_content"]) == sorted(o["removed"]["new_dirty_content"]))
+        ab.update(extra_attach=extra_attach, extra_detach=extra_detach, owners_extra=owners_extra,
+                  identical_content_sets=same)
+        self.check("3", "PASS" if ok else "FAIL",
+                   f"A/B vs an ordinary placement of '{self.new_item}' (fresh session, master in memory): proposal "
+                   f"attach new dirty {attach['new_dirty_content'] or 'none'} vs placed {o['placed']['new_dirty_content'] or 'none'}; "
+                   f"after detach {detach['new_dirty_content'] or 'none'} vs after removal "
+                   f"{o['removed']['new_dirty_content'] or 'none'}; USD rows new: proposal {attach['usd_rows_revised_new'] or 'none'}"
+                   f"/{detach['usd_rows_revised_new'] or 'none'}, ordinary {o['placed']['usd_rows_revised_new'] or 'none'}"
+                   f"/{o['removed']['usd_rows_revised_new'] or 'none'}; proposal-only: attach {extra_attach}, detach "
+                   f"{extra_detach}, owners {owners_extra or 'none'}"
+                   + (("; NOTE both sides dirty NO /Game content package at all (identical, empty sets)"
+                       if not (attach["new_dirty_content"] or o["placed"]["new_dirty_content"]) else
+                       "; NOTE identical content sets - the rule passes because BOTH sides dirty the same packages")
+                      if ok and same else ""), **ab)
+
+    # ---- the ORDINARY placement (check 3's A side; `ordinary` argument)
+    def set_theatre_autosave(self, enabled):
+        """Theatre's own USD autosave (TickAutoSave -> SaveStage) would WRITE a dirty master within a minute. Toggled on
+        the settings CDO in memory only (no notify, no SaveConfig)."""
+        # UTheatreStageSettings is not exposed as unreal.TheatreStageSettings (not BlueprintType): load the class by path.
+        cdo = unreal.get_default_object(unreal.load_class(None, "/Script/Theatre.TheatreStageSettings"))
+        # The Python name of bAutoSaveEnabled is not "auto_save_enabled" on this build (measured 2026-11-30: "failed to
+        # find property"); try the spellings UE's Python layer can produce and VERIFY by reading back. None -> raise, so
+        # the run stops before anything is authored.
+        for name in ("auto_save_enabled", "b_auto_save_enabled", "bAutoSaveEnabled", "enable_auto_save"):
+            try:
+                prev = bool(cdo.get_editor_property(name))
+                cdo.set_editor_property(name, bool(enabled), unreal.PropertyAccessChangeNotifyMode.NEVER)
+            except Exception:  # noqa: BLE001 - next spelling
+                continue
+            if bool(cdo.get_editor_property(name)) == bool(enabled):
+                log(f"Theatre autosave property '{name}' set to {bool(enabled)} (was {prev})")
+                return prev
+        raise RuntimeError("could not toggle UTheatreStageSettings.bAutoSaveEnabled from Python: refusing to author into "
+                           "master while Theatre's autosave could write it")
+
+    def revert_ordinary(self):
+        """Discard the in-memory master edit: Reload() (master had no unsaved work at preflight, so nothing else is lost)."""
+        master = Sdf.Layer.Find(self.master_path)
+        if master is None or not master.dirty:
+            return master is not None
+        ok = bool(master.Reload())
+        log(f"ordinary: master.Reload() -> {ok}, dirty {master.dirty}")
+        return ok and not master.dirty
+
+    def delta_since_preflight(self, stage, packages):
+        return {"new_dirty_content": sorted(set(packages["content"]) - set(self.packages0["content"])),
+                "new_dirty_maps": sorted(set(packages["maps"]) - set(self.packages0["maps"])),
+                "usd_rows_revised_new": sorted(set(usd_presave_rows_revised(stage)) - set(self.usd_rows_revised0)),
+                "dirty_content_total": len(packages["content"])}
+
+    def run_ordinary(self):
+        stage = self.stage()
+        self.prims = {"newasset": self.prims["newasset"]}
+        path = self.prims["newasset"]
+        asset = slash(os.path.join(KIT_ROOT, "props", self.new_item, f"{self.new_item}.usda"))
+        master = find_master_layer(stage)
+        text0 = master.ExportToString()
+        self.autosave_prev = self.set_theatre_autosave(False)
+        log(f"ordinary: Theatre autosave suppressed (was {self.autosave_prev}); authoring {path} in master, in memory")
+        # Same prim path, payload and translate as the proposal's newasset slot: only the LAYER differs (master vs a
+        # session sublayer), which is the variable under test.
+        self.ordinary_authored = True
+        with Usd.EditContext(stage, Usd.EditTarget(master)):
+            prim = stage.DefinePrim(path, "Xform")
+            prim.GetPayloads().AddPayload(asset, Sdf.Path(f"/{self.new_item}"))
+            UsdGeom.Xformable(prim).AddTranslateOp(UsdGeom.XformOp.PrecisionDouble).Set(
+                tuple(ue_loc_to_usd_d(list(LOCATIONS["newasset"]), stage)))
+        if not stage.GetPrimAtPath(path).IsLoaded():
+            stage.Load(path)
+        t = time.monotonic()
+        ok = yield from self.wait_until(self.all_generated, WAIT_GENERATE_S)
+        yield from self.wait_ticks(5)
+        gen_s = round(time.monotonic() - t, 2)
+        level_paths = level_actor_paths()
+        comps = [describe_component(c, level_paths) for c in (self.generated(path) or [])]
+        asset_packages = sorted({m["package"] for c in comps for m in (c.get("materials") or []) if m}
+                                | {c["mesh_package"] for c in comps if c.get("mesh_package")})
+        stage = self.stage()
+        placed = self.delta_since_preflight(stage, dirty_packages())
+        placed["asset_packages"] = asset_packages
+        placed["owners_saved_with_level"] = sorted({c["owner"] for c in comps if c.get("owner_saved_with_level")
+                                                    and c["owner"] != self.actor.get_path_name()})
+        placed["new_registry_packages"] = sorted(set(game_registry_packages()) - self.registry0)
+        self.check("O1", "PASS" if ok and comps else "FAIL",
+                   f"ordinary placement of '{self.new_item}' at {path} in master generated in {gen_s}s: "
+                   f"{len(comps)} component(s), packages {asset_packages or 'none'}; new dirty content "
+                   f"{placed['new_dirty_content'] or 'none'}; new USD prompt rows {placed['usd_rows_revised_new'] or 'none'}",
+                   components=comps, placed=placed)
+
+        reverted = self.revert_ordinary()
+        self.ordinary_authored = not reverted
+        gone = yield from self.wait_until(self.none_generated, WAIT_GONE_S)
+        yield from self.wait_ticks(10)               # as check 4n: let delayed cache work / MarkPackageDirty run
+        stage = self.stage()
+        master = find_master_layer(stage)
+        text_same = master.ExportToString() == text0
+        removed = self.delta_since_preflight(stage, dirty_packages())
+        self.set_theatre_autosave(self.autosave_prev)
+        revert_ok = reverted and bool(gone) and not master.dirty and text_same and not stage.GetPrimAtPath(path)
+        self.check("O2", "PASS" if revert_ok else "FAIL",
+                   f"placement removed (master.Reload): master clean {not master.dirty}, text identical {text_same}, "
+                   f"components gone {bool(gone)}; still new dirty content {removed['new_dirty_content'] or 'none'}; "
+                   f"new USD prompt rows {removed['usd_rows_revised_new'] or 'none'}; Theatre autosave restored to "
+                   f"{self.autosave_prev}", removed=removed)
+        self.res["ordinary"] = {"sequence": self.res.get("sequence"), "scope": self.scope, "new_item": self.new_item,
+                                "prim_path": path, "asset": asset, "layer": "master (in memory, never saved)",
+                                "baseline_dirty_content": len(self.packages0["content"]),
+                                "baseline_dirty_maps": self.packages0["maps"], "placed": placed, "removed": removed,
+                                "revert_ok": revert_ok, "asset_cache": asset_cache_info(self.actor)}
+
+    def measure_session_clear(self, stage):
+        """INFO only (not in the verdict). On the editor's real session layer (the engine's USD), after detach: the
+        PreSaveWorld hook's own predicate (USDStageEditorModule.cpp:121: dirty and comment != 'unreal:layerSaved')
+        before / after (a) the LayerSavedComment marker, (b) SdfLayer.Clear(), (c) SdfLayer.Reload(force) - the anonymous
+        layer's only clean-making wipe. Mutates only an EMPTY session layer (nothing to lose); else measures nothing.
+        Leaves it empty and, if (c) cleans, clean."""
+        marker = "unreal:layerSaved"
+        session = stage.GetSessionLayer()
+
+        def offered():
+            return [lyr.identifier for lyr in stage.GetUsedLayers() if lyr.dirty and lyr.comment != marker]
+
+        empty = not session.rootPrims and not list(session.subLayerPaths)
+        ev = {"session_layer": session.identifier, "anonymous": session.anonymous, "empty": empty,
+              "dirty_start": session.dirty, "offered_start": offered()}
+        if not empty:
+            self.check("R4M", "SKIP", "session layer not empty after detach: measurement skipped (would wipe content)", **ev)
+            return
+        comment0 = session.comment
+        session.comment = marker
+        ev["marker_dirty"] = session.dirty
+        ev["offered_with_marker"] = offered()
+        session.comment = comment0
+        # Reload FIRST: pxr measured 2026-11-30 that a Reload after a Clear() returns False and leaves the layer dirty.
+        t = time.monotonic()
+        ev["reload_returned"] = bool(session.Reload(True))
+        ev["reload_seconds"] = round(time.monotonic() - t, 3)
+        ev["reload_dirty"] = session.dirty
+        ev["reload_empty"] = not session.rootPrims and not list(session.subLayerPaths)
+        ev["offered_after_reload"] = offered()
+        ev["same_session_layer_after"] = stage.GetSessionLayer().identifier == ev["session_layer"]
+        # Then Clear() on a re-dirtied (still empty) layer: a comment edit dirties it without touching composition.
+        session.comment = "theatre:r4m"
+        session.comment = comment0
+        ev["redirtied"] = session.dirty
+        session.Clear()
+        ev["clear_dirty"] = session.dirty
+        ev["offered_after_clear"] = offered()
+        self.check("R4M", "INFO",
+                   f"session dirty {ev['dirty_start']}; marker -> offered {len(ev['offered_with_marker'])}; "
+                   f"Reload(force) -> returned {ev['reload_returned']}, dirty {ev['reload_dirty']}, offered "
+                   f"{len(ev['offered_after_reload'])}; Clear() on a re-dirtied layer -> dirty {ev['clear_dirty']}, "
+                   f"offered {len(ev['offered_after_clear'])}; "
+                   f"detach took {self.res.get('detach_seconds')}s, attach {self.res.get('generated_seconds')}s", **ev)
+
     # ---- cleanup (always runs; also a generator)
     def cleanup(self):
         notes = []
+        if getattr(self, "ordinary_authored", False):        # an error between authoring and revert: discard it now
+            try:
+                notes.append("ordinary placement discarded in cleanup" if self.revert_ordinary()
+                             else "ORDINARY PLACEMENT NOT DISCARDED - master still dirty: Reload it by hand, do NOT save")
+                self.ordinary_authored = False
+            except Exception as exc:  # noqa: BLE001
+                notes.append(f"ordinary revert failed: {exc!r}")
+        if hasattr(self, "autosave_prev"):
+            try:
+                self.set_theatre_autosave(self.autosave_prev)
+            except Exception as exc:  # noqa: BLE001
+                notes.append(f"Theatre autosave NOT restored ({exc!r}) - restart the editor")
         try:
             if self.switched_to_shot and self.root_real and stage_mode(self.stage()) != "set_design":
                 console("Theatre.Shell.ShotDesign 0")
@@ -829,7 +1415,9 @@ class Spike:
         except Exception:  # noqa: BLE001
             pass
         restored = stage is not None and list(stage.GetSessionLayer().subLayerPaths) == getattr(self, "session_subs0", [])
-        status = "PASS" if (restored and not leftovers and not self.attached) else "FAIL"
+        status = ("PASS" if (restored and not leftovers and not self.attached
+                             and not getattr(self, "ordinary_authored", False)
+                             and not any("NOT" in n for n in notes)) else "FAIL")
         self.check("CLEANUP", status, f"session sublayers as at start {restored}; files left "
                                       f"{leftovers or 'none'}; {'; '.join(notes) or 'mode unchanged'}",
                    leftovers=leftovers, notes=notes)
@@ -861,12 +1449,15 @@ class Spike:
                 unreal.log_error(f"ENVSPIKE SAFETY: sequence files changed: {attribution}")
 
     # ---- verdict + output
-    def verdict(self):
+    def verdict(self, revised=False):
+        """revised=True: identical, except check 3 uses its revised predicate (item 5, 2026-11-30)."""
         c = self.res["checks"]
         st = {k: v["status"] for k, v in c.items()}
+        if revised and "check3_revised_status" in self.res:
+            st["3"] = self.res["check3_revised_status"]
         safety = c.get("SAFETY", {})
         safety_ok = st.get("SAFETY") == "PASS" or bool(safety.get("all_from_control_round"))
-        core = [st.get(k) for k in ("1", "3", "4")]
+        core = [st.get(k) for k in ("1", "1n", "3", "4")]   # 1n (item 5b): INCOMPLETE when no NEW asset was exercised
         if "error" in self.res or "FAIL" in core or st.get("2") == "FAIL" or not safety_ok or st.get("CLEANUP") == "FAIL":
             return "NO-GO"
         if all(s == "PASS" for s in core) and st.get("2") == "PASS":
@@ -874,7 +1465,11 @@ class Spike:
         return "INCOMPLETE"
 
     def write(self):
+        if ORDINARY:
+            self.write_ordinary()
+            return
         self.res["verdict"] = self.verdict()
+        self.res["verdict_revised_check3"] = self.verdict(revised=True)
         self.res["finished_utc"] = datetime.now(timezone.utc).isoformat()
         self.res["seconds"] = round(time.monotonic() - self.t0, 1)
         self.res["hash_phases"] = {p: len(h) for p, h in self.hashes.items()}
@@ -886,7 +1481,28 @@ class Spike:
             lines.append(f"ENVSPIKE {cid:<8} {status:<8} {summary}")
         if "error" in self.res:
             lines.append(f"ENVSPIKE ERROR    {self.res['error']}")
+        lines.append(f"ENVSPIKE SUPERSEDED  first revised check 3 {self.res.get('check3_revised_status', 'n/a')}; verdict "
+                     f"with it: {self.res['verdict_revised_check3']} (INFO; check 3 is now the measured A/B)")
         lines.append(f"ENVSPIKE VERDICT {self.res['verdict']}  (results: {slash(RESULT_PATH)})")
+        for line in lines:
+            print(line)
+            unreal.log(line)
+
+
+    def write_ordinary(self):
+        st = {k: v["status"] for k, v in self.res["checks"].items()}
+        ok = "error" not in self.res and all(st.get(k) == "PASS" for k in ("PRE", "O1", "O2", "CLEANUP", "SAFETY"))
+        self.res["verdict"] = "ORDINARY-OK" if ok else "ORDINARY-FAIL"
+        self.res["mode"] = "ordinary"
+        self.res["finished_utc"] = datetime.now(timezone.utc).isoformat()
+        self.res["seconds"] = round(time.monotonic() - self.t0, 1)
+        with open(ORDINARY_RESULT_PATH, "w", encoding="utf-8") as f:
+            json.dump(self.res, f, indent=1, default=str)
+        lines = ["", "ENVSPIKE ===== doc 137 S0, check 3 A side: an ORDINARY placement of the same new asset ====="]
+        lines += [f"ENVSPIKE {cid:<8} {status:<8} {summary}" for cid, status, summary in self.rows]
+        if "error" in self.res:
+            lines.append(f"ENVSPIKE ERROR    {self.res['error']}")
+        lines.append(f"ENVSPIKE VERDICT {self.res['verdict']}  (results: {slash(ORDINARY_RESULT_PATH)})")
         for line in lines:
             print(line)
             unreal.log(line)
@@ -901,7 +1517,7 @@ class Driver:
     def __init__(self, spike):
         self.spike = spike
         self.phase = "run"
-        self.gen = spike.run()
+        self.gen = spike.run_ordinary() if ORDINARY else spike.run()
         self.in_tick = False
         self.handle = unreal.register_slate_post_tick_callback(self.tick)
 

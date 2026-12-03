@@ -14,6 +14,7 @@
 #include "PreviewScene.h"
 #include "AdvancedPreviewScene.h"
 #include "USDStageActor.h"
+#include "TheatreTransientAssetCache.h"
 #include "TheatreAssetLibrarySubsystem.h"
 #include "Editor.h"
 
@@ -127,7 +128,14 @@ AUsdStageActor* STheatreGeneratePreviewViewport::SpawnPreviewStageActor()
 	// actor then skips its PostRegisterAllComponents load AND the static OnActorLoaded broadcast. See the header, point 3.
 	Params.bTemporaryEditorActor = true;
 	Params.bHideFromSceneOutliner = true;
-	return World->SpawnActor<AUsdStageActor>(Params);
+	AUsdStageActor* Actor = World->SpawnActor<AUsdStageActor>(Params);
+	if (Actor)
+	{
+		// Before SetRootLayer: the preview's generated assets go to the transient package, never to /Game (see
+		// TheatreTransientAssetCache.h).
+		TheatreTransientAssetCache::Apply(*Actor);
+	}
+	return Actor;
 }
 
 namespace TheatreGeneratePreview

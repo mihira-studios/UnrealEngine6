@@ -1267,7 +1267,12 @@ void STheatreBlockingChatLine::SendToAgentWithContext(const FString& Prompt, con
 			S.OnChanged.Broadcast();
 		});
 
-	Request->ProcessRequest();
+	// Sent once the sign-in token is on it, never stalling the editor; with no token it is sent without one and the line is shown.
+	TheatreAgentChatShared::SendChatRequest(Request, Cancelled,
+		[](const FString& Reason)
+		{
+			TheatreBlockingChat::Append(TheatreBlockingChat::ERole::Activity, TheatreAgentChatShared::FormatChatTokenFailure(Reason), /*bBroadcast*/ true);
+		});
 }
 
 #undef LOCTEXT_NAMESPACE

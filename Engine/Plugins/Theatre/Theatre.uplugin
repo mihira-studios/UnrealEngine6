@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 3,
-	"VersionName": "4.0.1",
+	"Version": 4,
+	"VersionName": "4.1.0",
 	"FriendlyName": "Theatre",
 	"Description": "The MVL Theatre Module plugin. Contains the essential widgets and functionalities",
 	"Category": "Editor",

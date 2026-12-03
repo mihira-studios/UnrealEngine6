@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "USDStageEditorModule.h"
+#include "USDStageEditorSaveRows.h"	   // THEATRE
 
 #include "SUSDSaveDialog.h"
 #include "SUSDStage.h"
@@ -112,13 +113,16 @@ namespace UE::UsdStageEditorModule::Private
 
 			TArray<UE::FSdfLayer> UsedLayers = UsdStage.GetUsedLayers();
 			RowsByIdentifier.Reserve(RowsByIdentifier.Num() + UsedLayers.Num());
+			const UE::FSdfLayer SessionLayer = UsdStage.GetSessionLayer();	  // THEATRE
 
 			for (const UE::FSdfLayer& UsedLayer : UsedLayers)
 			{
 				// This comment is written to the layer when we're in the process of saving a memory-only
 				// stage, and indicates that this layer is already saved (even though it will show as dirty and
 				// anonymous)
-				if (UsedLayer.IsDirty() && UsedLayer.GetComment() != UnrealIdentifiers::LayerSavedComment)
+				// THEATRE: the predicate also skips the stage's anonymous session layer, Theatre's runtime-only state; on the
+				// save AND close paths, never cleared (lead ruling 2026-11-30, see USDStageEditorSaveRows.h).
+				if (UE::UsdStageEditorModule::SaveRows::ShouldOfferLayerForSave(UsedLayer, SessionLayer))
 				{
 					FUsdSaveDialogRowData& RowData = RowsByIdentifier.FindOrAdd(UsedLayer.GetIdentifier());
 					RowData.Layer = UsedLayer;
