@@ -1,11 +1,12 @@
 # Theatre 4.1.0 — 2026-12-03
 
-SetDesg can now dress a set (started from the console in this build): it proposes props as ghost stand-ins, you Accept
+SetDesg can now dress a set ("build my set for this scene" in chat): it proposes props as ghost stand-ins, you Accept
 them in one step, and they are added to the project's catalog. Also: Generate It to build missing catalog assets, the
 asset library now reads the warehouse catalog, "Loosen" for groups in choreoGRAPH, show sync (read-only scenes you
 don't hold), and a save prompt on quit.
 
-Covers everything since the 4.0.0 build (2026-11-19), including the fixes listed for 4.0.1.
+Covers everything since the 4.0.0 build (2026-11-19), including the fixes listed for 4.0.1. The splash screen shows
+4.1.0.
 
 **How to read the labels:** **Tested** = tested in Theatre by the lead or on the lead's test runs. **Preview** = built,
 not yet tested in Theatre.
@@ -29,9 +30,14 @@ not yet tested in Theatre.
 ## What's new
 
 ### Set dressing with SetDesg — Tested (Accept and catalog registration)
-- **Starting a proposal is console-only in this build:** `Theatre.Dressing.Seed <research json>`, with a research file
-  made by the agents' research step. There is no button or chat request that starts one yet. Once a proposal is open,
-  chat in Set Design goes to SetDesg, which can rearrange it (it never accepts).
+- **Start from the chat (Preview, field-tested in this release):** in Set Design, ask SetDesg to "build my set for
+  this scene". SetDesg runs the research step (the scene's script context, the catalog and cited web sources; a few
+  minutes) and Theatre shows the prop list in a notification with **Dress it** / **Cancel**. Only **Dress it** opens
+  the proposal (the same as `Theatre.Dressing.Seed`, at the same spot in front of the camera); the agent never does.
+  The list is saved under `Saved/TheatreDressing/`. Works from the docked and the viewport chat. This is the research
+  step's first live use: if it fails, the chat shows its reason. Once a proposal is open, chat in Set Design goes to
+  SetDesg, which can rearrange it (it never accepts).
+- The console still works: `Theatre.Dressing.Seed <research json>`.
 - In Set Design, SetDesg's dressing proposal shows up as **ghost stand-ins**: tinted and outlined, with the name on
   hover. Nothing goes into the scene until you Accept.
 - **The dressing panel** has one row per item: name, size (w x d x h cm), why it was chosen, and status. Hover a row to
@@ -145,7 +151,8 @@ not yet tested in Theatre.
 - **Theatre (this build) and theatre_py** must be updated together: Theatre build 4 (4.1.0) pairs only with a theatre_py
   that accepts build 4. A 4.0.x theatre_py refuses this build, and this theatre_py refuses a 4.0.x build.
 - **theatre-agents** (the agents host): SetDesg's dressing mode, Generate It mode and the warehouse catalog source.
-- **mvl_launcher** sets the project, the sequence, your identity and the warehouse address for Theatre, and runs show
-  sync. Without it, shots from the script, catalog registration and show sync don't work.
+- **mvl_launcher 2.2.0 or later** sets the project, the sequence, your identity and the warehouse address for Theatre,
+  and runs show sync. Launcher 2.1.6 and older don't set these, so the asset library, shots from the script, catalog
+  registration and show sync don't work with them. The launcher updates itself before this build installs.
 - **The warehouse** is a service that is already deployed, so nothing needs installing on artist machines.
 - **UnrealEditor users only:** rebuild the USDStageEditor module to get the save-prompt fix.

@@ -8,14 +8,24 @@
 //   Theatre.Dressing.Dump
 
 #include "SetDesign/TheatreDressingProposal.h"
+#include "SetDesign/TheatreDressingChat.h"
 #include "SetDesign/TheatreGhostLook.h"
 
+#include "Async/Async.h"
 #include "CollisionQueryParams.h"
 #include "Editor.h"
 #include "EditorViewportClient.h"
 #include "Engine/World.h"
+#include "Framework/Notifications/NotificationManager.h"
 #include "HAL/IConsoleManager.h"
 #include "ITheatreViewportService.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+#include "Widgets/Notifications/SNotificationList.h"
+
+#define LOCTEXT_NAMESPACE "TheatreDressingChat"
 
 DEFINE_LOG_CATEGORY_STATIC(LogTheatreDressingConsole, Log, All);
 
@@ -179,3 +189,116 @@ namespace TheatreDressingConsole
 			}
 		}));
 }
+
+// ── "Build my set" from the chat (TheatreDressingChat.h) ─────────────────────────────────────────────────────────────
+
+namespace TheatreDressingChat
+{
+	namespace
+	{
+		/** The one open offer: a newer list replaces it. */
+		TWeakPtr<SNotificationItem> GOpenOffer;
+
+		void CloseOffer(SNotificationItem::ECompletionState State)
+		{
+			if (const TSharedPtr<SNotificationItem> Item = GOpenOffer.Pin())
+			{
+				Item->SetCompletionState(State);
+				Item->ExpireAndFadeout();
+			}
+			GOpenOffer.Reset();
+		}
+
+		void PostFailure(const FText& Message)
+		{
+			FNotificationInfo Info(Message);
+			Info.ExpireDuration = 10.f;
+			Info.bUseSuccessFailIcons = true;
+			if (const TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+			{
+				Item->SetCompletionState(SNotificationItem::CS_Fail);
+			}
+		}
+
+		/** Saved/TheatreDressing/research_<UTC>.json, absolute; empty on failure. */
+		FString WriteResearch(const TSharedRef<FJsonObject>& Research)
+		{
+			FString Json;
+			const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Json);
+			if (!FJsonSerializer::Serialize(Research, Writer))
+			{
+				return FString();
+			}
+			const FString Dir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("TheatreDressing"));
+			const FString Path = Dir / FString::Printf(TEXT("research_%s.json"), *FDateTime::UtcNow().ToString(TEXT("%Y%m%d_%H%M%S")));
+			return FFileHelper::SaveStringToFile(Json, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) ? Path : FString();
+		}
+
+		void DressIt(const FString& ResearchPath)
+		{
+			CloseOffer(SNotificationItem::CS_Success);
+			UTheatreDressingProposalService* S = TheatreDressingConsole::Service();
+			if (!S)
+			{
+				return;
+			}
+			const FVector Spot = TheatreDressingConsole::DefaultSpot();
+			UE_LOG(LogTheatreDressingConsole, Log, TEXT("chat Dress it: seeding %s at %s"), *ResearchPath, *Spot.ToString());
+			S->Seed(ResearchPath, Spot, 0.0);
+		}
+
+		void OfferOnGameThread(const TSharedPtr<FJsonObject>& Event)
+		{
+			const TSharedPtr<FJsonObject>* Research = nullptr;
+			if (!Event.IsValid() || !Event->TryGetObjectField(TEXT("research"), Research) || !Research || !Research->IsValid())
+			{
+				UE_LOG(LogTheatreDressingConsole, Warning, TEXT("dressing_list event without a research object; ignored"));
+				PostFailure(LOCTEXT("NoResearch", "SetDesg sent a set dressing list Theatre can't read. Ask again."));
+				return;
+			}
+			const FString Path = WriteResearch(Research->ToSharedRef());
+			if (Path.IsEmpty())
+			{
+				PostFailure(LOCTEXT("WriteFailed", "Couldn't save SetDesg's set dressing list under Saved/TheatreDressing. Ask again."));
+				return;
+			}
+			FString Summary;
+			Event->TryGetStringField(TEXT("text"), Summary);
+			if (Summary.IsEmpty())
+			{
+				Summary = TEXT("SetDesg's set dressing list is ready.");
+			}
+			UE_LOG(LogTheatreDressingConsole, Log, TEXT("chat dressing list saved: %s (%s)"), *Path, *Summary);
+
+			CloseOffer(SNotificationItem::CS_None);  // a newer list replaces an older open offer
+			FNotificationInfo Info(FText::FromString(Summary));
+			Info.SubText = LOCTEXT("OfferSub", "Dress it shows the props as ghost stand-ins in Set Design. Nothing is placed until you Accept there.");
+			Info.bFireAndForget = false;
+			Info.bUseLargeFont = false;
+			Info.WidthOverride = 460.f;
+			Info.ButtonDetails.Add(FNotificationButtonInfo(
+				LOCTEXT("DressIt", "Dress it"),
+				LOCTEXT("DressItTip", "Show the list as ghost stand-ins (Set Design), the same as Theatre.Dressing.Seed. Script props start building in Generate It."),
+				FSimpleDelegate::CreateLambda([Path]() { DressIt(Path); }),
+				SNotificationItem::CS_None));
+			Info.ButtonDetails.Add(FNotificationButtonInfo(
+				LOCTEXT("Cancel", "Cancel"),
+				LOCTEXT("CancelTip", "Drop this list. Nothing is shown or placed. Ask SetDesg again to change it."),
+				FSimpleDelegate::CreateLambda([]() { CloseOffer(SNotificationItem::CS_Fail); }),
+				SNotificationItem::CS_None));
+			GOpenOffer = FSlateNotificationManager::Get().AddNotification(Info);
+		}
+	}
+
+	void OfferFromEvent(const TSharedPtr<FJsonObject>& Event)
+	{
+		if (IsInGameThread())
+		{
+			OfferOnGameThread(Event);
+			return;
+		}
+		AsyncTask(ENamedThreads::GameThread, [Event]() { OfferOnGameThread(Event); });
+	}
+}
+
+#undef LOCTEXT_NAMESPACE
