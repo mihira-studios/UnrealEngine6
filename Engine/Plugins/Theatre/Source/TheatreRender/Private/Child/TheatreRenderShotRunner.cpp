@@ -400,7 +400,7 @@ namespace TheatreRender::Child
 				}
 				FString Error;
 				FString Skipped;
-				if (RewriteExrToTheatreConvention(Kept[Index], &Tags, Error, &Skipped, &ShotDepth))
+				if (RewriteExrToTheatreConvention(Kept[Index], &Tags, Error, &Skipped, &ShotDepth, &Job.Passes))
 				{
 					++Converted;
 				}
@@ -449,7 +449,7 @@ namespace TheatreRender::Child
 			}
 
 			FString DepthError;
-			if (!WritePngDepthRange(Job.PngDir, ShotDepth, DepthError))
+			if ((Job.Passes.IsEmpty() || Job.Passes.Contains(TEXT("depth"))) && !WritePngDepthRange(Job.PngDir, ShotDepth, DepthError))
 			{
 				Failures.Add(DepthError);
 			}
@@ -475,7 +475,7 @@ namespace TheatreRender::Child
 					}
 					PngFiles += Files.Num();
 					const FString* Beauty = Files.FindByPredicate([](const FString& File) { return File.Contains(TEXT("/beauty/")); });
-					PngFirstLast[Index] = Beauty ? *Beauty : FString();
+					PngFirstLast[Index] = Beauty ? *Beauty : (Files.IsEmpty() ? FString() : Files[0]);	// no beauty when it was not selected
 					if (!IFileManager::Get().Delete(*Kept[Index], /*bRequireExists*/ false, /*bEvenReadOnly*/ true))
 					{
 						FScopeLock Lock(&FailureLock);

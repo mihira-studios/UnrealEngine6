@@ -243,6 +243,7 @@ namespace
 			R.String(TEXT("beautyLayerName"), M.Preset.BeautyLayerName);
 			R.String(TEXT("depthChannels"), M.Preset.DepthChannels);
 			R.String(TEXT("imageFormat"), M.Preset.ImageFormat);
+			R.StringArray(TEXT("passes"), M.Preset.Passes);
 		});
 		Root.ObjectArray(TEXT("shots"), [&M](FObjectReader& R)
 		{
@@ -396,8 +397,27 @@ namespace
 			}
 		}
 
+		// v3: a user-chosen render folder, written absolute: {folder}/{seq}/{shot}/v\d{3,}, forward slashes, no escape.
+		if (TheatreRender::IsAbsoluteOutputDir(S.OutputDir))
+		{
+			TArray<FString> AbsSegments;
+			S.OutputDir.ParseIntoArray(AbsSegments, TEXT("/"), /*InCullEmpty*/ true);
+			bool bSegmentsOk = !S.OutputDir.Contains(TEXT("\\"));
+			for (const FString& Segment : AbsSegments)
+			{
+				bSegmentsOk &= Segment != TEXT(".") && Segment != TEXT("..");
+			}
+			const int32 N = AbsSegments.Num();
+			const bool bShapeOk = bSegmentsOk && N >= 4 && !Seq.IsEmpty() && AbsSegments[N - 3] == Seq && AbsSegments[N - 2] == S.Name
+				&& IsVersionSegment(AbsSegments[N - 1]);
+			if (!bShapeOk)
+			{
+				AddError(Errors, P + TEXT(".outputDir"), FString::Printf(TEXT("'%s' must be an absolute forward-slash {folder}/%s/%s/v###"),
+					*S.OutputDir, *Seq, *S.Name));
+			}
+		}
 		// ADR 59 (Q9): exactly {proj}/renders/{seq}/{shot}/v\d{3,}; never under publish/ or the shot dir.
-		if (ParseRelativePath(Errors, P + TEXT(".outputDir"), S.OutputDir, Segments) && !Seq.IsEmpty() && !S.Name.IsEmpty())
+		else if (ParseRelativePath(Errors, P + TEXT(".outputDir"), S.OutputDir, Segments) && !Seq.IsEmpty() && !S.Name.IsEmpty())
 		{
 			const bool bShapeOk = Segments.Num() == 5 && Segments[0] == M.Project.Proj && Segments[1] == TEXT("renders")
 				&& Segments[2] == Seq && Segments[3] == S.Name && IsVersionSegment(Segments[4]);
@@ -621,6 +641,32 @@ bool TheatreRender::ValidateManifest(const FTheatreRenderManifest& M, TArray<FSt
 	RequireExact(OutErrors, TEXT("$.preset.beautyLayerName"), M.Preset.BeautyLayerName, TEXT("beauty"), TEXT("fixed by theatre.shot.v1"));
 	RequireExact(OutErrors, TEXT("$.preset.depthChannels"), M.Preset.DepthChannels, TEXT("Z"), TEXT("fixed by theatre.shot.v1"));
 	RequireToken(OutErrors, TEXT("$.preset.imageFormat"), M.Preset.ImageFormat, { TEXT("exr"), TEXT("png") });
+	if (M.Preset.Passes.IsEmpty())
+	{
+		AddError(OutErrors, TEXT("$.preset.passes"), TEXT("must name at least one pass"));
+	}
+	else
+	{
+		// A subset of the known passes, in canonical order (so the same choice always writes the same bytes).
+		const TArray<FString> Known = AllPasses();
+		int32 Previous = -1;
+		for (int32 Index = 0; Index < M.Preset.Passes.Num(); ++Index)
+		{
+			const int32 Position = Known.IndexOfByKey(M.Preset.Passes[Index]);
+			if (Position == INDEX_NONE)
+			{
+				AddError(OutErrors, FString::Printf(TEXT("$.preset.passes[%d]"), Index), FString::Printf(TEXT("'%s' is not one of beauty, depth, normal, mattes"), *M.Preset.Passes[Index]));
+			}
+			else if (Position <= Previous)
+			{
+				AddError(OutErrors, FString::Printf(TEXT("$.preset.passes[%d]"), Index), TEXT("passes must be unique and in the order beauty, depth, normal, mattes"));
+			}
+			else
+			{
+				Previous = Position;
+			}
+		}
+	}
 
 	// shots
 	if (M.Shots.IsEmpty())
@@ -732,6 +778,7 @@ FString TheatreRender::WriteManifest(const FTheatreRenderManifest& M)
 	W->WriteValue(TEXT("beautyLayerName"), M.Preset.BeautyLayerName);
 	W->WriteValue(TEXT("depthChannels"), M.Preset.DepthChannels);
 	W->WriteValue(TEXT("imageFormat"), M.Preset.ImageFormat);
+	WriteStrings(TEXT("passes"), M.Preset.Passes);
 	W->WriteObjectEnd();
 
 	W->WriteArrayStart(TEXT("shots"));

@@ -22,6 +22,11 @@
 #include "Widgets/STheatreDetailTooltip.h"
 #include "Widgets/SSceneDraftNotice.h"
 #include "Widgets/STheatreIconButton.h"
+#include "Widgets/STheatreRenderMenu.h"
+#include "DesktopPlatformModule.h"
+#include "IDesktopPlatform.h"
+#include "Framework/Application/IMenu.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Widgets/STimeSlider.h"
 #include "Widgets/STimelineOutliner.h"
 #include "Widgets/STimelineSceneOutliner.h"
@@ -248,19 +253,19 @@ FReply STheatreTimeline::OnSaveButtonClicked()
 
 bool STheatreTimeline::CanRenderNow(FText& OutReason) const
 {
-	if (bIsInShotMode)
-	{
-		OutReason = FText::FromString(TEXT("Render from the scene view. A shot's edits reach the render only when you exit the shot (that re-flattens its clip), so rendering from here would render the shot as it was last exited."));
-		return false;
-	}
-
 	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
 	if (!TSS || !TSS->GetScene() || TSS->GetScene()->GetShots().IsEmpty())
 	{
 		OutReason = FText::FromString(TEXT("No scene with shots is open."));
 		return false;
 	}
-	// The render reads the saved clip playlist, which an unapplied scene draft doesn't match.
+	if (bIsInShotMode && !TSS->GetCurrentShot())
+	{
+		OutReason = FText::FromString(TEXT("No shot is loaded."));
+		return false;
+	}
+	// Scene view: the render reads the saved clip playlist, which an unapplied scene draft doesn't match. In a shot:
+	// a GenAnim bake running would be re-flattened under it (the same rule as leaving the shot).
 	if (!TSS->CanLeaveCurrentShot(&OutReason))
 	{
 		return false;
@@ -370,9 +375,15 @@ FReply STheatreTimeline::OnDiscardSceneDraftClicked()
 FText STheatreTimeline::GetRenderButtonToolTip() const
 {
 	FText Reason;
-	return CanRenderNow(Reason)
-		? FText::FromString(TEXT("Render all shots of this scene (one render per shot, over its clip window), as EXR or PNG."))
-		: Reason;
+	if (!CanRenderNow(Reason))
+	{
+		return Reason;
+	}
+	const UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	const UTheatreShots* Shot = bIsInShotMode && TSS ? TSS->GetCurrentShot() : nullptr;
+	return Shot
+		? FText::Format(NSLOCTEXT("TheatreTimeline", "RenderShotTip", "Render this shot ({0}): choose the format, passes and folder."), FText::FromName(Shot->ShotName))
+		: NSLOCTEXT("TheatreTimeline", "RenderSceneTip", "Render all shots of this scene (one render per shot, over its clip window): choose the format, passes and folder.");
 }
 
 FReply STheatreTimeline::OnRenderButtonClicked()
@@ -382,42 +393,169 @@ FReply STheatreTimeline::OnRenderButtonClicked()
 	{
 		return FReply::Handled();
 	}
-
-	// Pick the output format, then render (2026-10-14).
-	FMenuBuilder Menu(/*bShouldCloseWindowAfterMenuSelection*/ true, nullptr);
-	Menu.BeginSection(NAME_None, FText::FromString(TEXT("Render all shots as")));
-	Menu.AddMenuEntry(FText::FromString(TEXT("EXR")),
-		FText::FromString(TEXT("One multi-layer EXR per frame: beauty, depth, normal and one matte layer per tag colour.")),
-		FSlateIcon(), FUIAction(FExecuteAction::CreateSP(this, &STheatreTimeline::StartRender, ETheatreRenderImageFormat::Exr)));
-	Menu.AddMenuEntry(FText::FromString(TEXT("PNG")),
-		FText::FromString(TEXT("Every layer as its own PNG sequence in png/<layer>/: beauty (sRGB), depth (16-bit), normal and one RGBA matte per tag colour.")),
-		FSlateIcon(), FUIAction(FExecuteAction::CreateSP(this, &STheatreTimeline::StartRender, ETheatreRenderImageFormat::Png)));
-	Menu.EndSection();
-	FSlateApplication::Get().PushMenu(AsShared(), FWidgetPath(), Menu.MakeWidget(), FSlateApplication::Get().GetCursorPos(),
-		FPopupTransitionEffect(FPopupTransitionEffect::ContextMenu));
+	RenderMenuPosition = FSlateApplication::Get().GetCursorPos();
+	OpenRenderMenu();
 	return FReply::Handled();
 }
 
-void STheatreTimeline::StartRender(ETheatreRenderImageFormat InFormat)
+TSharedPtr<FTheatreRenderRequest> STheatreTimeline::GetRenderSettings()
 {
+	if (!RenderSettings.IsValid())
+	{
+		RenderSettings = MakeShared<FTheatreRenderRequest>();
+		// Remembered per project (EditorPerProjectUserSettings.ini), so the menu opens as last used.
+		const TCHAR* Section = TEXT("Theatre.RenderMenu");
+		FString Format;
+		if (GConfig->GetString(Section, TEXT("Format"), Format, GEditorPerProjectIni))
+		{
+			RenderSettings->Format = Format == TEXT("png") ? ETheatreRenderImageFormat::Png : ETheatreRenderImageFormat::Exr;
+		}
+		int32 Passes = 0;
+		if (GConfig->GetInt(Section, TEXT("Passes"), Passes, GEditorPerProjectIni))
+		{
+			RenderSettings->Passes = static_cast<ETheatreRenderPass>(Passes & static_cast<int32>(ETheatreRenderPass::All));
+		}
+		GConfig->GetString(Section, TEXT("OutputFolder"), RenderSettings->OutputFolder, GEditorPerProjectIni);
+	}
+	return RenderSettings;
+}
+
+void STheatreTimeline::SaveRenderSettings() const
+{
+	if (!RenderSettings.IsValid())
+	{
+		return;
+	}
+	const TCHAR* Section = TEXT("Theatre.RenderMenu");
+	GConfig->SetString(Section, TEXT("Format"), RenderSettings->Format == ETheatreRenderImageFormat::Png ? TEXT("png") : TEXT("exr"), GEditorPerProjectIni);
+	GConfig->SetInt(Section, TEXT("Passes"), static_cast<int32>(RenderSettings->Passes), GEditorPerProjectIni);
+	GConfig->SetString(Section, TEXT("OutputFolder"), *RenderSettings->OutputFolder, GEditorPerProjectIni);
+	GConfig->Flush(/*bRemoveFromCache*/ false, GEditorPerProjectIni);
+}
+
+void STheatreTimeline::OpenRenderMenu()
+{
+	ITheatreRenderLauncher* Launcher = ITheatreRenderLauncher::Get();
+	const UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	if (!Launcher || !TSS || !TSS->GetScene())
+	{
+		return;
+	}
+	const UTheatreShots* Shot = bIsInShotMode ? TSS->GetCurrentShot() : nullptr;
+	const int32 NumShots = TSS->GetScene()->GetShots().Num();
+	const FText Title = Shot
+		? FText::Format(NSLOCTEXT("TheatreTimeline", "RenderMenuShotTitle", "Render shot {0}"), FText::FromName(Shot->ShotName))
+		: FText::Format(NSLOCTEXT("TheatreTimeline", "RenderMenuSceneTitle", "Render all {0} {0}|plural(one=shot,other=shots)"), NumShots);
+	const FText Subtitle = Shot
+		? NSLOCTEXT("TheatreTimeline", "RenderMenuShotSub", "Only this shot, as it is now: its edits are saved first.")
+		: NSLOCTEXT("TheatreTimeline", "RenderMenuSceneSub", "Every shot of the scene, one after another, each over its own frames.");
+
+	TSharedRef<STheatreRenderMenu> Menu = SNew(STheatreRenderMenu)
+		.Settings(GetRenderSettings())
+		.DefaultFolder(Launcher->GetDefaultOutputFolder())
+		.Title(Title)
+		.Subtitle(Subtitle)
+		.OnSettingsChanged(FSimpleDelegate::CreateSP(this, &STheatreTimeline::SaveRenderSettings))
+		.OnBrowseFolder(FSimpleDelegate::CreateSP(this, &STheatreTimeline::BrowseRenderFolder))
+		.OnRender(FSimpleDelegate::CreateSP(this, &STheatreTimeline::StartRender));
+
+	// Above the timeline, never over it: the card's bottom edge sits a small gap above the timeline's top edge, and its
+	// right edge touches the timeline's right edge (lead, 2026-12-04). Measured before it is shown.
+	const FGeometry& Geometry = GetTickSpaceGeometry();
+	const float Scale = Geometry.Scale;
+	Menu->SlatePrepass(Scale);
+	const FVector2D MenuSize = FVector2D(Menu->GetDesiredSize()) * Scale;
+	const FVector2D TimelineTopLeft = FVector2D(Geometry.GetAbsolutePosition());
+	const double TimelineRight = TimelineTopLeft.X + Geometry.GetAbsoluteSize().X;
+	constexpr double GapAbove = 8.0;
+	const FVector2D Position(TimelineRight - MenuSize.X, TimelineTopLeft.Y - MenuSize.Y - GapAbove * Scale);
+
+	RenderMenu = FSlateApplication::Get().PushMenu(AsShared(), FWidgetPath(), Menu, Position,
+		FPopupTransitionEffect(FPopupTransitionEffect::None));
+}
+
+void STheatreTimeline::BrowseRenderFolder()
+{
+	// The OS dialog takes focus, which dismisses the menu: close it first, then open it again with the new folder.
+	if (TSharedPtr<IMenu> Open = RenderMenu.Pin())
+	{
+		Open->Dismiss();
+	}
+	TSharedPtr<FTheatreRenderRequest> Settings = GetRenderSettings();
+	IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get();
+	const ITheatreRenderLauncher* Launcher = ITheatreRenderLauncher::Get();
+	FString Default = Launcher ? Launcher->GetDefaultOutputFolder() : FString();
+	FPaths::NormalizeDirectoryName(Default);
+	if (DesktopPlatform)
+	{
+		const TSharedPtr<SWindow> Parent = FSlateApplication::Get().FindWidgetWindow(AsShared());
+		const void* ParentHandle = Parent.IsValid() && Parent->GetNativeWindow().IsValid() ? Parent->GetNativeWindow()->GetOSWindowHandle() : nullptr;
+		const FString Start = !Settings->OutputFolder.IsEmpty() ? Settings->OutputFolder : Default;
+		FString Chosen;
+		if (DesktopPlatform->OpenDirectoryDialog(ParentHandle, TEXT("Render to folder"), Start, Chosen))
+		{
+			FPaths::NormalizeDirectoryName(Chosen);
+			Settings->OutputFolder = Chosen.Equals(Default, ESearchCase::IgnoreCase) ? FString() : Chosen;
+			SaveRenderSettings();
+		}
+	}
+	FText Reason;
+	if (CanRenderNow(Reason))
+	{
+		OpenRenderMenu();
+	}
+}
+
+void STheatreTimeline::StartRender()
+{
+	if (TSharedPtr<IMenu> Open = RenderMenu.Pin())
+	{
+		Open->Dismiss();
+	}
 	FText Reason;
 	if (!CanRenderNow(Reason))	// re-checked: things may have changed while the menu was open
 	{
 		return;
 	}
-
-	// CanRenderNow guarantees the subsystem, a scene with shots, and a launcher. All shots for now; the shot-pick
-	// popup (default all) is plan 61 P5.1.
-	const UTheatreScene* Scene = GEditor->GetEditorSubsystem<UTheatreTimeline>()->GetScene();
-	TArray<FName> ShotNames;
-	for (const TObjectPtr<UTheatreShots>& Shot : Scene->GetShots())
+	const TSharedPtr<FTheatreRenderRequest> Settings = GetRenderSettings();
+	if (!EnumHasAnyFlags(Settings->Passes, ETheatreRenderPass::All))
 	{
-		if (Shot)
+		return;	// the menu keeps Render disabled while no pass is ticked
+	}
+
+	// CanRenderNow guarantees the subsystem, a scene with shots, and a launcher.
+	UTheatreTimeline* TSS = GEditor->GetEditorSubsystem<UTheatreTimeline>();
+	const UTheatreScene* Scene = TSS->GetScene();
+	TArray<FName> ShotNames;
+	if (const UTheatreShots* Shot = bIsInShotMode ? TSS->GetCurrentShot() : nullptr)
+	{
+		// Inside a shot: just this shot, re-flattened first so the render sees the shot as it is now.
+		FString Error;
+		if (!TSS->RefreshCurrentShotClip(&Error))
 		{
-			ShotNames.Add(Shot->ShotName);
+			FNotificationInfo Info(FText::Format(NSLOCTEXT("TheatreTimeline", "RenderShotRefreshFailed", "Render not started: could not update the shot's clip. {0}"),
+				FText::FromString(Error)));
+			Info.ExpireDuration = 10.f;
+			Info.bUseSuccessFailIcons = true;
+			if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+			{
+				Item->SetCompletionState(SNotificationItem::CS_Fail);
+			}
+			return;
+		}
+		ShotNames.Add(Shot->ShotName);
+	}
+	else
+	{
+		for (const TObjectPtr<UTheatreShots>& SceneShot : Scene->GetShots())
+		{
+			if (SceneShot)
+			{
+				ShotNames.Add(SceneShot->ShotName);
+			}
 		}
 	}
-	ITheatreRenderLauncher::Get()->RequestRender(*Scene, ShotNames, InFormat);
+	ITheatreRenderLauncher::Get()->RequestRender(*Scene, ShotNames, *Settings);
 }
 
 bool STheatreTimeline::CanSolveMocapNow(FText& OutReason) const
@@ -872,7 +1010,7 @@ void STheatreTimeline::BuildWidget()
 							.Height(32.f)
 							.bFlat(true)
 							// Was Save (lead, 2026-10-01: "repurpose that to render"); Save remains on the viewport
-							// toolbar and autosave. Disabled, with the reason as its tooltip, in shot view or with no
+							// toolbar and autosave. Opens the render menu (STheatreRenderMenu); disabled, with the reason as its tooltip, with no
 							// launcher registered.
 							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
 							.IsEnabled_Lambda([this]() { FText Reason; return CanRenderNow(Reason); })
@@ -1057,7 +1195,7 @@ void STheatreTimeline::BuildWidget()
 							.Height(32.f)
 							.bFlat(true)
 							// Was Save (lead, 2026-10-01: "repurpose that to render"); Save remains on the viewport
-							// toolbar and autosave. Disabled, with the reason as its tooltip, in shot view or with no
+							// toolbar and autosave. Opens the render menu (STheatreRenderMenu); disabled, with the reason as its tooltip, with no
 							// launcher registered.
 							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.Filmstrip"))
 							.IsEnabled_Lambda([this]() { FText Reason; return CanRenderNow(Reason); })

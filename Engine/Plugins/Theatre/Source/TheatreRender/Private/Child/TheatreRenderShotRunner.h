@@ -33,6 +33,8 @@ namespace TheatreRender::Child
 		bool bExportPng = false;
 		/** Absolute {OutputDir}/png. */
 		FString PngDir;
+		/** preset.passes: the passes delivered (beauty | depth | normal | mattes); the rest are dropped from every frame. */
+		TSet<FString> Passes;
 		TSubclassOf<AGameModeBase> GameMode;
 		/** Show MRQ's own render preview in one window (lead, 2026-10-01: "like the MRQ shows the render window"). */
 		bool bShowPreviewWindow = true;

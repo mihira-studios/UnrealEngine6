@@ -35,7 +35,8 @@ public:
 
 	//~ Begin ITheatreRenderLauncher
 	virtual bool CanRender(FText& OutReason) const override;
-	virtual void RequestRender(const UTheatreScene& Scene, const TArray<FName>& ShotNames, ETheatreRenderImageFormat Format) override;
+	virtual void RequestRender(const UTheatreScene& Scene, const TArray<FName>& ShotNames, const FTheatreRenderRequest& Request) override;
+	virtual FString GetDefaultOutputFolder() const override;
 	//~ End ITheatreRenderLauncher
 
 private:
@@ -50,7 +51,8 @@ private:
 	bool PrepareAndLaunch(const UTheatreScene& Scene, const TArray<FName>& ShotNames, TArray<FString>& OutErrors,
 		TArray<FString>& OutWarnings, TArray<FString>& OutSavedLayers);
 
-	/** The format of the render being prepared or running (RequestRender's choice). */
+	/** The format, passes and folder of the render being prepared or running (RequestRender's choice). */
+	FTheatreRenderRequest Request;
 	ETheatreRenderImageFormat ImageFormat = ETheatreRenderImageFormat::Exr;
 
 	bool Tick(float InDeltaTime);
@@ -61,7 +63,7 @@ private:
 
 	TArray<FShotRun> Shots;
 	FString ManifestDir;
-	FString RenderRoot;   // {RootPath}/{proj}/renders/{seq}
+	FString RenderRoot;   // {RootPath}/{proj}/renders/{seq}, or {Request.OutputFolder}/{seq}
 	FProcHandle ChildProcess;
 	bool bRunning = false;
 	bool bCancelRequested = false;

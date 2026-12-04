@@ -50,6 +50,7 @@ namespace TheatreRenderManifestTests
 		M.Preset.BeautyLayerName = TEXT("beauty");
 		M.Preset.DepthChannels = TEXT("Z");
 		M.Preset.ImageFormat = TEXT("exr");
+		M.Preset.Passes = TheatreRender::AllPasses();
 
 		FTheatreRenderManifestShot& S = M.Shots.AddDefaulted_GetRef();
 		S.Name = TEXT("sh004");
@@ -212,6 +213,23 @@ bool FTheatreRenderManifestSemanticsTest::RunTest(const FString& Parameters)
 	ExpectInvalid(*this, TEXT("FinalImage layer name"), [](FTheatreRenderManifest& M) { M.Preset.BeautyLayerName = TEXT("FinalImage"); }, TEXT("$.preset.beautyLayerName"));
 	ExpectInvalid(*this, TEXT("RGBA depth"), [](FTheatreRenderManifest& M) { M.Preset.DepthChannels = TEXT("RGBA"); }, TEXT("$.preset.depthChannels"));
 	ExpectInvalid(*this, TEXT("unknown image format"), [](FTheatreRenderManifest& M) { M.Preset.ImageFormat = TEXT("PNG"); }, TEXT("$.preset.imageFormat"));
+
+	// v3 passes and the user-chosen (absolute) render folder.
+	ExpectInvalid(*this, TEXT("no passes"), [](FTheatreRenderManifest& M) { M.Preset.Passes.Empty(); }, TEXT("$.preset.passes: must name at least one pass"));
+	ExpectInvalid(*this, TEXT("unknown pass"), [](FTheatreRenderManifest& M) { M.Preset.Passes = { TEXT("beauty"), TEXT("cryptomatte") }; }, TEXT("$.preset.passes[1]"));
+	ExpectInvalid(*this, TEXT("passes out of order"), [](FTheatreRenderManifest& M) { M.Preset.Passes = { TEXT("depth"), TEXT("beauty") }; }, TEXT("in the order"));
+	ExpectInvalid(*this, TEXT("absolute outputDir for another shot"), [](FTheatreRenderManifest& M) { M.Shots[0].OutputDir = TEXT("D:/renders/sc_01/sh003/v001"); }, TEXT("{folder}/sc_01/sh004/v###"));
+	ExpectInvalid(*this, TEXT("absolute outputDir with '..'"), [](FTheatreRenderManifest& M) { M.Shots[0].OutputDir = TEXT("D:/renders/../sc_01/sh004/v001"); }, TEXT("{folder}/sc_01/sh004/v###"));
+	{
+		FTheatreRenderManifest M = MakeCorSh004();
+		M.Preset.Passes = { TEXT("beauty"), TEXT("mattes") };
+		M.Shots[0].OutputDir = TEXT("D:/client/delivery/sc_01/sh004/v002");
+		FTheatreRenderManifest Parsed;
+		TArray<FString> Errors;
+		TestTrue(TEXT("a subset of passes and an absolute render folder parse"), TheatreRender::ParseManifest(TheatreRender::WriteManifest(M), Parsed, Errors));
+		TestEqual(TEXT("passes round-trip"), Parsed.Preset.Passes.Num(), 2);
+		TestEqual(TEXT("absolute outputDir round-trips"), Parsed.Shots.IsEmpty() ? FString() : Parsed.Shots[0].OutputDir, M.Shots[0].OutputDir);
+	}
 
 	// stageActor tokens.
 	ExpectInvalid(*this, TEXT("purposes without default"), [](FTheatreRenderManifest& M) { M.StageActor.Purposes = { TEXT("proxy") }; }, TEXT("must contain 'default'"));

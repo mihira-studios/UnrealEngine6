@@ -17,6 +17,32 @@ enum class ETheatreRenderImageFormat : uint8
 	Png,
 };
 
+/** The passes a render delivers (manifest preset.passes; the render menu's checkboxes). */
+enum class ETheatreRenderPass : uint8
+{
+	None = 0,
+	Beauty = 1 << 0,
+	/** Depth in cm, plus its viewable depth_preview. */
+	Depth = 1 << 1,
+	Normal = 1 << 2,
+	/** One matte layer per tag colour. */
+	Mattes = 1 << 3,
+	All = Beauty | Depth | Normal | Mattes,
+};
+ENUM_CLASS_FLAGS(ETheatreRenderPass);
+
+/** Everything the render menu chooses (2026-12-04). */
+struct FTheatreRenderRequest
+{
+	ETheatreRenderImageFormat Format = ETheatreRenderImageFormat::Exr;
+	ETheatreRenderPass Passes = ETheatreRenderPass::All;
+	/**
+	 * Where the shots are written: {OutputFolder}/{seq}/{shot}/v###. Empty = the pipeline's own render folder
+	 * ({proj}/renders/{seq}/{shot}/v###, ADR 59).
+	 */
+	FString OutputFolder;
+};
+
 /**
  * Starts a shot render from the lead's editor (plan 61 P1.3 / P5.1). The timeline's Render button reaches it via
  * IModularFeatures, so TheatreTimeline needs no link dependency on the render modules, and the button stays
@@ -51,6 +77,12 @@ public:
 	/** False with a user-facing reason when a render cannot start now (e.g. one is already running). */
 	virtual bool CanRender(FText& OutReason) const = 0;
 
-	/** Render the named shots of Scene, one clip window each, run sequentially in one render child. */
-	virtual void RequestRender(const UTheatreScene& Scene, const TArray<FName>& ShotNames, ETheatreRenderImageFormat Format) = 0;
+	/**
+	 * Render the named shots of Scene, one clip window each, run sequentially in one render child. From inside a shot,
+	 * ShotNames must be just that shot, and its clip must already be refreshed (UTheatreTimeline::RefreshCurrentShotClip).
+	 */
+	virtual void RequestRender(const UTheatreScene& Scene, const TArray<FName>& ShotNames, const FTheatreRenderRequest& Request) = 0;
+
+	/** The pipeline's render folder for the open scene ({root}/{proj}/renders), shown as the default; empty if unknown. */
+	virtual FString GetDefaultOutputFolder() const = 0;
 };

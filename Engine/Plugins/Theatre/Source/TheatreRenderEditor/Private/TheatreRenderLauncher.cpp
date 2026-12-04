@@ -201,13 +201,36 @@ bool FTheatreRenderLauncher::CanRender(FText& OutReason) const
 	return true;
 }
 
-void FTheatreRenderLauncher::RequestRender(const UTheatreScene& Scene, const TArray<FName>& ShotNames, ETheatreRenderImageFormat Format)
+FString FTheatreRenderLauncher::GetDefaultOutputFolder() const
+{
+	// {RootPath}/{proj}/renders, from the one stage actor's root ({RootPath}/{proj}/publish/sequences/{seq}/{seq}_scene.usda).
+	const FString Proj = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_PROJECT"));
+	UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+	if (Proj.IsEmpty() || !World)
+	{
+		return FString();
+	}
+	for (TActorIterator<AUsdStageActor> It(World); It; ++It)
+	{
+		const FString SceneRootAbs = Normalized(FPaths::ConvertRelativePathToFull(It->RootLayer.FilePath));
+		const FString Marker = FString::Printf(TEXT("/%s/publish/sequences/"), *Proj);
+		const int32 At = SceneRootAbs.Find(Marker, ESearchCase::IgnoreCase);
+		if (At != INDEX_NONE)
+		{
+			return SceneRootAbs.Left(At) / Proj / TEXT("renders");
+		}
+	}
+	return FString();
+}
+
+void FTheatreRenderLauncher::RequestRender(const UTheatreScene& Scene, const TArray<FName>& ShotNames, const FTheatreRenderRequest& InRequest)
 {
 	if (bRunning)
 	{
 		return;
 	}
-	ImageFormat = Format;
+	Request = InRequest;
+	ImageFormat = InRequest.Format;
 	TArray<FString> Errors;
 	TArray<FString> Warnings;
 	TArray<FString> SavedLayers;
@@ -242,10 +265,16 @@ bool FTheatreRenderLauncher::PrepareAndLaunch(const UTheatreScene& Scene, const 
 	}
 
 	// ---- 1. Pre-save preflight -------------------------------------------------------------------------------------
-	// V1 scene view only: shot edits reach the clips only via exit_shot's re-flatten (RULED "fine for now").
-	if (Timeline->GetCurrentShot())
+	// V1 inside a shot, only that shot renders, and the caller has already re-flattened its clip
+	// (UTheatreTimeline::RefreshCurrentShotClip, 2026-12-04); from the scene view, any shots.
+	const UTheatreShots* OpenShot = Timeline->GetCurrentShot();
+	if (OpenShot && (ShotNames.Num() != 1 || ShotNames[0] != OpenShot->ShotName))
 	{
-		Errors.Add(TEXT("V1: render from the scene view (a shot is open)"));
+		Errors.Add(FString::Printf(TEXT("V1: inside shot '%s' only that shot can render"), *OpenShot->ShotName.ToString()));
+	}
+	if (Request.Passes == ETheatreRenderPass::None)
+	{
+		Errors.Add(TEXT("no passes selected"));
 	}
 	// V2 no GenAnim bake running.
 	FText CannotLeave;
@@ -295,7 +324,14 @@ bool FTheatreRenderLauncher::PrepareAndLaunch(const UTheatreScene& Scene, const 
 	}
 	const FString SeqDir = FPaths::GetPath(SceneRootAbs);
 	const FString ClipsAbs = SeqDir / (Seq + TEXT("_scene_clips.usda"));
-	RenderRoot = RootPath / Proj / TEXT("renders") / Seq;
+	// The pipeline's render folder (ADR 59), or the folder chosen in the render menu (manifest v3, written absolute).
+	const bool bCustomFolder = !Request.OutputFolder.IsEmpty()
+		&& !Normalized(Request.OutputFolder).Equals(RootPath / Proj / TEXT("renders"), ESearchCase::IgnoreCase);
+	RenderRoot = bCustomFolder ? Normalized(FPaths::ConvertRelativePathToFull(Request.OutputFolder)) / Seq : RootPath / Proj / TEXT("renders") / Seq;
+	if (bCustomFolder && FPaths::IsRelative(Request.OutputFolder))
+	{
+		Errors.Add(FString::Printf(TEXT("the render folder '%s' is not an absolute path"), *Request.OutputFolder));
+	}
 
 	// Shots, by name, in scene order.
 	TArray<const UTheatreShots*> SelectedShots;
@@ -486,6 +522,17 @@ bool FTheatreRenderLauncher::PrepareAndLaunch(const UTheatreScene& Scene, const 
 	Manifest.Preset.BeautyLayerName = TEXT("beauty");
 	Manifest.Preset.DepthChannels = TEXT("Z");
 	Manifest.Preset.ImageFormat = ImageFormat == ETheatreRenderImageFormat::Png ? TEXT("png") : TEXT("exr");
+	// Canonical order (the manifest validator checks it).
+	const TPair<ETheatreRenderPass, const TCHAR*> PassTokens[] = { { ETheatreRenderPass::Beauty, TheatreRender::PassBeauty },
+		{ ETheatreRenderPass::Depth, TheatreRender::PassDepth }, { ETheatreRenderPass::Normal, TheatreRender::PassNormal },
+		{ ETheatreRenderPass::Mattes, TheatreRender::PassMattes } };
+	for (const TPair<ETheatreRenderPass, const TCHAR*>& Pass : PassTokens)
+	{
+		if (EnumHasAnyFlags(Request.Passes, Pass.Key))
+		{
+			Manifest.Preset.Passes.Add(Pass.Value);
+		}
+	}
 
 	// V5 clip windows from the SAVED clips layer.
 	TArray<FTheatreClipWindow> Windows;
@@ -548,10 +595,14 @@ bool FTheatreRenderLauncher::PrepareAndLaunch(const UTheatreScene& Scene, const 
 			Errors.Add(FString::Printf(TEXT("V6: shot '%s': %s"), *Name, *CameraError));
 		}
 
-		// V14 resolution from cam_<scope>'s filmback at the shot's first frame, on the live composed stage.
+		// V14 resolution from cam_<scope>'s filmback at the shot's first frame, on the live composed stage. Inside a shot
+		// the live stage holds the shot's lay, not the clips, so read the active camera (what the bake copies onto
+		// cam_<scope>) over the shot's own frames instead.
 		TheatreRender::FCameraFilmback Filmback;
 		double Aspect = 16.0 / 9.0;
-		if (!TheatreRender::ReadCameraFilmback(UsdStage, CameraPrim, Window->StageRange, Filmback, CameraError))
+		const bool bReadOpenShot = OpenShot != nullptr;
+		const FString FilmbackPrim = bReadOpenShot ? Shot->ActiveCamera : CameraPrim;
+		if (!TheatreRender::ReadCameraFilmback(UsdStage, FilmbackPrim, bReadOpenShot ? Window->LocalRange : Window->StageRange, Filmback, CameraError))
 		{
 			Errors.Add(FString::Printf(TEXT("V14: shot '%s': %s"), *Name, *CameraError));
 			continue;
@@ -563,7 +614,7 @@ bool FTheatreRenderLauncher::PrepareAndLaunch(const UTheatreScene& Scene, const 
 		}
 		if (!Filmback.bAuthored || Filmback.HorizontalAperture <= 0.0 || Filmback.VerticalAperture <= 0.0)
 		{
-			Warnings.Add(FString::Printf(TEXT("V14: shot '%s': no usable filmback on %s; using 16:9"), *Name, *CameraPrim));
+			Warnings.Add(FString::Printf(TEXT("V14: shot '%s': no usable filmback on %s; using 16:9"), *Name, *FilmbackPrim));
 		}
 		else
 		{
@@ -614,7 +665,7 @@ bool FTheatreRenderLauncher::PrepareAndLaunch(const UTheatreScene& Scene, const 
 			Errors.Add(FString::Printf(TEXT("V9: shot '%s': %s"), *Entry.Name, *ClaimError));
 			continue;
 		}
-		Entry.OutputDir = RelativeTo(RootPath, VersionDir);
+		Entry.OutputDir = bCustomFolder ? Normalized(VersionDir) : RelativeTo(RootPath, VersionDir);
 		FShotRun& Run = Shots.AddDefaulted_GetRef();
 		Run.Name = Entry.Name;
 		Run.OutputDir = VersionDir;
