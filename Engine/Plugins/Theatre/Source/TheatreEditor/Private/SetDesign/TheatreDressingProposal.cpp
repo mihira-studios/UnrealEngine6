@@ -35,6 +35,7 @@
 #include "SceneView.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
+#include "Policies/CondensedJsonPrintPolicy.h"
 #include "Slate/SceneViewport.h"
 #include "UObject/StrongObjectPtr.h"
 #include "USDStageActor.h"

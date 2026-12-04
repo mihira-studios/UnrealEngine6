@@ -20,6 +20,9 @@
 
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
+#include "Framework/SlateDelegates.h"
+#include "Templates/SubclassOf.h"
+#include "UObject/WeakObjectPtr.h"
 #include "Misc/FrameNumber.h"
 #include "Math/Range.h"
 #include "Containers/Array.h"
