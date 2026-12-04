@@ -70,10 +70,10 @@ namespace TheatreMocapJob
 	 * missing, the seed failing). Windows PowerShell prints the message, then "At <path>\mocap.ps1:<line> char:<col>":
 	 * the line before that is the reason. Empty when the log holds no such error.
 	 */
-	FString ReadWrapperError(const FString& LogPath)
+	FString ReadWrapperError(const FString& WrapperLogPath)
 	{
 		TArray<FString> Lines;
-		if (!FFileHelper::LoadFileToStringArray(Lines, *LogPath))
+		if (!FFileHelper::LoadFileToStringArray(Lines, *WrapperLogPath))
 		{
 			return FString();
 		}
