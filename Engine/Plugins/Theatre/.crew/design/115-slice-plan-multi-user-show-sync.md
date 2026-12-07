@@ -1056,3 +1056,19 @@ Lead: AI Genesis (tripo / fal / ...) and the coming terrain builder write finish
   every asset their sequences use (doc 132 section 19), and a few GB per new asset over the VPN.
 - **Order:** doc 132 decision 11 (approve the `catalog` kind; default approve) -> doc 133 8a + 8c. 8c can ship before
   the copy-on-add UI (8b / 9): it is only the store kind + the `_classify_publish` rule.
+
+## 28. 4.1.0 beta check-in failure "put open part: Permission denied" (2026-12-07, fixed by the main agent, unreleased)
+
+- **Seen:** lead, 4.1.0 beta (launcher 2.2.0), gen63 sc04 check-in failed; lock and work kept. `T:` left
+  `tmp/w-58fc.../<sha>.part`, 525 bytes = the complete `sc04_scene.usda`. ACLs on `T:\.theatre-store` are fine (Everyone M).
+- **Cause (my reading, the launcher console's `put ... retry` line would confirm the first step):** something on the client
+  (AV / indexer) held the just-written part with no write sharing. Python's `open()` goes through the C runtime, which turns
+  that sharing violation into a bare EACCES with no winerror, so `map_os_error` called it a real ACL denial
+  (`PermissionDenied`, never retried). Reads already retried this (`_with_transient_retry`); the put path did not. Same
+  family as the slice 8a rename finding.
+- **Fix (showsync `platforms/smb/__init__.py`):** every put-path file op (stat / open / verify / discard / publish rename of
+  the part) retries a transient denial for ~6.5 s (`_PUT_TRANSIENT_RETRIES = 25`); a real denial still surfaces as
+  `PermissionDenied` after that. Test `tests/test_smb_put_scanner_hold.py` reproduces the bare EACCES with a real
+  read-only share-mode handle. Suite: 736 passed.
+- **Needs a launcher release** (showsync is bundled in the launcher exe). Until then: restart the launcher; its start-up
+  recovery re-runs the check-in and resumes from the complete part.
