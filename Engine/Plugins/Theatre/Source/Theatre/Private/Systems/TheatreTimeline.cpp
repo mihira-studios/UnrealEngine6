@@ -2893,6 +2893,46 @@ bool UTheatreTimeline::ExitCurrentShot(const FString& StagePath, FString* OutErr
 		CurrentScene ? CurrentScene->GetShotNames() : TArray<FString>(), OutError);
 }
 
+bool UTheatreTimeline::RefreshCurrentShotClip(FString* OutError)
+{
+	const UTheatreShots* Shot = CurrentShot;
+	AUsdStageActor* StageActor = ObservedStageActor.IsValid() ? ObservedStageActor.Get() : CurrentUsdStage;
+	if (!Shot || !StageActor || !StageActor->GetUsdStage())
+	{
+		if (OutError)
+		{
+			*OutError = !Shot ? TEXT("no shot is entered") : TEXT("no open stage");
+		}
+		return false;
+	}
+	// Same path ExitToSceneView hands ExitShot.
+	const FString StagePath = StageActor->RootLayer.FilePath;
+	const FString ShotName = Shot->ShotName.ToString();
+
+	// 1. The shot's edits to disk (the viewport Save: in a shot, save_root_layer resolves to the edits layer).
+	SaveScene();
+
+	// 2. Re-flatten the clip + bake the active camera, then rebuild the playlist, exactly as exit_shot does with shot_order.
+	const float Fps = GetTargetFrameRate();
+	const float ShotStart = (float)Shot->ShotStartFrame.Value;
+	const float ShotEnd = ShotStart + Shot->ShotDuration * Fps;
+	if (!UTheatreStatics::UpdateShotClip(StagePath, ShotName, ShotStart, ShotEnd, Shot->ActiveCamera, /*bUpdatePlaylist*/ false, OutError))
+	{
+		return false;
+	}
+	TArray<FString> ShotOrder = CurrentScene ? CurrentScene->GetShotNames() : TArray<FString>();
+	if (!ShotOrder.Contains(ShotName))
+	{
+		ShotOrder = { ShotName };
+	}
+	if (!UTheatreStatics::RebuildSceneClips(StagePath, ShotOrder, /*bRegenerateManifest*/ true, OutError))
+	{
+		return false;
+	}
+	UE_LOG(LogTemp, Display, TEXT("[render] %s: edits saved and clip re-flattened for a render from inside the shot."), *ShotName);
+	return true;
+}
+
 bool UTheatreTimeline::LeaveShotBeforeStageChange(const TCHAR* Why)
 {
 	UTheatreShots* Shot = CurrentShot;

@@ -8,7 +8,7 @@
   "tooling": {
     "deployments": {
       "repo": "mihira-studios/prod_deployments",
-      "commit": "60622feef1a84834e7382db26105bc5318549bed"
+      "commit": "02ae758e08c316fecb6ebe15699a11720ba174ec"
     }
   },
   "components": {

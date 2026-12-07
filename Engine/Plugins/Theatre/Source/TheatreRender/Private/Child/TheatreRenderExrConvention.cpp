@@ -287,8 +287,17 @@ namespace TheatreRender::Child::Private
 	}
 }
 
+FString TheatreRender::Child::GetPassForPart(const FString& InPartName)
+{
+	if (InPartName == TEXT("beauty") || InPartName == TEXT("depth") || InPartName == TEXT("normal"))
+	{
+		return InPartName;
+	}
+	return InPartName == TEXT("depth_preview") ? FString(TEXT("depth")) : FString(TEXT("mattes"));
+}
+
 bool TheatreRender::Child::RewriteExrToTheatreConvention(const FString& InPath, const FShotTags* InTags, FString& OutError, FString* OutTagColourSkipped,
-	const FDepthRange* InShotDepth)
+	const FDepthRange* InShotDepth, const TSet<FString>* InKeepPasses)
 {
 	using namespace TheatreRender::Child::Private;
 
@@ -439,6 +448,22 @@ bool TheatreRender::Child::RewriteExrToTheatreConvention(const FString& InPath, 
 			Parts.push_back(std::move(Mask));
 		}
 		StripCryptomatte(Parts);	// also strips the cryptomatte/* metadata the masks inherited
+
+		// preset.passes (the render menu's checkboxes): drop the parts of every pass not asked for. Everything above still
+		// ran on the full frame, so the mattes and depth_preview are built the same whatever is kept.
+		if (InKeepPasses && !InKeepPasses->IsEmpty())
+		{
+			Parts.erase(std::remove_if(Parts.begin(), Parts.end(), [InKeepPasses](const FPartData& Part)
+			{
+				const FString Name = Part.Header.hasName() ? FString(UTF8_TO_TCHAR(Part.Header.name().c_str())) : FString();
+				return !InKeepPasses->Contains(GetPassForPart(Name));
+			}), Parts.end());
+			if (Parts.empty())
+			{
+				OutError = FString::Printf(TEXT("%s: none of the selected passes is in this frame (mattes need colour-tagged characters, props or environments)."), *InPath);
+				return false;
+			}
+		}
 		if (InTags && !InTags->IsEmpty())
 		{
 			const std::string TagsJson = TCHAR_TO_UTF8(*InTags->HeaderJson);

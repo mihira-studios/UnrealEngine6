@@ -111,6 +111,13 @@ struct FTheatreRenderManifestPreset
 	 * the EXRs are an intermediate and are deleted once their PNGs are written.
 	 */
 	UPROPERTY() FString ImageFormat;
+	/**
+	 * v3: the passes delivered, a non-empty subset of beauty | depth | normal | mattes, in that order (the render menu's
+	 * checkboxes, 2026-12-04). Every pass is still rendered (the EXR conventions need beauty and depth); the ones not
+	 * listed are dropped from the delivered EXR, and so from the PNGs. "depth" covers depth and depth_preview,
+	 * "mattes" every tag-colour matte layer.
+	 */
+	UPROPERTY() TArray<FString> Passes;
 };
 
 USTRUCT()
@@ -169,7 +176,10 @@ struct FTheatreRenderManifestShot
 	/** INCLUSIVE shot-local frames (file frame numbers). */
 	UPROPERTY() FTheatreRenderFrameRange LocalRange;
 	UPROPERTY() FTheatreRenderManifestCamera Camera;
-	/** Exactly {proj}/renders/{seq}/{shot}/v### (ADR 59). */
+	/**
+	 * {proj}/renders/{seq}/{shot}/v### relative to project.rootPath (ADR 59), or, v3, an ABSOLUTE {folder}/{seq}/{shot}/v###
+	 * under a folder the user chose in the render menu (2026-12-04: "render straight to the chosen folder").
+	 */
 	UPROPERTY() FString OutputDir;
 	UPROPERTY() FTheatreRenderManifestOutput Output;
 };
@@ -179,7 +189,7 @@ struct FTheatreRenderManifest
 {
 	GENERATED_BODY()
 
-	static constexpr int32 CurrentVersion = 2;   // 2 (2026-10-14): preset.imageFormat
+	static constexpr int32 CurrentVersion = 3;   // 2 (2026-10-14): preset.imageFormat; 3 (2026-12-04): preset.passes, absolute outputDir
 
 	UPROPERTY() int32 ManifestVersion = CurrentVersion;
 	/** GUID; provenance only (excluded from "same inputs" comparison, doc 57 §9). */
@@ -197,6 +207,19 @@ namespace TheatreRender
 {
 	/** The v1 preset id and its fixed self-description values (ADR 58 §3; the reader refuses anything else). */
 	inline const TCHAR* const PresetIdV1 = TEXT("theatre.shot.v1");
+
+	/** preset.passes tokens, in their canonical order. */
+	inline const TCHAR* const PassBeauty = TEXT("beauty");
+	inline const TCHAR* const PassDepth = TEXT("depth");
+	inline const TCHAR* const PassNormal = TEXT("normal");
+	inline const TCHAR* const PassMattes = TEXT("mattes");
+	inline TArray<FString> AllPasses() { return { PassBeauty, PassDepth, PassNormal, PassMattes }; }
+
+	/** True for an outputDir written as an absolute path (a user-chosen render folder, v3) rather than ADR 59's relative one. */
+	inline bool IsAbsoluteOutputDir(const FString& InOutputDir)
+	{
+		return InOutputDir.StartsWith(TEXT("/")) || (InOutputDir.Len() >= 2 && InOutputDir[1] == TEXT(':'));
+	}
 
 	/**
 	 * Strict parse + semantic validation (ADR 58 §1). Refuses an unknown manifestVersion, an unknown field at any

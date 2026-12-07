@@ -10,6 +10,8 @@ class UTheatreShots;
 class STimelineOutliner;
 class SMenuAnchor;
 enum class ETheatreRenderImageFormat : uint8;
+struct FTheatreRenderRequest;
+class IMenu;
 
 
 /*
@@ -56,14 +58,25 @@ protected:
 	FReply OnRefreshButtonClicked();
 
 	/**
-	 * The header's right-hand button, repurposed from Save to Render (lead, 2026-10-01). Renders every shot of the
-	 * current scene, one clip window each, through ITheatreRenderLauncher. Scene view only: a shot's edits reach
-	 * the render only via the clip re-flatten that exit_shot performs, so rendering from shot view would silently
-	 * render the shot's previous flatten. Save stays on the viewport toolbar and autosave.
+	 * The header's right-hand button, repurposed from Save to Render (lead, 2026-10-01). Opens the render menu
+	 * (STheatreRenderMenu, 2026-12-04: format, passes, folder, Render). From the scene view Render renders every shot
+	 * of the scene; inside a shot it renders just that shot, after re-flattening its clip
+	 * (UTheatreTimeline::RefreshCurrentShotClip) so the render sees the shot as it is now. Save stays on the
+	 * viewport toolbar and autosave.
 	 */
 	FReply OnRenderButtonClicked();
-	/** Renders every shot of the scene in InFormat (the Render button's EXR / PNG menu). */
-	void StartRender(ETheatreRenderImageFormat InFormat);
+	/** Pushes the render menu at RenderMenuPosition (also used to re-open it after the folder dialog). */
+	void OpenRenderMenu();
+	/** The menu's Browse...: a folder dialog, then the menu again. */
+	void BrowseRenderFolder();
+	/** Renders with the menu's settings: every shot from the scene view, the open shot from inside one. */
+	void StartRender();
+	/** The menu's choices, loaded from / saved to the per-project editor ini. */
+	TSharedPtr<FTheatreRenderRequest> GetRenderSettings();
+	void SaveRenderSettings() const;
+	TSharedPtr<FTheatreRenderRequest> RenderSettings;
+	TWeakPtr<IMenu> RenderMenu;
+	FVector2D RenderMenuPosition = FVector2D::ZeroVector;
 	/** True when a render can start now; otherwise false with the reason the tooltip shows. */
 	bool CanRenderNow(FText& OutReason) const;
 	FText GetRenderButtonToolTip() const;
