@@ -377,7 +377,10 @@ namespace TheatreRender::Child
 		{
 			FShotState& Entry = Shots.AddDefaulted_GetRef();
 			Entry.Job.Shot = Shot;
-			Entry.Job.OutputDir = ResolvePath(Shot.OutputDir);
+			// v3: a user-chosen render folder is written absolute; ADR 59's is relative to project.rootPath.
+			Entry.Job.OutputDir = TheatreRender::IsAbsoluteOutputDir(Shot.OutputDir) ? Shot.OutputDir : ResolvePath(Shot.OutputDir);
+			FPaths::NormalizeFilename(Entry.Job.OutputDir);
+			Entry.Job.Passes = TSet<FString>(Manifest.Preset.Passes);
 			Entry.Job.ExrDir = FPaths::Combine(Entry.Job.OutputDir, ExrDirName);
 			Entry.Job.FileStem = FString::Printf(TEXT("%s_%s_%s"), *Seq, *Shot.Name, *FPaths::GetCleanFilename(Entry.Job.OutputDir));
 			Entry.Job.bExportPng = Manifest.Preset.ImageFormat == TEXT("png");

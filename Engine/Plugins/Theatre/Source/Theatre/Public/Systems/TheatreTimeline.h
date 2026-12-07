@@ -561,6 +561,14 @@ public:
 	bool ExitCurrentShot(const FString& StagePath, FString* OutError = nullptr);
 
 	/**
+	 * Render from inside a shot (2026-12-04): exit_shot's steps 1 and 2 WITHOUT its composition swap - save the shot's
+	 * edits (SaveScene), re-flatten its clip with the active-camera bake (add_shot_clip) and rebuild the clip playlist
+	 * (rebuild_scene_clips) - so the render child, which reads the saved clip, renders the shot as it is now. The shot
+	 * stays entered. Returns false (OutError = why) with no current shot or when a step fails.
+	 */
+	bool RefreshCurrentShotClip(FString* OutError = nullptr);
+
+	/**
 	 * The stage is about to close or switch (editor shutdown, opening another scene): leave the current shot
 	 * the normal way FIRST - exit_shot saves the shot's edits, re-flattens + upserts its clip, puts the scene root
 	 * back to [scene_clips, master] and the edit target on master - so nothing that saves layers on the way

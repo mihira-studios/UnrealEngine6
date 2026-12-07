@@ -61,7 +61,14 @@ namespace TheatreRender::Child
 	 * could not be built, the frame is still rewritten and OutTagColourSkipped (if given) says why.
 	 * InShotDepth (may be null or empty): the shot's depth range (ScanExrDepthRange over every frame); adds the part
 	 * "depth_preview" (HALF R=G=B = DepthPreview01) after "depth", which keeps the real distance in cm for comp.
+	 * InKeepPasses (may be null = keep all): preset.passes; the parts of any other pass are dropped from the written file.
 	 */
 	bool RewriteExrToTheatreConvention(const FString& InPath, const struct FShotTags* InTags, FString& OutError, FString* OutTagColourSkipped = nullptr,
-		const FDepthRange* InShotDepth = nullptr);
+		const FDepthRange* InShotDepth = nullptr, const TSet<FString>* InKeepPasses = nullptr);
+
+	/**
+	 * The preset.passes token a Theatre-convention EXR part belongs to: "beauty", "depth" (depth and depth_preview),
+	 * "normal", and "mattes" for every other part (the tag-colour matte layers).
+	 */
+	FString GetPassForPart(const FString& InPartName);
 }
