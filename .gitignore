@@ -263,6 +263,9 @@ Saved/
 /Engine/Extras/Flutter
 /Engine/Platforms/VisionOS
 /Engine/Plugins/Media/PixelStreaming/Resources
+/Engine/Plugins/Media/PixelStreaming/Resources/**
+/Engine/Plugins/Media/PixelStreaming2/Resources
+/Engine/Plugins/Media/PixelStreaming2/Resources/**
 /Engine/Plugins/Performance/AutomatedPerfTesting/Build
 
 # Annoying windows files
