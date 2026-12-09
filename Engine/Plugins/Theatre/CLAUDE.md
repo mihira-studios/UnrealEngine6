@@ -847,13 +847,19 @@ Third-party Python packages (requests, numpy, dateutil, etc.) are bundled in `Co
   `C:/dev/python/theatre_dcc` add-ons to `{RootPath}/{proj}/interim_packs/<proj>_<scope>_<UTC>/`) -> the open scene.
   `Theatre.Previz.List`, `Theatre.Previz.Import <pack>` (`Systems/TheatrePrevizImport.cpp`): Shot Design, scene format 3,
   NO shots yet (re-import is B6). Steps: checks -> `assetlib.publish_previz_pack` (environment = 4x4 terrain tiles +
-  assembly in `publish/environments/<env>/`, props AND ground props in `publish/props/<env>/`; ground props are referenced
+  assembly in `publish/environments/<env>/`, props AND ground props in content-named folders `publish/props/<env>/<asset>/<hash16>/` (2026-12-09: hash16 =
+  `utils/content_digest` of the folder, show sync's name for it; changed content = a new folder, the flat 12-01 layout is
+  refused, not upgraded - never released); ground props are referenced
   from the env assembly so they sit under `env/` = choreoGRAPH ground; never overwrites, same content hash reused, a
   show-sync managed environment refused) -> the timeline's own Add Shot per pack shot, ONE apply -> `stagelib.place_previz_pack`
   (master: env + static props with the DCC's exact names via `_place_asset(exact_name=)`, one camera per DCC camera; per
   shot a camera take through `import_camera_take` + the shot's active camera in the scene data; saves master, like
   `add_camera`). B2 exports cameras, shots and everything static; animated props, vehicles, characters are skipped and listed.
   No materials (lead: separate translation pipe).
+  **After the import Theatre owns cameras and shots** (lead 2026-12-09): no later import touches them; re-import =
+  animation as new takes (B4 / B5). Each shot's scene-data record carries `dcc_source` (`theatre:shot:dccSource:*`: the
+  DCC frames it came from; `scene_data.dcc_frame_for_local` maps a local frame = fixed offset, since a resize only moves
+  a shot's end); backfill for older imports: `stagelib.record_previz_shot_sources`.
 - **A drop no longer saves master** (lead 2026-11-30, "yes, apply the drop fix"): `primlib.add_asset` (every C++
   `AddAssetToStage` drop: drag-drop, asset-library statics, blockout kit) authors the payload arc and transform in memory
   (`_place_asset(save_master=False)`, now the default; `True` only for an explicit caller). Before, `add_payload` saved

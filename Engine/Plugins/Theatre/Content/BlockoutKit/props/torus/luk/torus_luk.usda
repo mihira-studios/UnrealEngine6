@@ -1,9 +1,0 @@
-#usda 1.0
-(
-    subLayers = [
-        @../geo/torus_gpl.usda@,
-        @../mat/torus_mat.usda@
-    ]
-    upAxis = "Y"
-    metersPerUnit = 1
-)
