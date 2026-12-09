@@ -6642,6 +6642,35 @@
       "x-mutation-scope": "write-asset"
     },
     {
+      "name": "publish_scene_drafts",
+      "description": "Publish the previz drafts placed in a scene and move its placements onto the published versions, only after\nthe user clicks Yes on the dialog this call shows in Theatre. Call querylib.plan_scene_drafts first, show the\nuser its summary, and call this only when the user asked to publish their drafts.\n\nArgs:\n    stage_path: Any layer of the sequence (scene root, shot root, master), or its directory.\n    plan_token: The plan_token from querylib.plan_scene_drafts, unchanged. A changed draft or placement makes it\n        stale: plan again.\n    choices: Exactly the choices the plan was made with (None if none).\n\nReturns:\n    {\"status\": \"done\" | \"partial\" | \"declined\" | \"nothing\", \"message\",\n     \"drafts\": [{\"asset_type\", \"asset_name\", \"status\": \"published\" | \"promoted\" | \"used\" | \"refused\" | \"failed\",\n                 \"to_label\", \"reason\"}], \"saved\": false}\n    \"declined\" = the user clicked No; nothing was published. Master is left unsaved: tell the user to save the\n    scene, then check it in.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "plan_token": {
+            "type": "string"
+          },
+          "choices": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path",
+          "plan_token"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "assetlib",
+      "x-mutation-scope": "write-stage"
+    },
+    {
       "name": "save_style_pack",
       "description": "Write a lint-clean style pack into the project's style folder: a building_style/1 pack, or (I0) an\ninterior_style/1 pack; the pack's own `format` picks its lint.\n\nArgs:\n    pack:      The pack (draft_style_pack's \"pack\"), confirmed by the director.\n    proj_root: The resolved UTheatreStageSettings::RootPath.\n    proj_name: Project code, e.g. 'bb3'.\n\nReturns:\n    {\"saved\": path, \"style\", \"version\", \"scope\": \"project\",\n     \"unchanged\": bool,         # the same pack was already saved\n     \"previous\": path | None}   # the replaced version, kept in _versions/<style>@<version>.json\n\nRaises:\n    ValueError: the pack fails its lint, its id is a library pack's, or it changes a saved\n                pack without a new version. Nothing is written then.",
       "parameters": {
@@ -7152,6 +7181,32 @@
         "additionalProperties": false
       },
       "x-lib": "primlib"
+    },
+    {
+      "name": "link_character_standins",
+      "description": "Label the scene's stand-in characters with the catalog character each tag stands in for, only after the user\nclicks Yes on the dialog this call shows in Theatre. Call querylib.plan_character_standins with the same mapping\nfirst and pass its plan_token.\n\nArgs:\n    stage_path: Any layer of the sequence (scene root, shot root, master), or its directory.\n    mapping: {tag: \"characters/<category>/<name>\"}, exactly as passed to plan_character_standins.\n    plan_token: The plan_token plan_character_standins returned for this mapping.\n\nReturns:\n    {\"status\": \"done\" | \"declined\", \"linked\": <placements labelled>, \"message\", \"saved\": false}\n    Tell the user to save the scene. Nothing about the stand-ins' look or animation changes.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "mapping": {
+            "type": "object"
+          },
+          "plan_token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage_path",
+          "mapping",
+          "plan_token"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "primlib",
+      "x-mutation-scope": "write-stage"
     },
     {
       "name": "place_assembly_draft",
@@ -9323,6 +9378,31 @@
       "x-lib": "querylib"
     },
     {
+      "name": "plan_character_standins",
+      "description": "List the scene's stand-in character placements grouped by blockout tag, and the project's catalog characters.\nRead-only.\n\nArgs:\n    stage_path: Any layer of the sequence (scene root, shot root, master), or its directory.\n    mapping: Optional {tag: \"characters/<category>/<name>\"}, each value one of `catalog_characters[].key`.\n        Given, the result also carries `changes` and the `plan_token` that primlib.link_character_standins needs.\n\nReturns:\n    {\"scene\", \"summary\": [one line per tag], \"tags\": [{\"tag\", \"placements\", \"prims\", \"kits\", \"stands_in_for\",\n     \"suggested\": [catalog keys that look like the tag; a hint only]}],\n     \"catalog_characters\": [{\"key\", \"category\", \"name\", \"availability\"}],\n     \"changes\": [{\"tag\", \"stands_in_for\", \"placements\", \"replaces\"}], \"mapping\", \"plan_token\"}\n    Never pick the mapping yourself: show the tags and the suggestions and let the user choose.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "mapping": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib",
+      "x-mutation-scope": "read"
+    },
+    {
       "name": "plan_route_loosen",
       "description": "What would \"make them less robotic\" do to a group? Computes, for each selected CHARACTER take, the loose numbers (a pace in\npercent and a departure delay in seconds on its START / each STOP mark) the action would leave, and which marks change.\nNOTHING is written. Plan first, then write the numbers with animlib.propose_set_route_loose (agents) or let the tray apply them.\n\nActions (the LEADER is the take in `leader_take_path`; the followers are the other selected takes):\n  loosen  fills in values ONLY where a follower has none: its pace, its START delay and a delay on each of its STOP marks\n          (a START that leaves before the shot, or the lone START of a one-mark take, gets no delay). The values are small and different for every follower and\n          every stop (about 0.5 s of spread and +-5 % pace), derived deterministically from the takes' ids, so asking twice gives\n          the same numbers. Anything already there - a director's hand edit included - is kept; a second call changes nothing.\n          NEVER touches the leader.\n  more    every existing value on every selected take (the leader included) x1.5, clamped to 3 s / 15 %. With no value anywhere\n          in the selection it acts as loosen.\n  less    every existing value / 1.5; a delay that drops below 0.15 s, or a pace below 1.5 %, is removed (three presses from the\n          base level clear it). The leader included.\n  clear   removes every loose value from every selected take (the leader included).\nMark kinds are read from the current route: only a literal START or STOP mark can carry a delay.\n\nRefused (ValueError): an action that is not one of loosen / more / less / clear; an empty or duplicated take list; a take that is\nnot a readable Character Route take of this shot (a prop / camera, ORPHANED, ...); for loosen / more / less, an existing value that\nis out of range (use clear).\n\nArgs:\n    stage_path:       SCENE ROOT `.../sequences/{seq}/{seq}_scene.usda`, shot entered.\n    shot:             Shot id, e.g. 'sh001'.\n    take_paths:       The selected takes' composed paths (leader included when it is selected).\n    leader_take_path: The leader's composed take path.\n    action:           \"loosen\" | \"more\" | \"less\" | \"clear\".\n\nReturns:\n    {\"action\", \"leader_take_path\", \"changed\": bool, \"takes\": [per selected take, in the order given:\n      {\"take_path\", \"take_id\", \"is_leader\", \"pace_percent\": the pace it would have after (None = stock),\n       \"depart_delays\": {mark: seconds} it would have after, \"pace_changed\": bool, \"changed_marks\": [mark names],\n       \"changed\": bool, \"set_route_loose\": {\"pace_percent\": None (leave) | 0 (remove) | value,\n       \"depart_delays\": {mark: 0 (remove) | seconds}} - exactly the arguments that write the change,\n       \"removed_stale\": [{\"take_path\", \"mark\", \"reason\"}]}], \"removed_stale\": [every take's entries, flat]}\n    more / less REMOVE (never scale, never refuse the group for) a stored delay that can no longer apply: its mark is no longer a\n    START / STOP, it is a START that leaves before the shot, or it is the lone START of a one-mark (standing) take.",
       "parameters": {
@@ -9350,6 +9430,31 @@
           "take_paths",
           "leader_take_path",
           "action"
+        ],
+        "additionalProperties": false
+      },
+      "x-lib": "querylib",
+      "x-mutation-scope": "read"
+    },
+    {
+      "name": "plan_scene_drafts",
+      "description": "List every previz draft placed in a scene's master and what publishing it would do. Read-only.\n\nArgs:\n    stage_path: Any layer of the sequence (scene root, shot root, master), or its directory.\n    choices: Only for drafts whose action is \"choose\" (their name already has a version on this machine with\n        other geometry, usually another artist's asset): {asset_name: \"use\" | \"publish\"}, THE USER'S pick, asked\n        after showing them that draft's summary line. \"use\" = the existing version replaces the draft (sizes in\n        `existing`); \"publish\" = the draft becomes the next number of that asset, and scenes on the older one are\n        offered it as an update. Never pick for the user. Pass the same choices to publish_scene_drafts.\n\nReturns:\n    {\"scene\", \"master\", \"plan_token\", \"summary\": [one line per draft],\n     \"drafts\": [{\"asset_type\", \"asset_name\", \"action\": \"publish\" | \"promote\" | \"use\" | \"choose\" | \"refused\",\n                 \"label\", \"placements\", \"prims\", \"reason\", \"existing\", \"animated_prims\", \"outside_master\"}],\n     \"to_publish\", \"to_promote\", \"to_use\", \"to_choose\", \"refused\"}\n    action \"publish\" = becomes a new numbered version; \"promote\" = already published from this exact draft,\n    only the placements move; \"use\" = the placements move onto the existing version; \"choose\" = waits for\n    the user's choice (not done until chosen); \"refused\" = cannot, with the reason. Pass plan_token unchanged to\n    assetlib.publish_scene_drafts. The token goes stale when a draft or a placement changes.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage_path": {
+            "type": "string"
+          },
+          "choices": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "stage_path"
         ],
         "additionalProperties": false
       },

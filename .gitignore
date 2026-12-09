@@ -291,21 +291,21 @@ Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/**
 # re-ignore Content's other children to keep the blanket rule's effect.
 !/Engine/Plugins/Theatre/Content/
 /Engine/Plugins/Theatre/Content/*
-!/Engine/Plugins/Theatre/Content/BlockoutKit/
-!/Engine/Plugins/Theatre/Content/BlockoutKit/**
-!/Engine/Plugins/Theatre/Content/Direction/
-!/Engine/Plugins/Theatre/Content/Direction/**
-!/Engine/Plugins/Theatre/Content/Modifiers/
-!/Engine/Plugins/Theatre/Content/Modifiers/**
-!/Engine/Plugins/Theatre/Content/Slate/
-!/Engine/Plugins/Theatre/Content/Slate/**
-!/Engine/Plugins/Theatre/Content/Resources/
-!/Engine/Plugins/Theatre/Content/Resources/**
-# Plugin-owned materials the C++ loads by path (M_WaypointGhost). Loaded with
-# LOAD_NoWarn|LOAD_Quiet, so a missing one falls back silently to an engine material -
-# it has to travel with the source that references it.
-!/Engine/Plugins/Theatre/Content/Materials/
-!/Engine/Plugins/Theatre/Content/Materials/**
+#!/Engine/Plugins/Theatre/Content/BlockoutKit/
+#!/Engine/Plugins/Theatre/Content/BlockoutKit/**
+#!/Engine/Plugins/Theatre/Content/Direction/
+#!/Engine/Plugins/Theatre/Content/Direction/**
+#!/Engine/Plugins/Theatre/Content/Modifiers/
+#!/Engine/Plugins/Theatre/Content/Modifiers/**
+#!/Engine/Plugins/Theatre/Content/Slate/
+#!/Engine/Plugins/Theatre/Content/Slate/**
+#!/Engine/Plugins/Theatre/Content/Resources/
+#!/Engine/Plugins/Theatre/Content/Resources/**
+## Plugin-owned materials the C++ loads by path (M_WaypointGhost). Loaded with
+## LOAD_NoWarn|LOAD_Quiet, so a missing one falls back silently to an engine material -
+## it has to travel with the source that references it.
+#!/Engine/Plugins/Theatre/Content/Materials/
+#!/Engine/Plugins/Theatre/Content/Materials/**
 # Locomotion payload: deployed from the studio share by Theatre_Tools/apply_locomotion.ps1.
 # 4.5 GB of uassets that must never enter this fork's history.
 /Engine/Plugins/TheatreLocomotion/
