@@ -860,7 +860,7 @@ Third-party Python packages (requests, numpy, dateutil, etc.) are bundled in `Co
   animation as new takes (B4 / B5). Each shot's scene-data record carries `dcc_source` (`theatre:shot:dccSource:*`: the
   DCC frames it came from; `scene_data.dcc_frame_for_local` maps a local frame = fixed offset, since a resize only moves
   a shot's end); backfill for older imports: `stagelib.record_previz_shot_sources`.
-  **Vehicles and animated props** (slice B4, 2026-12-10; unbuilt in the editor at the time of writing; pack schema 2,
+  **Vehicles and animated props** (slice B4, 2026-12-10; built, and the lead re-imported gen63 sc04 with it the same day: "things went well"; scene-view joint playback and the rest pose without a joint take confirmed; pack schema 2,
   read alongside 1): a DCC prp slot holding ONE armature is a vehicle = a rigid skeletal asset (`skeletal_rigid`: a
   SkelRoot `/<asset>/root`, one root joint = the body (the carrier with the most geometry), every other part a joint
   under it, each mesh bound 100% to one joint), published to `publish/props/vehicles/<asset>/<hash16>/` and bound in

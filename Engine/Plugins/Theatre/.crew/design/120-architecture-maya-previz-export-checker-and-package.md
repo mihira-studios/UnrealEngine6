@@ -370,7 +370,10 @@ deferred until a production needs them. Rulings:
 - **Per-shot visibility (the rest of B3)**: the gen63 pack has NO object shown in some shots and hidden in others (its
   skipped list is empty of them), so it waits for a scene that needs it; the exporter keeps skipping and listing such
   objects.
-- **B4 WRITTEN 2026-12-10 (theatre_dcc + theatre_py + one C++ console command; unbuilt, untested in the editor).**
+- **B4 WRITTEN 2026-12-10 (theatre_dcc + theatre_py + one C++ console command). Built and run by the lead the same day:
+  `Theatre.Previz.ReimportAnim gen63_sc04_20261210T061045Z` on the already-imported sc04 (placing the vehicles the
+  pre-B4 import skipped); lead: "things went well"; confirmed: joint
+  animation plays in the scene view (value clips), and a vehicle with no joint take in a shot sits at its rest pose.**
   Pack schema 2 (contract `SCHEMA_VERSION = 2`; the reader takes 1 and 2). What it is:
   - **Vehicle** = a prp slot holding ONE armature. Each mesh is carried by a bone (or the rig object) through any chain
     of object parents; the carriers become joints. Asset space = the rig at REST (`bone.matrix_local`), so a re-export
