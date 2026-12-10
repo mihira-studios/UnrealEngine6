@@ -370,6 +370,34 @@ deferred until a production needs them. Rulings:
 - **Per-shot visibility (the rest of B3)**: the gen63 pack has NO object shown in some shots and hidden in others (its
   skipped list is empty of them), so it waits for a scene that needs it; the exporter keeps skipping and listing such
   objects.
+- **B4 WRITTEN 2026-12-10 (theatre_dcc + theatre_py + one C++ console command; unbuilt, untested in the editor).**
+  Pack schema 2 (contract `SCHEMA_VERSION = 2`; the reader takes 1 and 2). What it is:
+  - **Vehicle** = a prp slot holding ONE armature. Each mesh is carried by a bone (or the rig object) through any chain
+    of object parents; the carriers become joints. Asset space = the rig at REST (`bone.matrix_local`), so a re-export
+    with new animation keeps the same asset and content folder. The BODY joint = the carrier with the most points;
+    the slot's transform follows it (S(f) = P_body(f) inv(J_body)); every other carrier is a joint directly under it
+    (L_c = inv(P_body) P_c). A part that moves relative to its bone, a deforming (armature-modifier) mesh, animated
+    shape keys, changing scale, or per-shot visibility = skipped and listed. Published to
+    `publish/props/vehicles/<asset>/<hash16>/` (`asset_category` in the manifest); the same source asset with
+    different content (gen63: one helicopter has a hidden door, so 4 parts) gets its own name (`<slot>`, then `_2`...).
+  - **Animated prop** = an object slot (with its children) that moves rigidly: a static asset + slot takes.
+  - **Takes only where the shot differs from master** (master = the first DCC frame): the slot transform -> a prop
+    take (`save_animation(prefix="previz", flatten=False)`); the joints -> a DCC-shaped joint take
+    `takes/<slot>/anim/vNNN/{seq}_{shot}_{slot}_anim_vNNN.usdc`, re-timed to the shot's frames, payloaded by the lay
+    (`load_skel_anim_to_layer`). One flatten per shot, one scene-manifest regeneration (`stagelib/_previz_anim.py`).
+  - **Re-import** (`stagelib.import_previz_animation`, console `Theatre.Previz.ReimportAnim <pack>`): animation,
+    every take a NEW version (`previz_vNNN`, `anim/vNNN`), never a camera / shot / existing placement. A Theatre shot
+    covers DCC frames [dcc_source.start, + its length - 1] and takes the pack shot that CONTAINS them, however the new
+    export cuts its shots; spanning two pack shots, no record and changed rigs (joints differ) are listed, never
+    written. **Missing slots are placed** (lead 2026-12-10, "if something doesn't exist in it, allow the import"):
+    published (`publish_previz_slot_assets`, never the environment), placed by the first import's own `place_slot`,
+    master saved once, then their takes. A camera or ground prop the scene lacks is listed, never added. Known limit:
+    a slot deleted in Theatre on purpose is placed again (no record of what an import placed). Past the last pack shot's end = the take holds its last frame (listed).
+  - Verified headless on gen63 sc04 (Blender 5.2, autoexec off): 10 vehicles exported (2 helicopters, Innova, 6 Land
+    Cruisers, truck); see the run note below for the playback check. Not verified: UE's binding of the rigid skin
+    (constant interpolation, one joint per mesh), the scene view (value clips) of joint takes, and a shot WITHOUT a
+    joint take showing the rest pose (master's `Animation` lists joints but no transforms; UsdSkel falls back to
+    rest - characters rely on the same).
 
 ---
 

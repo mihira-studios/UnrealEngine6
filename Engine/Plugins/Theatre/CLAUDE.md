@@ -860,6 +860,23 @@ Third-party Python packages (requests, numpy, dateutil, etc.) are bundled in `Co
   animation as new takes (B4 / B5). Each shot's scene-data record carries `dcc_source` (`theatre:shot:dccSource:*`: the
   DCC frames it came from; `scene_data.dcc_frame_for_local` maps a local frame = fixed offset, since a resize only moves
   a shot's end); backfill for older imports: `stagelib.record_previz_shot_sources`.
+  **Vehicles and animated props** (slice B4, 2026-12-10; unbuilt in the editor at the time of writing; pack schema 2,
+  read alongside 1): a DCC prp slot holding ONE armature is a vehicle = a rigid skeletal asset (`skeletal_rigid`: a
+  SkelRoot `/<asset>/root`, one root joint = the body (the carrier with the most geometry), every other part a joint
+  under it, each mesh bound 100% to one joint), published to `publish/props/vehicles/<asset>/<hash16>/` and bound in
+  master by `add_asset` like a character. Per shot, ONLY where the shot differs from master: the slot's transform ->
+  a prop take (`save_animation(prefix="previz", flatten=False)`), the parts (wheels, rotors, doors) -> a DCC-shaped
+  joint take `takes/<slot>/anim/vNNN/{seq}_{shot}_{slot}_anim_vNNN.usdc` payloaded by the lay
+  (`load_skel_anim_to_layer`; listed read-only by `discover_dcc_anim_takes`). A rigidly moving object slot = an
+  animated prop (static asset + slot takes). One flatten per shot, then one scene-manifest regeneration
+  (`stagelib/_previz_anim.py`). **Re-import** = `stagelib.import_previz_animation` / `Theatre.Previz.ReimportAnim
+  <pack>`: animation as takes, every take a NEW version, shots mapped by the pack shot CONTAINING their DCC frames
+  (names ignored); changed rigs and unmapped shots are listed, never overwritten. A slot the stage LACKS (sc04's
+  vehicles, skipped before B4; a prop added in the DCC since) is published and placed in master, then gets its takes
+  (lead 2026-12-10: "if something doesn't exist in it, allow the import"); a missing camera or ground prop is only
+  listed (cameras are Theatre's; ground props belong to the published environment). Known limit: a slot deleted in
+  Theatre on purpose comes back on re-import (nothing records it was placed). Exporter: theatre_dcc
+  `core/rigid.py` (math) + `blender_adapter/animated.py` (Blender evaluates drivers / constraints).
 - **A drop no longer saves master** (lead 2026-11-30, "yes, apply the drop fix"): `primlib.add_asset` (every C++
   `AddAssetToStage` drop: drag-drop, asset-library statics, blockout kit) authors the payload arc and transform in memory
   (`_place_asset(save_master=False)`, now the default; `True` only for an explicit caller). Before, `add_payload` saved
