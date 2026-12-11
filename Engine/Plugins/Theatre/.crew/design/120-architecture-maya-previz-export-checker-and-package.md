@@ -326,6 +326,27 @@ Maya Advanced Skeleton Rudra is not exported.
 - choreoGRAPH holds extra joints at their rest locals (verified, `TheatreGenAnimCacheWriter.cpp` unmapped branch).
   The animation import must fill any joint a clip lacks with rest.
 
+**B5 status (2026-12-11):** written on branch `b5-characters` (theatre_py + theatre_dcc, no C++ change): pack schema 3, asset kind `character` (asset_type `characters`, `chr` slots, Manny's 161 joints + `x_*` extras, SkelRoot rotateX -90 + scale 0.01 like the kit Manny, skinned meshes), published to `publish/characters/dcc/<asset>/<hash16>/`. Headless sc04 export: Rudra, Rudley, Sethji, Assistant_03, Pilot, worst 1.26 cm vs Blender's deformed mesh. Lead re-imported it on sc04 2026-12-11: "this stuff works, beautifully" (playback). Not yet confirmed: choreoGRAPH cast + bake calibration. Open: riders (Pilot, Rudra in 071-076) come over as root-bone travel, not attached to the helicopter; every shot gets a joint take even when static (pack 386 MB); crowds.
+
+**B5 rulings (lead 2026-12-10, "agree with your decisions"), amending the above:**
+- **Converted at export, nothing stored.** The source rigs are linked from P: (never written), and the conversion is
+  deterministic and cheap: Rigify DEF bones map 1:1 onto Manny joints, each mapped joint = its DEF bone's world x a
+  constant offset, so linear-blend skinning reproduces Blender exactly with the weights merely renamed (no per-vertex
+  refit, unlike the Maya spike). Only joints Manny has more of (spine 3 -> 5, twists) are in-between joints, for the
+  choreoGRAPH retarget's sake. The "Convert character" action and CHR-011 (stale conversion) are dropped.
+- **Shape-key faces out of v1** (only the Avatar* heads: Assistants, Pilot, Young_Man; none animated in sc04).
+  DEF-bone faces (Rudra, Rudley, Sethji) are extra joints.
+- **Crowds:** Bodyguards = one converted character placed per instance (object motion + the shared pose); Girl /
+  Girl_heli are 2-bone rigs, not Rigify characters = props. After Rudra + Sethji.
+- **Placement** follows the spike's best-measured HYBRID: Manny's local directions on chains, the character's own
+  anatomy on the branches (thigh, clavicle, thumb_01). Rest = Manny's rest rotations (the bake's >= 95 % within 1 deg
+  gate); bind = the character's own rest pose, so rest != bind for a character (the first thing to verify in UE).
+- Census + research 2026-12-10: 6 heroes share one 171-DEF set (98 face); Rudley = 3 face names differ; Bodyguards =
+  +38 (helpers, toes); DEF bones are parented to ORG/MCH (convert by world matrix, never DEF parenting); motion is on
+  controls only (read evaluated); headless evaluation works with autoexec off. Manny reference: the kit crate
+  `Content/BlockoutKit/characters/manny/arg/manny_arg.usd` (161 joints), cross-checked against
+  `C:/dev/mannys/manny_skin_spike/manny_mb_skeleton.json`. Work on branch `b5-characters` (theatre_py, theatre_dcc).
+
 ---
 
 ## 8. Build plan (lead's order: checker + cameras + shots first)

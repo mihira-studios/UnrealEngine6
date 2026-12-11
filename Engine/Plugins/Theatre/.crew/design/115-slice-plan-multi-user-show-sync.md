@@ -1090,6 +1090,31 @@ Lead: AI Genesis (tripo / fal / ...) and the coming terrain builder write finish
 - **Not done, on the lead's word ("no point"):** a client-side fallback that writes a fresh part under a new name when
   the old one is held. It would not help if the holder grabs every new part before the rename.
 
+### 28b. Cause found (2026-12-10): the writing laptop's own SMB client, not the NAS
+
+- **Seen:** gen63 sc04 check-in at 13:13 failed "put open part: Permission denied" on all 10 vehicle uploads. At 16:00
+  every file the launcher wrote 13:13-13:16 (10 parts in `tmp/w-58fc...`, 10 catalog `unit.json`) was still held:
+  an exclusive open failed, a read open that refuses others write access succeeded (the holder is a READER).
+- **Ruled out, measured:** the launcher (fully quit, still held); any local process (Restart Manager: none); the NAS
+  or the share in general, and dot folders (the lead's `nas_hold_probe.ps1` wrote 80 fresh files on T: and V:, laptop
+  and mvlws010, none held, while those 20 stayed held).
+- **Decisive:** the lead rebooted the laptop at 16:16; all 20 were free at once. Relaunched launcher: sc04 checked in (v5), 10
+  vehicles published from the stuck parts; the 12 files it wrote were free afterwards. So Windows' SMB client on the writing
+  machine kept opens alive after the program closed them (no process owns them, a reboot / server-side session drop clears
+  them; the "SMB restart on the NAS fixed it" report fits: that drops every client's session).
+- **Why our upload trips on it:** the verify step (`_win32.digest_unbuffered`) reads with share READ only, which denies
+  others write and delete; a lingering copy of that open refuses the next append ("put open part") and the publish rename.
+- **Fix (built 2026-12-10, lead: "yes"; needs a launcher release):** showsync `platforms/smb/_win32.py`: the verify read
+  (`digest_unbuffered`) and the part's append handle (new `open_append`, CreateFileW OPEN_ALWAYS; was Python `open("ab")`)
+  share READ | WRITE | DELETE, so a lingering open blocks no append, rename or discard. Records keep `create_new`'s share 0
+  (writer handle, not implicated). Side effect, wanted: a part still held by someone else now fails as "being used by another
+  process" (retryable) instead of a misleading "Permission denied". Tests `tests/test_smb_put_scanner_hold.py` (+4: the old share
+  mode reproduced blocking append and rename; a put with our own lingering read completes with NO retry; append / rename /
+  delete during a verify; `open_append`); suite 747 passed, 129 skipped; ruff clean. Until the release: if it recurs, reboot the
+  machine that checked in, then restart the launcher (no NAS restart, no IT). The write service is NOT the fix for this (it
+  would just move the same client behaviour to its server). The IT question is reduced to a low-priority one about the NAS's
+  SMB caching settings.
+
 ## 29. Publishing a scene's drafts, any machine, agent-reachable (2026-12-08, built by the main agent, untested in Theatre)
 
 Artists built SetDesg drafts before Generate It existed; show sync refuses every scene that places one, and the
