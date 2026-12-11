@@ -27,7 +27,7 @@
       "version": "3.1.2",
       "source": {
         "repo": "mihira-studios/theatre-agents",
-        "commit": "ee972137a1bea6ade07097bae82d908196b03ba5"
+        "commit": "37353e85a215dab712a12927f62253448efddb12"
       }
     },
     "launcher": {
@@ -63,5 +63,5 @@
     "allowDowngrade": [],
     "releaseWithoutBeta": null
   },
-  "notes": "Platform 4.1.1: written by release_cli bump-lock. api: build 3.1.2 from 5e32a84b0127 (live: 3.1.1); agents: build 3.1.2 from ee972137a1be (live: 3.1.1; re-pinned after #10: scipy/trimesh deps, fixture, import-cycle fix); launcher: carry 2.2.3 (live); mocap-solver: build 1.2.0; mocap-to-metahuman: carry 5.8.1 (live; bump-lock left it at 5.8.0 - fixed by hand); mocap-models: carry 5.8.0 (live)"
+  "notes": "Platform 4.1.1: written by release_cli bump-lock. api: build 3.1.2 from 5e32a84b0127 (live: 3.1.1); agents: build 3.1.2 from 37353e85a215 (live: 3.1.1; re-pinned after #10: scipy/trimesh deps, fixture, import-cycle fix; after #11: chat trace collision fix); launcher: carry 2.2.3 (live); mocap-solver: build 1.2.0; mocap-to-metahuman: carry 5.8.1 (live; bump-lock left it at 5.8.0 - fixed by hand); mocap-models: carry 5.8.0 (live)"
 }
