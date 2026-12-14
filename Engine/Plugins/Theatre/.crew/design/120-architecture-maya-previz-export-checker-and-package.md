@@ -189,8 +189,24 @@ publish/environments/<env>/<env>/<env>.usda     assembly: one entry per tile (tr
                                                  ground props (patches) in props/<env>/ (each with its transform)
 publish/environments/<env>/chnk_XXYY/           a tile: chnk_XXYY.usda (variant terrType "base") -> _base.usda
                                                  -> geo/v001/chnk_XXYY_geo_v001.usdc   (same shape as gen63 `desert`)
-publish/props/<env>/<prop>/<prop>.usda          props that belong to this terrain, incl. the dune patches
+publish/props/<env>/<prop>/<hash16>/<prop>.usda props that belong to this terrain, incl. the dune patches
 ```
+**Prop folders are content-named (2026-12-09, lead: "go for it" on option 3).** `<hash16>` = the first 16 hex of
+`utils/content_digest.directory_digest` over the published folder (the twin of show sync's `content_digest`, same
+golden vector), so show sync's check-in accepts it as a unit. The bytes are deterministic: the interface stamps only
+the source content hash (no pack name), so the same asset from two packs lands in ONE folder (verified: two clean
+publishes of the gen63 sc04 pack give identical folder names). Built in `.tmp.<uuid>` beside the final folder, renamed
+once (`ensure_dprim._publish_tmp_dir`); an existing folder with the same digest is reused, changed content gets a NEW
+folder and the old one stays (nothing placed moves until something re-points it). The env assembly references ground
+props at `../../../props/<env>/<prop>/<hash16>/<prop>.usda` and stamps that set (`theatre:previz:groundProps`): a
+changed ground prop is a changed environment (refused until re-import, B6). `place_previz_pack` finds the folder by
+the stamped content hash (`find_published_prop`).
+- **No format bump, no upgrader** (exception to doc 105, main agent's call): the flat 12-01 layout
+  (`<prop>/<prop>.usda`) was never released; the only copy (gen63 sc04, one machine) is cleaned and re-imported. An
+  old flat folder is REFUSED with "remove that folder and import again", never read.
+- **Split with show sync:** Theatre owns the folder shape and the import; show sync's check-in must walk the env
+  assembly's references so the ground-prop folders travel with the environment (else they are silently missing on
+  another machine). A shared import -> check-in test belongs on the show-sync side.
 - The environments folder holds ONLY terrain tiles and the assembly (lead: "the environments folder only contains the
   terrain and assembly file"). `<env>` = the name of the collection under `env/` (gen63: **`omanDesert`**, lead; the
   published `desert` is a different, show-sync-managed terrain and is never overwritten: import refuses an existing
@@ -310,6 +326,27 @@ Maya Advanced Skeleton Rudra is not exported.
 - choreoGRAPH holds extra joints at their rest locals (verified, `TheatreGenAnimCacheWriter.cpp` unmapped branch).
   The animation import must fill any joint a clip lacks with rest.
 
+**B5 status (2026-12-11):** written on branch `b5-characters` (theatre_py + theatre_dcc, no C++ change): pack schema 3, asset kind `character` (asset_type `characters`, `chr` slots, Manny's 161 joints + `x_*` extras, SkelRoot rotateX -90 + scale 0.01 like the kit Manny, skinned meshes), published to `publish/characters/dcc/<asset>/<hash16>/`. Headless sc04 export: Rudra, Rudley, Sethji, Assistant_03, Pilot, worst 1.26 cm vs Blender's deformed mesh. Lead re-imported it on sc04 2026-12-11: "this stuff works, beautifully" (playback). Not yet confirmed: choreoGRAPH cast + bake calibration. Open: riders (Pilot, Rudra in 071-076) come over as root-bone travel, not attached to the helicopter; every shot gets a joint take even when static (pack 386 MB); crowds.
+
+**B5 rulings (lead 2026-12-10, "agree with your decisions"), amending the above:**
+- **Converted at export, nothing stored.** The source rigs are linked from P: (never written), and the conversion is
+  deterministic and cheap: Rigify DEF bones map 1:1 onto Manny joints, each mapped joint = its DEF bone's world x a
+  constant offset, so linear-blend skinning reproduces Blender exactly with the weights merely renamed (no per-vertex
+  refit, unlike the Maya spike). Only joints Manny has more of (spine 3 -> 5, twists) are in-between joints, for the
+  choreoGRAPH retarget's sake. The "Convert character" action and CHR-011 (stale conversion) are dropped.
+- **Shape-key faces out of v1** (only the Avatar* heads: Assistants, Pilot, Young_Man; none animated in sc04).
+  DEF-bone faces (Rudra, Rudley, Sethji) are extra joints.
+- **Crowds:** Bodyguards = one converted character placed per instance (object motion + the shared pose); Girl /
+  Girl_heli are 2-bone rigs, not Rigify characters = props. After Rudra + Sethji.
+- **Placement** follows the spike's best-measured HYBRID: Manny's local directions on chains, the character's own
+  anatomy on the branches (thigh, clavicle, thumb_01). Rest = Manny's rest rotations (the bake's >= 95 % within 1 deg
+  gate); bind = the character's own rest pose, so rest != bind for a character (the first thing to verify in UE).
+- Census + research 2026-12-10: 6 heroes share one 171-DEF set (98 face); Rudley = 3 face names differ; Bodyguards =
+  +38 (helpers, toes); DEF bones are parented to ORG/MCH (convert by world matrix, never DEF parenting); motion is on
+  controls only (read evaluated); headless evaluation works with autoexec off. Manny reference: the kit crate
+  `Content/BlockoutKit/characters/manny/arg/manny_arg.usd` (161 joints), cross-checked against
+  `C:/dev/mannys/manny_skin_spike/manny_mb_skeleton.json`. Work on branch `b5-characters` (theatre_py, theatre_dcc).
+
 ---
 
 ## 8. Build plan (lead's order: checker + cameras + shots first)
@@ -326,7 +363,164 @@ House rules: agents never build Unreal; the code reviewer runs only after the le
 | B4 | Animated props, vehicles (skeletal rigid), and the animation import (doc 118 R1, incl. fill-missing-joints and scripted callers). | B3 | Helicopter rotors, wheels and the convoy play as takes. |
 | B5 | Characters: Rigify -> Manny conversion (port of the Maya spike to bpy), character bake, crowds. | B4 (section 7 ratified) | Rudra and Sethji play their Blender animation in Theatre and are castable in choreoGRAPH. |
 | B6 | Re-import rules and shot source records through Theatre timeline edits (brief 119 decision 6). | B2..B5 | Brief 119 acceptance criteria. |
+| B7 | Individual assets (section 8a): Blender asset mode, `"kind": "assets"` pack, Theatre Import asset = local publish + site mirror + warehouse registration, versioned re-publish. Store FBX through the same path (Blender as the FBX host). | B2; B4/B5 for rigged / characters | A prop exported from its own .blend is draggable from the asset browser on another machine; a re-export with a change shows v002 everywhere it is placed. |
 | M1 | Maya adapter catch-up (shots, sampling, writer reuse). | B2..B5 | Same criteria on a Maya fixture. |
+
+**Plan revised 2026-12-09 (lead).** Order B3 -> B4 -> B5 -> B7; M1 (Maya), Houdini, no-terrain environments, lightrig
+deferred until a production needs them. Rulings:
+- **Cameras and shots are owned by Theatre after the import** (lead: "cameras need to be iterated on in Theatre"). No
+  later import ever touches a scene's cameras, shot boundaries or anything edited in Theatre. Re-import (B6) shrinks to
+  prop / vehicle / character ANIMATION and changed assets, and lands inside B4 / B5 as a new take version (like a
+  re-record), never an overwrite.
+- **Shot source records (lead: "go with (a)")**: the import writes, per shot, the DCC frame range it came from (start,
+  end, pack, source file) into the scene data. A later animation import maps DCC frames to the shot through it, so a
+  shot trimmed or moved in Theatre takes the matching slice of the new animation. Rejected: refusing re-import into a
+  re-timed shot (blocks the scenes artists worked on) and mapping by raw frame number (silently offset). Written from
+  B3; scenes imported before it (gen63 sc04) are backfilled from their pack while no shot has been re-timed.
+- No separate "static re-import" phase: cameras are not re-imported, so it has no user.
+- **Shot source records BUILT 2026-12-09 (theatre_py only, no C++).** Record key `dcc_source` = {start, end,
+  local_start, fps, pack, file} on the shot's scene-data record, stored as `theatre:shot:dccSource:{start, end,
+  localStart, fps, pack, file}` (`utils/scene_data.py`, the `catalog_shot_id` pattern: optional, additive, no format
+  bump). Kept by every editor save (not an editor key, merged back like the catalog id), `add_take_to_shot` and a
+  rename; CARRIED by a duplicate. Mapping = `scene_data.dcc_frame_for_local`, a fixed offset: Theatre's only resize
+  moves a shot's END (`STimelineShotSection` end edge; local start never moves; split refused at format 3), so
+  local_start <-> start never changes. Written by `place_previz_pack`; scenes imported before it are backfilled by
+  `stagelib.record_previz_shot_sources(stage, pack)` (agent-refused; refused whole when any pack shot is missing or
+  re-timed, or already holds a different record). C++ reads shot records by field name, so older and current builds
+  ignore it. Gap: an older theatre_py that saves the shot drops it (the catalog id has the same exposure).
+- **Per-shot visibility (the rest of B3)**: the gen63 pack has NO object shown in some shots and hidden in others (its
+  skipped list is empty of them), so it waits for a scene that needs it; the exporter keeps skipping and listing such
+  objects.
+- **B4 WRITTEN 2026-12-10 (theatre_dcc + theatre_py + one C++ console command). Built and run by the lead the same day:
+  `Theatre.Previz.ReimportAnim gen63_sc04_20261210T061045Z` on the already-imported sc04 (placing the vehicles the
+  pre-B4 import skipped); lead: "things went well"; confirmed: joint
+  animation plays in the scene view (value clips), and a vehicle with no joint take in a shot sits at its rest pose.**
+  Pack schema 2 (contract `SCHEMA_VERSION = 2`; the reader takes 1 and 2). What it is:
+  - **Vehicle** = a prp slot holding ONE armature. Each mesh is carried by a bone (or the rig object) through any chain
+    of object parents; the carriers become joints. Asset space = the rig at REST (`bone.matrix_local`), so a re-export
+    with new animation keeps the same asset and content folder. The BODY joint = the carrier with the most points;
+    the slot's transform follows it (S(f) = P_body(f) inv(J_body)); every other carrier is a joint directly under it
+    (L_c = inv(P_body) P_c). A part that moves relative to its bone, a deforming (armature-modifier) mesh, animated
+    shape keys, changing scale, or per-shot visibility = skipped and listed. Published to
+    `publish/props/vehicles/<asset>/<hash16>/` (`asset_category` in the manifest); the same source asset with
+    different content (gen63: one helicopter has a hidden door, so 4 parts) gets its own name (`<slot>`, then `_2`...).
+  - **Animated prop** = an object slot (with its children) that moves rigidly: a static asset + slot takes.
+  - **Takes only where the shot differs from master** (master = the first DCC frame): the slot transform -> a prop
+    take (`save_animation(prefix="previz", flatten=False)`); the joints -> a DCC-shaped joint take
+    `takes/<slot>/anim/vNNN/{seq}_{shot}_{slot}_anim_vNNN.usdc`, re-timed to the shot's frames, payloaded by the lay
+    (`load_skel_anim_to_layer`). One flatten per shot, one scene-manifest regeneration (`stagelib/_previz_anim.py`).
+  - **Re-import** (`stagelib.import_previz_animation`, console `Theatre.Previz.ReimportAnim <pack>`): animation,
+    every take a NEW version (`previz_vNNN`, `anim/vNNN`), never a camera / shot / existing placement. A Theatre shot
+    covers DCC frames [dcc_source.start, + its length - 1] and takes the pack shot that CONTAINS them, however the new
+    export cuts its shots; spanning two pack shots, no record and changed rigs (joints differ) are listed, never
+    written. **Missing slots are placed** (lead 2026-12-10, "if something doesn't exist in it, allow the import"):
+    published (`publish_previz_slot_assets`, never the environment), placed by the first import's own `place_slot`,
+    master saved once, then their takes. A camera or ground prop the scene lacks is listed, never added. Known limit:
+    a slot deleted in Theatre on purpose is placed again (no record of what an import placed). Past the last pack shot's end = the take holds its last frame (listed).
+  - Verified headless on gen63 sc04 (Blender 5.2, autoexec off): 10 vehicles exported (2 helicopters, Innova, 6 Land
+    Cruisers, truck); see the run note below for the playback check. Not verified: UE's binding of the rigid skin
+    (constant interpolation, one joint per mesh), the scene view (value clips) of joint takes, and a shot WITHOUT a
+    joint take showing the rest pose (master's `Animation` lists joints but no transforms; UsdSkel falls back to
+    rest - characters rely on the same).
+
+---
+
+## 8a. Scope expansion (lead's whiteboard, 2026-12-09)
+
+Source: the "previz export" whiteboard (claude.ai artifact `5nE1wo2yDBP2t7S7mzXnuw`, by the lead + "powers that be").
+It adds Houdini as a third DCC, Unreal / Unity Asset Store FBX as a source, a per-asset-type export decision tree,
+environment branches, warehouse-backed scene checks and a lightrig. Rulings on the main agent's pushback (lead,
+2026-12-09):
+
+- **The pack stays the boundary** (lead: "agree and we go with what we've built"). The board's scene branch ended in
+  "write out shot usd compositions + scene clips" inside the exporter; that stays Theatre import's job (timeline Add
+  Shot, `import_camera_take`, scene data), because those files are Theatre's versioned scene format (doc 105) and three
+  DCC add-ons writing them would each have to track every format bump. Board box amended 2026-12-09.
+- **Duplicate props are caught by content hash, not by naming** (lead: "agree"). The board's "props need to be named
+  properly so we don't export 1000 unique props" becomes: identical geometry = one asset whatever its name (the hash
+  exists since B2); names only choose the shared asset's name. Folds into B3.
+- **Store assets run the individual-asset pipeline** (lead: "the import pipeline will run similar to that of an
+  individual asset in a dcc"): an FBX from the Unreal / Unity store (single asset or pack -> split into assets) goes
+  through the same decision tree as a DCC asset (rigged? character? -> static / USD skel / Manny). Store packs carry no
+  full environments (board).
+- **DCC outliner = the board's names, taken at face value** (lead: "yes, and take the board at face value. the
+  internal theatre outliner asset types are a shorter version of these"):
+  `<scene> / {characters, props, foliage, environments} / <category> / <asset>`, plus `<scene> / cameras` and
+  `<scene> / lightrig`. The adapter maps to Theatre's short roles (`chr, prp, fol, env`); the pack, the contract
+  `ROLES` and Theatre's stage keep the short names. The category level is new: the artist's category collection is
+  the publish category (`publish/<asset-type>/<category>/<asset>/`), which replaces "category = env name" for props
+  (for omanDesert they coincide). Supersedes section 6 "Structure = collections" once built.
+- **Characters onto Manny = a research topic** (lead: "excellent research topic ... scale our characters up and down
+  easily ... kids and ogre giants"). Split by the main agent: a RIGGED character's conversion is deterministic
+  engineering (section 7, ratified: joints from the source rig, weights remapped by vertex group); an UNRIGGED
+  character (fit Manny's skeleton, then skin) is the research. Proportion range (kids, giants) is the research's
+  stated goal and its acceptance set, see the analysis in the 2026-12-09 session.
+
+- **Blender role names (lead, 2026-12-09):** "keep our outliner in theatre. keep this in blender. build a map which
+  maps chr -> character, etc. everything else stays the same". Built the same day: `core/structure.BLENDER_ROLE_NAMES`
+  (`chr->characters, prp->props, fol->foliage, env->environments, cameras->cameras`), the checker reads role groups
+  through `role_names(snapshot.dcc)` and words its messages in the DCC's names, Create collections makes the long
+  names, export maps back; Maya, the pack, the contract and Theatre keep the short names; `world/<scope>` and "no
+  category level" unchanged. Tests: core 133, Blender 7, Maya 14. Not yet re-run on the real desert file.
+
+### Individual assets (lead, 2026-12-09: "agree" x3) - slice B7, not built
+
+The board's "individual assets" from a DCC (and, per the lead, Unreal / Unity store FBX through the same path):
+
+| | Layout scene (B2) | Individual asset (B7) |
+|---|---|---|
+| Blender outliner | `world/<scene>/props/...` | `props/<category>/<asset>` (Blender role names, no world, no scene); several assets per file allowed |
+| Category | the environment name | the artist's category collection, checked against the warehouse's categories (typo near-miss) |
+| Shots / cameras | markers | none |
+| Placement | sampled per frame | none: asset root at the origin with identity transform (ERROR, never silently re-centred); skinned meshes at bind pose |
+| Pack | full manifest | `"kind": "assets"`: assets only (same writer, same content hash) |
+| Theatre side | publish + shots + place + takes | **Import asset**: publish only, needs no open scene |
+
+Rulings:
+1. **It lands on the site and in the warehouse.** A local-only publish is unusable (the browser greys out `local`
+   assets and refuses their drop). Import asset publishes locally, mirrors to the site through `_generate.publish_to_site`
+   (the only T: writer) and registers through the warehouse registrar `POST /http/registry/register_assets` (the client
+   set dressing already uses, `assetlib/_register_dressing.py`; idempotent by registration key). Agent-refused.
+2. **Changed content = a new content-named folder + an explicit re-pin** (REVISED 2026-12-09 with option 3; was
+   "`geo/v00N+1` and the interface repointed, every placed copy picks it up"). Same content = the existing
+   `<asset>/<hash16>/`; different = a new folder beside it, and placed copies move only when the artist (or B6
+   re-import) re-points them - an in-place interface swap would change the folder's bytes and break its show-sync
+   name. Consequence the lead should know: an asset fix no longer reaches every scene by itself; B7 needs a "use the
+   newest" action listing the scenes that still point at an older folder. `publish_to_site` refusing an existing
+   site folder is then correct (folders are immutable); a managed (`.theatre_sync`) asset still needs its lock.
+3. **Layout scenes point at published assets.** A layout instance of a collection linked from a published asset's file
+   (library path + content hash match) becomes a slot referencing that asset, never a second publish under
+   `props/<env>/`. Lands with B3's dedupe.
+
+### Store assets and packs (lead, 2026-12-09) - part of B7, not built
+
+The Unreal / Unity store is an INTAKE in front of the individual-asset path: store files are loaded into Blender and
+laid out as `props/<category>/<asset>`, then Check -> pack -> Import asset exactly as B7. Nothing changes in the pack
+or in Theatre. Blender add-on action "Import store pack": unpack a `.unitypackage` (gzipped tar: per-GUID folders with
+`asset` + `pathname`) or take a folder of FBX / GLB; import; bake mesh-node transforms into geometry (keep the mesh's
+pivot); keep LOD0, drop `UCX_` / `UBX_` collision meshes (listed); sanitise names (strip `SM_` / `SK_`); size sanity
+check; copy textures for the material pipe; ignore demo maps. Rigged content runs the same tree; a skeleton whose joint
+names match Epic's Mannequin skips the Manny conversion.
+
+Rulings (lead: "agree" to 1-3, "later is fine" to 5):
+1. One mesh (an FBX file, or one top-level node in it) = one asset. Prefabs / Blueprints of several meshes are not
+   one asset in v1 (an artist assembles them in Blender).
+2. Category default = the pack name, made USD-safe (`props/desertKitPro/barrel`); the artist may rename.
+3. An artist reviews in Blender before Check (the intake never publishes straight through); the artist picks which
+   meshes of a pack come in.
+4. Provenance (lead: "create a meta entry?", main agent's design): `customLayerData["theatre:source"]` on the published
+   interface (`<asset>.usda`), copied into the pack manifest: `v` (1), `origin` (`unity_asset_store | fab | dcc`),
+   `listing`, `listing_url`, `publisher`, `pack_version`, `licence` (`fab_standard | fab_personal |
+   unity_standard_eula | cc0 | other`), `source_file`, `source_sha256`, `imported_utc`. Store fields are asked once per
+   pack at intake; DCC assets get `origin: "dcc"` + the source file. Never the purchasing account or person. Additive:
+   no format bump, older readers ignore it. Not searchable in the warehouse; copy it to the registrar if it ever takes
+   free-form metadata.
+5. Unreal-only (uasset) listings: later (an export-from-Unreal step).
+
+Board items not yet built (beyond B3-B7, M1): Houdini adapter; store FBX intake; the environment no-terrain branch
+("collect all props, write a scene assembly"); keeping regions the artist already split (today every terrain is
+gridded); category typo check against the warehouse; project + scene info from the warehouse (today `MVL_PROJ`);
+lightrig export; skinned meshes exported at bind pose.
 
 ---
 

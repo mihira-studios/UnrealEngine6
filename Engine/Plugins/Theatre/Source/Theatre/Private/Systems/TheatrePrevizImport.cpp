@@ -4,6 +4,10 @@
 //
 //   Theatre.Previz.List                 the packs in {RootPath}/{MVL_PROJECT}/interim_packs, newest first
 //   Theatre.Previz.Import <pack folder> import one (a bare pack name is looked up in that folder)
+//   Theatre.Previz.ReimportAnim <pack>  a later export of the same scene: its ANIMATION as new takes (slice B4;
+//                                       stagelib.import_previz_animation maps shots by their DCC frames). Slots the
+//                                       stage lacks (vehicles skipped before B4, props added since) are placed (lead
+//                                       2026-12-10); cameras, shots and existing placements are Theatre's and untouched
 //
 // Order, each step refusing before the next starts:
 //   1. Checks (nothing written): Shot Design open on a scene with NO shots, no open shot, no unapplied scene edits, scene
@@ -11,8 +15,8 @@
 //   2. assetlib.publish_previz_pack: the environment (tiles + assembly) and props into {RootPath}/{proj}/publish/
 //      (never overwrites; same content is reused).
 //   3. The timeline's own Add Shot for every shot, in pack order and length, applied ONCE (the catalog shots' path).
-//   4. stagelib.place_previz_pack: environment + props + cameras in master, one camera take per shot, the shot's active
-//      camera; saves master.
+//   4. stagelib.place_previz_pack: environment + props + vehicles + cameras in master, one camera take per shot, the
+//      shot's active camera, the slots' animation as takes (B4: moving props, vehicles' wheels / rotors); saves master.
 // Not undoable (like creating shots from the catalog). Shots a later step could not finish stay, and the log says which.
 
 #include "Systems/TheatreShotsFromCatalog.h"
@@ -168,7 +172,7 @@ namespace TheatrePrevizImport
 		if (Scene->GetShots().Num() > 0)
 		{
 			return Refuse(FString::Printf(TEXT("the scene already has %d shot(s); Import previz builds a scene with none "
-				"(re-import is not built yet). Nothing was imported."), Scene->GetShots().Num()));
+				"(for a later export's animation use Theatre.Previz.ReimportAnim). Nothing was imported."), Scene->GetShots().Num()));
 		}
 		if (!TheatreSceneData::FindSceneDataSession(Scene))
 		{
@@ -258,11 +262,13 @@ namespace TheatrePrevizImport
 		UE_LOG(LogTheatrePrevizImport, Display, TEXT("Import previz: placed %s"), *PlaceJson);
 
 		TSharedPtr<FJsonObject> Placed;
-		int32 NumProps = 0, NumCams = 0, NumSkipped = 0;
+		int32 NumProps = 0, NumCams = 0, NumSkipped = 0, NumAnim = 0;
 		if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(PlaceJson), Placed) && Placed.IsValid())
 		{
 			NumProps = Placed->GetArrayField(TEXT("props")).Num();
 			NumCams = Placed->GetArrayField(TEXT("cameras")).Num();
+			const TArray<TSharedPtr<FJsonValue>>* Anim = nullptr;
+			NumAnim = (Placed->TryGetArrayField(TEXT("animation"), Anim) && Anim) ? Anim->Num() : 0;
 			for (const TSharedPtr<FJsonValue>& V : Placed->GetArrayField(TEXT("skipped")))
 			{
 				const TSharedPtr<FJsonObject> O = V->AsObject();
@@ -271,11 +277,130 @@ namespace TheatrePrevizImport
 				++NumSkipped;
 			}
 		}
-		OutReport = FString::Printf(TEXT("imported %d shots, %d cameras, %d props and the environment from %s; %d item(s) not imported "
-			"yet (listed in the log)."), Shots.Num(), NumCams, NumProps, *FPaths::GetCleanFilename(PackDir), NumSkipped);
+		OutReport = FString::Printf(TEXT("imported %d shots, %d cameras, %d props (%d animation takes) and the environment from %s; "
+			"%d item(s) not imported yet (listed in the log)."), Shots.Num(), NumCams, NumProps, NumAnim,
+			*FPaths::GetCleanFilename(PackDir), NumSkipped);
+		return true;
+	}
+
+	/** Re-import: the pack's animation as new takes in the already-imported scene (stagelib.import_previz_animation). */
+	static bool ReimportAnimation(const FString& PackArg, FString& OutReport)
+	{
+		auto Refuse = [&OutReport](const FString& Why)
+		{
+			OutReport = Why;
+			return false;
+		};
+		UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		const UTheatreScene* Scene = Timeline ? Timeline->GetScene() : nullptr;
+		const FString StagePath = SceneRootPath();
+		if (!Scene || StagePath.IsEmpty())
+		{
+			return Refuse(TEXT("no scene is open (enter Shot Design first). Nothing was imported."));
+		}
+		if (Timeline->GetCurrentShot())
+		{
+			return Refuse(TEXT("a shot is open; leave it first. Nothing was imported."));
+		}
+		if (Timeline->HasSceneDraft())
+		{
+			return Refuse(TEXT("the scene has unapplied edits; apply or discard them first. Nothing was imported."));
+		}
+		if (!TheatreSceneData::FindSceneDataSession(Scene))
+		{
+			return Refuse(TEXT("this scene's timeline is not stored in USD (scene format 3); upgrade it first. Nothing was imported."));
+		}
+		const FString PackDir = ResolvePack(PackArg);
+		TArray<FPackShot> Shots;
+		double Fps = 0.0;
+		FString Error;
+		if (!ReadManifest(PackDir, Shots, Fps, Error))
+		{
+			return Refuse(Error + TEXT(" Nothing was imported."));
+		}
+		if (FMath::Abs(Fps - Timeline->GetTargetFrameRate()) > 1e-3)
+		{
+			return Refuse(FString::Printf(TEXT("the pack runs at %.3f fps, this scene at %.3f. Nothing was imported."), Fps,
+				Timeline->GetTargetFrameRate()));
+		}
+		const FString ProjRoot = GetDefault<UTheatreStageSettings>()->RootPath.Path;
+		if (ProjRoot.IsEmpty())
+		{
+			return Refuse(TEXT("Project Settings > Theatre > Root Path is not set. Nothing was imported."));
+		}
+		const TSharedRef<FJsonObject> Args = MakeShared<FJsonObject>();
+		Args->SetStringField(TEXT("stage_path"), StagePath);
+		Args->SetStringField(TEXT("pack_dir"), PackDir);
+		Args->SetStringField(TEXT("proj_root"), ProjRoot);
+		FString Json;
+		if (!UTheatreStatics::TheatreExecutePythonCmdString(TEXT("stagelib.import_previz_animation"), Args, Json, Error))
+		{
+			return Refuse(FString::Printf(TEXT("re-import failed: %s Takes already written stay (each is a new version)."),
+				*LastLine(Error)));
+		}
+		UE_LOG(LogTheatrePrevizImport, Display, TEXT("Re-import previz animation: %s"), *Json);
+		TSharedPtr<FJsonObject> R;
+		int32 NumTakes = 0, NumNotes = 0, NumPlaced = 0;
+		if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), R) && R.IsValid())
+		{
+			NumTakes = R->GetArrayField(TEXT("animation")).Num();
+			for (const TSharedPtr<FJsonValue>& V : R->GetArrayField(TEXT("placed")))
+			{
+				UE_LOG(LogTheatrePrevizImport, Display, TEXT("  placed %s (it was not on the stage)"), *V->AsString());
+				++NumPlaced;
+			}
+			for (const TSharedPtr<FJsonValue>& V : R->GetArrayField(TEXT("not_placed")))
+			{
+				const TSharedPtr<FJsonObject> O = V->AsObject();
+				UE_LOG(LogTheatrePrevizImport, Display, TEXT("  %s not added: %s"), *O->GetStringField(TEXT("item")),
+					*O->GetStringField(TEXT("reason")));
+				++NumNotes;
+			}
+			for (const TSharedPtr<FJsonValue>& V : R->GetArrayField(TEXT("unmapped_shots")))
+			{
+				const TSharedPtr<FJsonObject> O = V->AsObject();
+				UE_LOG(LogTheatrePrevizImport, Display, TEXT("  shot %s not mapped: %s"), *O->GetStringField(TEXT("shot")),
+					*O->GetStringField(TEXT("reason")));
+				++NumNotes;
+			}
+			for (const TSharedPtr<FJsonValue>& V : R->GetArrayField(TEXT("short_shots")))
+			{
+				const TSharedPtr<FJsonObject> O = V->AsObject();
+				UE_LOG(LogTheatrePrevizImport, Display, TEXT("  shot %s is %d frame(s) longer than the pack's: the takes hold their last frame"),
+					*O->GetStringField(TEXT("shot")), static_cast<int32>(O->GetNumberField(TEXT("frames_past_pack"))));
+				++NumNotes;
+			}
+			for (const TSharedPtr<FJsonValue>& V : R->GetArrayField(TEXT("rig_changed")))
+			{
+				UE_LOG(LogTheatrePrevizImport, Display, TEXT("  %s: its rig changed in the DCC; its joint takes were skipped"), *V->AsString());
+				++NumNotes;
+			}
+		}
+		OutReport = FString::Printf(TEXT("%d new animation take(s), %d slot(s) placed from %s; %d note(s) in the log."), NumTakes,
+			NumPlaced, *FPaths::GetCleanFilename(PackDir), NumNotes);
 		return true;
 	}
 }
+
+static FAutoConsoleCommand GTheatrePrevizReimportAnimCmd(
+	TEXT("Theatre.Previz.ReimportAnim"),
+	TEXT("Theatre.Previz.ReimportAnim <pack folder or name> - bring a later DCC export's animation into the already imported scene "
+		 "as new takes (doc 120 B4), placing slots the stage lacks. Cameras, shots and existing placements are not touched. "
+		 "Shot Design, no shot open."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		using namespace TheatrePrevizImport;
+		if (Args.Num() == 0)
+		{
+			UE_LOG(LogTheatrePrevizImport, Warning, TEXT("Theatre.Previz.ReimportAnim: give the pack folder (Theatre.Previz.List shows them)."));
+			return;
+		}
+		FString Report;
+		const bool bOk = ReimportAnimation(FString::Join(Args, TEXT(" ")), Report);
+		UE_LOG(LogTheatrePrevizImport, Display, TEXT("Theatre.Previz.ReimportAnim: %s%s"), bOk ? TEXT("") : TEXT("REFUSED - "), *Report);
+		Notify(FText::FromString((bOk ? TEXT("Re-import previz animation: ") : TEXT("Re-import refused: ")) + Report),
+			bOk ? SNotificationItem::CS_Success : SNotificationItem::CS_Fail);
+	}));
 
 static FAutoConsoleCommand GTheatrePrevizImportCmd(
 	TEXT("Theatre.Previz.Import"),

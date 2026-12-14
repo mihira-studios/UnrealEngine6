@@ -2,44 +2,66 @@
   "schemaVersion": 1,
   "kind": "theatre.release.lock",
   "platform": {
-    "version": "4.1.0",
-    "requires": { "launcher": ">=1.0.5" }
+    "version": "4.1.1",
+    "requires": {
+      "launcher": ">=1.0.5"
+    }
   },
   "tooling": {
     "deployments": {
       "repo": "mihira-studios/prod_deployments",
-      "commit": "dffe1fca477a8fc9531801bde2eb2d23f46a7bb9"
+      "commit": "63a1bf945928d3f125daf9e7ac976d0bc13c5d64"
     }
   },
   "components": {
     "api": {
       "mode": "build",
-      "version": "3.1.0",
+      "version": "3.1.2",
       "source": {
         "repo": "mihira-studios/theatre_py",
-        "commit": "a65254263e15f959569cb13ad259403c1dc8dd0b"
+        "commit": "5e32a84b012717eb751657e0d6b42fdfde1e233c"
       }
     },
     "agents": {
       "mode": "build",
-      "version": "3.1.0",
+      "version": "3.1.2",
       "source": {
         "repo": "mihira-studios/theatre-agents",
-        "commit": "abff52e405b72dde8523d30b8fc6468c63c65027"
+        "commit": "37353e85a215dab712a12927f62253448efddb12"
       }
     },
-    "launcher": { "mode": "carry", "version": "2.2.0" },
+    "launcher": {
+      "mode": "carry",
+      "version": "2.2.3"
+    },
     "mocap-solver": {
       "mode": "build",
-      "version": "1.1.0",
-      "inputs": { "pluginDrop": { "name": "MetaHumanBodyTracker", "version": "5.8.0" } }
+      "version": "1.2.0",
+      "inputs": {
+        "pluginDrop": {
+          "name": "MetaHumanBodyTracker",
+          "version": "5.8.0"
+        }
+      }
     },
-    "mocap-to-metahuman": { "mode": "carry", "version": "5.8.0", "requires": { "platform": ">=4.0.0" } },
-    "mocap-models": { "mode": "carry", "version": "5.8.0", "requires": { "platform": ">=4.0.0" } }
+    "mocap-to-metahuman": {
+      "mode": "carry",
+      "version": "5.8.1",
+      "requires": {
+        "platform": ">=4.0.0"
+      }
+    },
+    "mocap-models": {
+      "mode": "carry",
+      "version": "5.8.0",
+      "requires": {
+        "platform": ">=4.0.0"
+      }
+    }
   },
   "overrides": {
     "allowDowngrade": [],
     "releaseWithoutBeta": null
   },
-  "notes": "Platform 4.1.0: first lockfile-driven release. api 3.1.0 (theatre_py 407cb82) + agents 3.1.0 (theatre-agents 43e7018d) built in-platform; launcher 2.2.0 (showsync 52b76da) carried - ship it launcher-only to beta FIRST; mocap-solver 1.1.0 rebuilt against this engine; mocap-to-metahuman/mocap-models 5.8.0 carried."
+  "notes": "Platform 4.1.1: written by release_cli bump-lock. api: build 3.1.2 from 5e32a84b0127 (live: 3.1.1); agents: build 3.1.2 from 37353e85a215 (live: 3.1.1; re-pinned after #10: scipy/trimesh deps, fixture, import-cycle fix; after #11: chat trace collision fix); launcher: carry 2.2.3 (live); mocap-solver: build 1.2.0; mocap-to-metahuman: carry 5.8.1 (live; bump-lock left it at 5.8.0 - fixed by hand); mocap-models: carry 5.8.0 (live)"
 }

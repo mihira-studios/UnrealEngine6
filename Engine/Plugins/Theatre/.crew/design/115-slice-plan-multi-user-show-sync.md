@@ -1056,3 +1056,208 @@ Lead: AI Genesis (tripo / fal / ...) and the coming terrain builder write finish
   every asset their sequences use (doc 132 section 19), and a few GB per new asset over the VPN.
 - **Order:** doc 132 decision 11 (approve the `catalog` kind; default approve) -> doc 133 8a + 8c. 8c can ship before
   the copy-on-add UI (8b / 9): it is only the store kind + the `_classify_publish` rule.
+
+## 28. 4.1.0 beta check-in failure "put open part: Permission denied" (2026-12-07; NOT fixed, cause open - see 28a)
+
+- **Seen:** lead, 4.1.0 beta (launcher 2.2.0), gen63 sc04 check-in failed; lock and work kept. `T:` left
+  `tmp/w-58fc.../<sha>.part`, 525 bytes = the complete `sc04_scene.usda`. ACLs on `T:\.theatre-store` are fine (Everyone M).
+- **Cause (my reading, the launcher console's `put ... retry` line would confirm the first step):** something on the client
+  (AV / indexer) held the just-written part with no write sharing. Python's `open()` goes through the C runtime, which turns
+  that sharing violation into a bare EACCES with no winerror, so `map_os_error` called it a real ACL denial
+  (`PermissionDenied`, never retried). Reads already retried this (`_with_transient_retry`); the put path did not. Same
+  family as the slice 8a rename finding.
+- **Fix (showsync `platforms/smb/__init__.py`):** every put-path file op (stat / open / verify / discard / publish rename of
+  the part) retries a transient denial for ~6.5 s (`_PUT_TRANSIENT_RETRIES = 25`); a real denial still surfaces as
+  `PermissionDenied` after that. Test `tests/test_smb_put_scanner_hold.py` reproduces the bare EACCES with a real
+  read-only share-mode handle. Suite: 736 passed.
+- **Needs a launcher release** (showsync is bundled in the launcher exe). Until then: restart the launcher; its start-up
+  recovery re-runs the check-in and resumes from the complete part.
+
+### 28a. Correction (2026-12-08): the fix above did not fix it; cause still unknown
+
+- The retry shipped in launcher 2.2.1 and the check-in still failed. The antivirus / indexer story in 28 was a guess
+  with no evidence of a holder; disregard it. The retry is harmless and stays, but it fixes nothing here.
+- **Measured:** the part (now 2748 bytes, last written 2026-12-07 15:29) is held open on nas01 by a reader that denies
+  write sharing, for hours: an open for read with deny-write succeeds; an open for write fails "being used by another
+  process" (sharing violation, not an ACL denial). Still held with the launcher fully closed; Windows Restart Manager
+  finds no local process holding it. The 525-byte part seen in the morning was released at some point, so the holder
+  lets go eventually, then grabs the next part.
+- **Chain (inferred, unconfirmed: no launcher log line):** the hold blocks the publish rename (part -> object) -> the
+  transport retries the put -> the retry re-opens the complete part for append -> the C runtime reports the sharing
+  violation as bare EACCES -> "put open part: Permission denied" on every later attempt.
+- **Who holds it:** unknown. Listing nas01's open files needs NAS admin (NetFileEnum = access denied for the lead and
+  for this machine). The IT admin is investigating (lead, 2026-12-08); his explanation decides the fix.
+- **Not done, on the lead's word ("no point"):** a client-side fallback that writes a fresh part under a new name when
+  the old one is held. It would not help if the holder grabs every new part before the rename.
+
+### 28b. Cause found (2026-12-10): the writing laptop's own SMB client, not the NAS
+
+- **Seen:** gen63 sc04 check-in at 13:13 failed "put open part: Permission denied" on all 10 vehicle uploads. At 16:00
+  every file the launcher wrote 13:13-13:16 (10 parts in `tmp/w-58fc...`, 10 catalog `unit.json`) was still held:
+  an exclusive open failed, a read open that refuses others write access succeeded (the holder is a READER).
+- **Ruled out, measured:** the launcher (fully quit, still held); any local process (Restart Manager: none); the NAS
+  or the share in general, and dot folders (the lead's `nas_hold_probe.ps1` wrote 80 fresh files on T: and V:, laptop
+  and mvlws010, none held, while those 20 stayed held).
+- **Decisive:** the lead rebooted the laptop at 16:16; all 20 were free at once. Relaunched launcher: sc04 checked in (v5), 10
+  vehicles published from the stuck parts; the 12 files it wrote were free afterwards. So Windows' SMB client on the writing
+  machine kept opens alive after the program closed them (no process owns them, a reboot / server-side session drop clears
+  them; the "SMB restart on the NAS fixed it" report fits: that drops every client's session).
+- **Why our upload trips on it:** the verify step (`_win32.digest_unbuffered`) reads with share READ only, which denies
+  others write and delete; a lingering copy of that open refuses the next append ("put open part") and the publish rename.
+- **Fix (built 2026-12-10, lead: "yes"; needs a launcher release):** showsync `platforms/smb/_win32.py`: the verify read
+  (`digest_unbuffered`) and the part's append handle (new `open_append`, CreateFileW OPEN_ALWAYS; was Python `open("ab")`)
+  share READ | WRITE | DELETE, so a lingering open blocks no append, rename or discard. Records keep `create_new`'s share 0
+  (writer handle, not implicated). Side effect, wanted: a part still held by someone else now fails as "being used by another
+  process" (retryable) instead of a misleading "Permission denied". Tests `tests/test_smb_put_scanner_hold.py` (+4: the old share
+  mode reproduced blocking append and rename; a put with our own lingering read completes with NO retry; append / rename /
+  delete during a verify; `open_append`); suite 747 passed, 129 skipped; ruff clean. Until the release: if it recurs, reboot the
+  machine that checked in, then restart the launcher (no NAS restart, no IT). The write service is NOT the fix for this (it
+  would just move the same client behaviour to its server). The IT question is reduced to a low-priority one about the NAS's
+  SMB caching settings.
+
+## 29. Publishing a scene's drafts, any machine, agent-reachable (2026-12-08, built by the main agent, untested in Theatre)
+
+Artists built SetDesg drafts before Generate It existed; show sync refuses every scene that places one, and the
+go-live batches (section 25) only run on one machine with the editor closed.
+
+- **Lead rulings 2026-12-08:**
+  - Drafts at check-in: "refuse is fine". Supersedes row 19 Q4 / doc 113 Q4 ("warn"). The code already refused.
+  - "this needs to be a generic thing", on the artist's machine, not a one-time batch.
+  - Agents may publish drafts "if the user asks the agent to publish the drafts / approves them". Supersedes row 19
+    Q6 / doc 113 Q6 for this one path (`publish_assembly` itself is still not bound to any agent).
+  - Consent: "agent plans, user clicks", and only at "agent/theatre_py level" (no engine rebuild).
+- **Built (theatre_py):** `utils/scene_drafts.py` (plan + apply); `querylib.plan_scene_drafts` (read: each draft
+  placed in master -> publish as vNNN / already published, move placements / cannot + reason; a plan token pinning the
+  drafts' content hashes and the placements); `assetlib.publish_scene_drafts(stage_path, plan_token)` (write-stage,
+  NOT agent-refused): re-plans, refuses a stale token, then shows the user a native Yes / No dialog
+  (`unreal.EditorDialog.show_message`, EditorScriptingUtilities, already in the TheatreEditor target) and only on Yes
+  runs flatten_assembly -> publish_assembly (recipe `draft_content_hash`, source `publish_scene_drafts`) ->
+  promote_draft_placements per draft. Outside the editor it refuses. Master is changed in memory, backed up and
+  geometry-proven, not saved. A draft already published from its current content only has its placements moved.
+  Skill `skills/publish-scene-drafts`; `assembly-publish` points to it. `theatre_tools.json` regenerated.
+  Tests `tests/test_scene_drafts.py` (8).
+- **Built (theatre-agents):** SetDesg binds both tools when Theatre has them (`DRAFTS_TOOLS`, stage injected, publish
+  counted as a write) and offers the skill if the corpus has it; Jeeves routes "publish the drafts" to SetDesg. Test
+  `tests/unit/test_setdesg_scene_drafts.py`.
+- **Needs the lead's test in Theatre (unverified):** that the dialog shows from an agent `/exec` / MCP call in
+  Theatre.exe and blocks until answered (agents wait up to 600 s). Ships with the theatre_py (api) and agents
+  components; no engine build.
+- **Not done:** drafts placed in a shot layer rather than master are listed, not moved (promote is master-only).
+  The launcher's refusal message does not yet name the fix (launcher release).
+
+## 30. Stand-in characters linked to catalog characters (2026-12-08, built by the main agent, untested in Theatre)
+
+gen63 sc02 places manny 13 times by role tag (`hero` x1, `goon` x12, flat legacy dprim = the `legacy_dprim` check-in
+problem). Lead: "we need to be able to promote manny to a proper character the manny may be tagged with".
+
+- **Lead rulings 2026-12-08:** "A. Link now, swap later" (over publishing manny's files into the catalog slot on T:,
+  or a project-local stand-in character). "i am building an ingest pipeline which will ensure that we always maintain
+  manny's skeleton joint for joint" (so the later swap needs no retarget / re-record).
+- **The check-in blocker is separate:** the flat `dprims/manny/manny.usda` path; the previz layout upgrade re-points
+  it at the existing hashed copy (`293058bd47142c9c`). Linking does not change it.
+- **Built (theatre_py):** `utils/character_standins.py`; `querylib.plan_character_standins(stage_path, mapping=None)`
+  (read: stand-in character placements = slots payloading a `characters` dprim, grouped by `theatre:blockoutTag`;
+  catalog characters from the warehouse listing; name-likeness suggestions, a hint only; with a mapping: changes +
+  plan token); `primlib.link_character_standins(stage_path, mapping, plan_token)` (write-stage; native Yes / No dialog
+  as in section 29; writes `custom string theatre:standsInFor = "characters/<category>/<name>"` on each slot in
+  master, in memory, backed up, unsaved). Mapping values must be catalog characters; tags must exist. Additive
+  attribute, no format bump. Skill `skills/character-standins`. Tests `tests/test_character_standins.py` (10).
+  Dry plan on the real sc02 (cached gen63 listing): suggests hero -> characters/primary/hero, nothing for goon
+  (henchman or villain_army: the user's call).
+- **Built (theatre-agents):** SetDesg binds the pair when Theatre has it (`STANDIN_TOOLS`, shared
+  `plan_then_confirm_tools`), offers the skill if present; Jeeves routes it to SetDesg.
+- **Later, not built: the swap**, per character, when its real files exist: re-point the placements, rebind master at
+  the new skel root (the blockout sweep's unbind + bind), move take animation `<slot>/manny/root/Animation` ->
+  `<slot>/<char>/root/Animation` in the take layers after proving the joint lists match; refuse otherwise. Needs the
+  ingest to keep `<asset>/root` (SkelRoot) and the `Animation` leaf name, as manny does.
+
+
+## 31. Same-named previz assets on two machines (2026-12-08, built by the main agent, untested in Theatre / launcher)
+
+**Found (read-only look at the store, 2026-12-08):** gen63's store holds one previz assembly,
+`props/suv_fullsize_yfwd` v001, committed with the lead's sc01 on 2026-11-27 (byte-identical to the lead's local v001).
+The lead's six other sc02 draft publishes (`goon_rifle_prop`, five `vehicles_plus_y_*`) are local only; sc02 will not be
+checked in. sc03 is checked out on the artist's machine since 2026-12-04, never checked in (an unfinished import).
+Theatre numbers a publish above the versions ON DISK (`next_assembly_version`) and cannot read the store, so an artist
+draft named like a store assembly took that assembly's number for other geometry: check-in refused (`store_differs`),
+and the store's version can then never be fetched over the local folder (put-if-absent refuses). The lead's machine has
+the reverse trap: if the artist checks in one of those six names with other files, the lead's local v001 blocks opening
+sc03 (delete those local versions if sc02 is only a test).
+
+**Lead: "do 1 and 2".**
+
+1. **Launcher (mvl_launcher `SyncEngine._fetch_assembly_heads`):** every launch that can see the store (held, read-only,
+   import, unmanaged) brings the store's NEWEST version of every previz assembly of the project onto the machine where
+   that version's folder is missing (`list_units` + `read_head` + showsync `fetch_requirements`). Only heads; existing
+   folders are not hashed or touched; a failure is a launch note, never a refusal. Effect: Theatre numbers above the
+   store, and the store's version is on disk for (2). Test: `test_every_previz_assets_newest_version_is_fetched_for_any_scene`.
+   Cost: one list + one head read per assembly unit per launch. Needs a launcher release.
+2. **theatre_py (`utils.scene_drafts`, plan format 2):** a draft whose name already has a numbered version here with
+   other geometry (not published from this draft's current content) is `choose`, never guessed: `choices={asset: "use" |
+   "publish"}` on `plan_scene_drafts` / `publish_scene_drafts`, the user's pick. `use` = placements move onto the
+   existing version (`promote_draft_placements(prove_same_geometry=False)`, new kwarg, default unchanged); `publish` =
+   the next number, and the dialog says scenes on the older version will be offered it as an update (the pin check
+   offers any newer local version). The plan carries both sizes (w x d x h UE cm) and `animated_prims` (placements the
+   scene manifest declares animated). A `choose` row is never done. The same applies to one machine's draft edited
+   after it was published (behaviour change: that used to publish the next number without asking). Skill
+   `publish-scene-drafts` updated; lead script `.crew/scripts/scene_drafts_check.py` takes `<asset>=use|publish`.
+   `theatre_tools.json` regenerated (278 tools). Tests: 5 new in `tests/test_scene_drafts.py`.
+- **Not done:** renaming a draft to avoid a name (no renamer exists); detecting a local never-checked-in version that
+  differs from the store's same number (the launcher skips existing folders; check-in still reports it).
+
+## 32. gen63 sc03 check-in refused: 4 drafts + 612 "missing" (2026-12-08, main agent; fixes untested in Theatre)
+
+Found by `.crew/scripts/checkin_diag.py` (read-only) on the artist's machine:
+- **Drafts: a false refusal in `promote_draft_placements`' proof.** The four were published (v001 from the current
+  draft content), but the move was refused: "bound moves" 2-3 cm (container doors), 13 cm (SUV hatch), 393 cm
+  (Blackhawk). Reproduced: with a ROTATED placement, one `ComputeWorldBound(placement)` box depends on how deep the
+  parts sit (BBoxCache unions children in each ancestor's frame) and a published version nests them one level deeper
+  than its draft; every mesh's own world box was identical. Fixed: the proof compares each Gprim's own world box
+  (`_measure` `gprim_bounds`, `_bound_delta`); the error names the mesh. Regression test
+  `test_promote_proves_a_rotated_placement_of_rotated_parts`; a genuinely moved part is still refused (existing test).
+  Unrotated placements (sc02's 25) were never affected.
+- **612 "missing": 61 shot clips name take files in shot folders that no longer exist** (`s03`, `sh004-2`,
+  `statue-1-1-2-...`), never a lay / take / shot root. A flattened clip holds absolute asset paths; duplicated / renamed
+  shots kept clips flattened under the old folder. Repair = the product's own leave-shot work for those shots:
+  `.crew/scripts/refresh_stale_clips.py` (dry run default; `apply` backs up then per shot `add_shot_clip(
+  update_playlist=False)` with the shot root's time codes + the scene data's active camera, then one
+  `rebuild_scene_clips` in the playlist's own order). `Theatre.RebuildSceneClips` is refused at format 3.
+- **Open (root cause):** shot duplicate / rename at format 3 leaves the clip naming the old folder; it will recur.
+
+## 33. An environment's ground props travel with it (2026-12-09, main agent; lead: "take this up"; untested in Theatre / launcher)
+
+- **The hole (live in the store on 12-09):** a previz-import environment payloads its ground props from
+  `props/{env}/{asset}/{hash16}/`, outside its unit `environments/{env}/`. The scene walk stopped at the environment, so
+  nothing refused and nothing uploaded them: the store held `gen63/environment/omanDesert` v1 with none of its 13 ground
+  props (Landscape_*, Mound). Another machine gets the terrain without the dunes, and choreoGRAPH's ground is wrong, silently.
+- **Why one side is not enough:** a per-scene walk misses the forward fetch. `fetch_environment` moves a clean
+  environment FORWARD to the newest version; a scene pinned to v1 opening against v2 fetches only what IT requires, never v2's
+  dunes. So the environment must carry its own requirements.
+- **Built (four parts, one change):**
+  - theatre_py `utils/env_requires.py`: `environments/{env}/theatre_env_requires.json` (format 1, rows unit / path /
+    content_digest; deterministic bytes). Written by `publish_previz_pack` (also onto a reused environment that lacks it).
+  - theatre_py `utils/sync_deps` rule 4: `environment_uses` walks every section of each environment the scene places;
+    catalog copies it uses become scene deps; one not in the list = `environment_requires_stale`; anything else outside the
+    folder = `outside_unit` / `missing` / `digest_mismatch`. sc04 dry run: 1.7 s, 13 stale, nothing else.
+  - showsync `worktree/environment.py`: `commit_environment` publishes every listed copy BEFORE the environment (refuses
+    `environment_requires_missing` / `_differs` / `_unreadable` / `store_differs`), so a version never enters the store without
+    its closure; `fetch_environment` fetches every listed copy of the environment ON DISK after its own step, whatever it did;
+    problems come back as sentences (`requires_problems`). No list = the old behaviour.
+  - launcher `engine.py`: notes for published / fetched copies; every `requires_problems` is a WARNING note.
+  - Upgrade (theatre_py `stagelib/_previz_pack_upgrade.py`, step 4 of `upgrade_previz_layout`, offered by the existing
+    on-open notice, no rebuild): flat 12-01 import props are copied into their content-named folders (flat kept) and
+    re-pointed in master (absolute stays absolute) and in the environment's assembly; the list is written from what the
+    environment actually uses. Old-format fixture: `tests/test_previz_pack_upgrade.py`.
+- **Main agent's calls (two-way doors):** no new store kind and no store-format bump (the list is a file in the unit; the
+  manifest `requires` of an environment version was the alternative, but it cannot be added to an unchanged version);
+  the import no longer refuses a flat folder beside the content-named ones (the upgrade keeps flat folders for other scenes);
+  only flat folders carrying the import's stamp are moved (a hand copy is reported, never moved); no previz-layout stamp bump
+  (detection is by path shape + stamp, like the dprim step).
+- **Tests:** theatre_py 210 (incl. 4 rule-4 fixtures, publish list, the upgrade); showsync 743 (7 new: publish-first,
+  refusals, fetch, **kept-newer still fetches**, older-launcher store gap reported); launcher 499 (3 new end to end:
+  import -> check in -> open elsewhere; a Theatre without rule 4 still carries the dunes; **moved forward by another scene**).
+- **sc04 / omanDesert in practice:** upgrade sc04 (writes the list into omanDesert), close; the check-in publishes the 13
+  ground props, then omanDesert v2 under its lock. Machines that already opened sc04 get them on their next open.
+- **Release coupling:** the theatre_py, showsync and launcher parts ship together. A new Theatre with an old launcher refuses
+  at check-in (`environment_requires_stale` until upgraded, then catalog deps the old launcher does publish); an old Theatre
+  with a new launcher is covered by the environment's own list.
