@@ -34,6 +34,15 @@
 #include "Widgets/STheatreIconButton.h"
 #include "Widgets/STheatreOverlayCard.h"
 #include "FTheatreAppStyle.h"
+#include "Styling/AppStyle.h"
+#include "Brushes/SlateRoundedBoxBrush.h"
+#include "Input/DragAndDrop.h"
+#include "DesktopPlatformModule.h"
+#include "IDesktopPlatform.h"
+#include "Misc/Base64.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "HAL/FileManager.h"
 #include "SlateOptMacros.h"
 #include "TheatreAgentChatShared.h"
 #include "SetDesign/TheatreDressingChat.h"
@@ -250,6 +259,44 @@ namespace
 			Event->TryGetStringField(TEXT("text"), Text);
 			WriteToHistory(ETheatreAgentChatRole::System, Text);
 		}
+		else if (Type == TEXT("pipeline_card"))
+		{
+			// The project pipeline's step card, as the web chat shows it: replaced whole on every change.
+			FTheatreProcessCard Card;
+			Event->TryGetStringField(TEXT("id"), Card.RunId);
+			Event->TryGetStringField(TEXT("title"), Card.Title);
+			Event->TryGetStringField(TEXT("state"), Card.RunState);
+			Event->TryGetNumberField(TEXT("done"), Card.Done);
+			Event->TryGetNumberField(TEXT("total"), Card.Total);
+			Event->TryGetStringField(TEXT("footer"), Card.Footer);
+			const TArray<TSharedPtr<FJsonValue>>* Steps = nullptr;
+			if (Event->TryGetArrayField(TEXT("steps"), Steps))
+			{
+				for (const TSharedPtr<FJsonValue>& Value : *Steps)
+				{
+					const TSharedPtr<FJsonObject> Obj = Value.IsValid() ? Value->AsObject() : nullptr;
+					if (!Obj.IsValid())
+					{
+						continue;
+					}
+					FTheatreProcessStep Step;
+					Obj->TryGetStringField(TEXT("label"), Step.Label);
+					Obj->TryGetStringField(TEXT("agent"), Step.Agent);
+					Obj->TryGetStringField(TEXT("state"), Step.State);
+					Obj->TryGetBoolField(TEXT("follow"), Step.bFollow);
+					Obj->TryGetStringField(TEXT("detail"), Step.Detail);
+					Obj->TryGetStringField(TEXT("summary"), Step.Summary);
+					Obj->TryGetNumberField(TEXT("seconds"), Step.Seconds);
+					Obj->TryGetNumberField(TEXT("usd"), Step.Usd);
+					Obj->TryGetNumberField(TEXT("started"), Step.StartedAt);
+					Card.Steps.Add(MoveTemp(Step));
+				}
+			}
+			if (UTheatreAgentChatHistory* History = GetChatHistory())
+			{
+				History->SetProcessCard(Card);
+			}
+		}
 	}
 
 	// ParseOption / ApplyRecommendedFallback / ParseClarification: TheatreAgentClarification.h.
@@ -405,6 +452,16 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 	// Dismiss progress bar — filled portion. Accent, because on the dark surface the countdown has to
 	// read as the pill's one live element; the old dark fill is invisible against it.
 	ProgressFilledBrush = FTheatreAppStyle::MakeRoundedBrush(AgentChatStyle::Accent(), 1.5f);
+
+	// The process card's step boxes, as the web chat draws them: a done step tinted green, the running one
+	// outlined, one waiting for the OK amber, a failed one red, the rest faint.
+	StepDoneBrush    = FSlateRoundedBoxBrush(FLinearColor(0.20f, 0.42f, 0.27f, 0.30f), 8.f, FLinearColor(0.36f, 0.66f, 0.45f, 0.55f), 1.f);
+	StepRunningBrush = FSlateRoundedBoxBrush(FLinearColor(0.20f, 0.42f, 0.27f, 0.22f), 8.f, FLinearColor(0.42f, 0.80f, 0.52f, 1.00f), 1.5f);
+	StepNextBrush    = FSlateRoundedBoxBrush(FLinearColor(0.55f, 0.42f, 0.12f, 0.25f), 8.f, FLinearColor(0.95f, 0.75f, 0.30f, 0.80f), 1.f);
+	StepFailedBrush  = FSlateRoundedBoxBrush(FLinearColor(0.55f, 0.18f, 0.16f, 0.25f), 8.f, FLinearColor(0.92f, 0.38f, 0.34f, 0.80f), 1.f);
+	StepTodoBrush    = FSlateRoundedBoxBrush(FLinearColor(1.f, 1.f, 1.f, 0.02f), 8.f, FLinearColor(1.f, 1.f, 1.f, 0.12f), 1.f);
+	InlineRingBrush  = FSlateRoundedBoxBrush(FLinearColor::Transparent, 10.f, AgentChatStyle::Accent(), 1.5f);
+	StopButtonBrush  = FSlateRoundedBoxBrush(FLinearColor(0.92f, 0.38f, 0.34f, 0.10f), 6.f, FLinearColor(0.92f, 0.38f, 0.34f, 0.90f), 1.f);
 
 	// Transcript bubbles — one step lighter than the panel behind them, so a run of messages reads as
 	// separate cards rather than as one block of text. Both roles share the fill; only the icon differs.
@@ -711,6 +768,22 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 			]
 		]
 
+		// ── Process card — the pipeline run's steps and current task, live ───────
+		//
+		// Its own layer, like the clarification: the transcript is not rebuilt while a turn is busy, and a
+		// pipeline turn is busy for the whole run, so a card inside it would sit still until the run ended.
+		+SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(FMargin(0.f, 6.f, 0.f, 0.f))
+		[
+			SNew(SBox)
+			.Visibility(this, &STheatreViewportAgentChat::GetProcessHostVisibility)
+			[
+				SNew(SVerticalBox)
+				.Visibility(EVisibility::Collapsed)
+			]
+		]
+
 		// ── Peek line — the latest agent line while the transcript is collapsed ──
 		+SVerticalBox::Slot()
 		.AutoHeight()
@@ -972,6 +1045,46 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 						+SWidgetSwitcher::Slot()
 						[
 							SNew(SHorizontalBox)
+							// + : attach files - pictures and anything that describes them (2026-12-15, the director)
+							+SHorizontalBox::Slot()
+							.AutoWidth()
+							.VAlign(VAlign_Center)
+							.Padding(FMargin(4.f, 0.f, 0.f, 0.f))
+							[
+								SNew(SButton)
+								.ButtonStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("SimpleButton"))
+								.ContentPadding(FMargin(6.f, 2.f))
+								.IsFocusable(false)
+								.IsEnabled_Lambda([this]() { return !bIsAgentBusy && !IsInputReadOnly(); })
+								.ToolTipText(LOCTEXT("AttachTip", "Attach files: pictures, and any file that describes them (.psd, .csv, .txt, .docx...)"))
+								.OnClicked(this, &STheatreViewportAgentChat::HandleAttachClicked)
+								[
+									SNew(STextBlock)
+									.Text(FText::FromString(TEXT("+")))
+									.Font(AgentChatStyle::Font("Theatre.Font.Heading"))
+									.ColorAndOpacity(AgentChatStyle::TextSecondary())
+								]
+							]
+							// The files waiting for Send: "2 files ✕" (click to remove them all)
+							+SHorizontalBox::Slot()
+							.AutoWidth()
+							.VAlign(VAlign_Center)
+							.Padding(FMargin(4.f, 0.f, 0.f, 0.f))
+							[
+								SNew(SButton)
+								.Visibility(this, &STheatreViewportAgentChat::GetAttachmentsVisibility)
+								.ButtonStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("SimpleButton"))
+								.ContentPadding(FMargin(6.f, 2.f))
+								.IsFocusable(false)
+								.ToolTipText(this, &STheatreViewportAgentChat::GetAttachmentsTooltip)
+								.OnClicked(this, &STheatreViewportAgentChat::HandleClearAttachmentsClicked)
+								[
+									SNew(STextBlock)
+									.Text(this, &STheatreViewportAgentChat::GetAttachmentsLabel)
+									.Font(AgentChatStyle::Font("Theatre.Font.Label"))
+									.ColorAndOpacity(AgentChatStyle::TextPrimary())
+								]
+							]
 							+SHorizontalBox::Slot()
 							.FillWidth(1.f)
 							.VAlign(VAlign_Center)
@@ -991,6 +1104,10 @@ void STheatreViewportAgentChat::Construct(const FArguments& InArgs)
 										.HintText(this, &STheatreViewportAgentChat::GetInputHintText)
 										.Font(AgentChatStyle::Font("Theatre.Font.Body"))
 										.ColorAndOpacity(AgentChatStyle::TextPrimary())
+										.OnKeyDownHandler_Lambda([this](const FGeometry&, const FKeyEvent& KeyEvent)
+										{
+											return HandleQuestionKey(KeyEvent);
+										})
 										.OnTextCommitted_Lambda([this](const FText&, ETextCommit::Type CommitMethod)
 										{
 											if (CommitMethod == ETextCommit::OnEnter)
@@ -1519,6 +1636,11 @@ TSharedRef<SWidget> STheatreViewportAgentChat::MakeOptionCards(const FClarificat
 			.OnClicked_Lambda([this, QuestionKey, OptionValue, OptionLabel]() -> FReply
 			{
 				ClarificationAnswers.Add(QuestionKey, FClarificationAnswer{ OptionValue, OptionLabel, false });
+				// 2026-12-14 (the director: a click did nothing): one question - the click is the answer, sent now.
+				if (PendingClarification.Num() == 1)
+				{
+					return SubmitClarificationAnswers();
+				}
 				// Only this layer. SyncDisplay would rebuild the transcript and re-scroll it, for a
 				// change that touches nothing but which card is ringed.
 				RefreshClarification();
@@ -1632,9 +1754,8 @@ TSharedRef<SWidget> STheatreViewportAgentChat::MakeOptionCards(const FClarificat
 
 EVisibility STheatreViewportAgentChat::GetAgentChoiceVisibility() const
 {
-	// Only while a question is actually on screen. In review the cards are gone and every answer is
-	// already settled - an escape hatch there would be offering a way out of a decision already made.
-	if (PendingClarification.IsEmpty() || IsInSummaryState())
+	// 2026-12-14: "Let the agent decide" is a button on the question in the conversation, not in this bar.
+	if (true || PendingClarification.IsEmpty() || IsInSummaryState())
 	{
 		return EVisibility::Collapsed;
 	}
@@ -1694,6 +1815,10 @@ FReply STheatreViewportAgentChat::HandleAgentChoiceClicked()
 	// to know what an empty value means.
 	ClarificationAnswers.Add(PendingClarification[CurrentQuestionIndex].Key,
 		FClarificationAnswer{ FString(), LOCTEXT("AgentChoice", "Let the agent decide").ToString(), true });
+	if (PendingClarification.Num() == 1)
+	{
+		return SubmitClarificationAnswers();	// one question: the click is the answer, sent now
+	}
 
 	// Rebuilds the cards, so whichever one was ringed lets go. This bar's own state is bound and needs
 	// no rebuild of its own.
@@ -2257,7 +2382,12 @@ EVisibility STheatreViewportAgentChat::GetTranscriptHostVisibility() const
 
 EVisibility STheatreViewportAgentChat::GetClarificationHostVisibility() const
 {
-	return GetPanelHostVisibility(ClarificationBox);
+	return EVisibility::Collapsed;	// 2026-12-14: the question is asked inside the conversation (MakeInlineQuestion)
+}
+
+EVisibility STheatreViewportAgentChat::GetProcessHostVisibility() const
+{
+	return EVisibility::Collapsed;	// 2026-12-14: the run's card is a row of the conversation (RebuildTranscript)
 }
 
 FMargin STheatreViewportAgentChat::GetBadgeSlotPadding() const
@@ -2525,6 +2655,32 @@ bool STheatreViewportAgentChat::RebuildTranscript()
 		bHasContent = true;
 	}
 
+	// 2026-12-14 (the director: "append the clickable inside the chat"): the run's card and the open question are
+	// the conversation's last rows. The card is one persistent widget, updated in place (RefreshProcessCard), so
+	// it moves while a run keeps the turn busy even though the transcript is not rebuilt then.
+	if (!ProcessBox.IsValid())
+	{
+		ProcessBox = SNew(SVerticalBox).Visibility(EVisibility::Collapsed);
+	}
+	MessageScroller->AddSlot()
+	.Padding(TheatreAgentChatLook::TranscriptRowPadding)
+	[
+		ProcessBox.ToSharedRef()
+	];
+	if (const UTheatreAgentChatHistory* Hist = GetChatHistory())
+	{
+		bHasContent |= Hist->GetProcessCard().Steps.Num() > 0;
+	}
+	if (!PendingClarification.IsEmpty())
+	{
+		MessageScroller->AddSlot()
+		.Padding(TheatreAgentChatLook::TranscriptRowPadding)
+		[
+			MakeInlineQuestion()
+		];
+		bHasContent = true;
+	}
+
 	return bHasContent;
 }
 
@@ -2539,6 +2695,7 @@ void STheatreViewportAgentChat::SyncDisplay()
 	// states, and submitting answers goes straight to the busy branch - which would leave the cards on
 	// screen for the rest of the turn if this only ran on the idle path.
 	RefreshClarification();
+	RefreshProcessCard();      // the same, for the pipeline's live card
 
 	// ── Busy mode ────────────────────────────────────────────────────────────
 	// Only rebuild the scroller once when entering busy mode.
@@ -2598,11 +2755,9 @@ void STheatreViewportAgentChat::SyncDisplay()
 	// An unanswered APPROVAL does the opposite and forces the transcript OPEN. Its buttons live in the
 	// transcript, and the input is locked until they are pressed - collapsing it would leave the user
 	// with no way to answer and no way to type, which is a deadlock rather than a tidy panel.
-	const bool bYieldToClarification = !PendingClarification.IsEmpty();
-
-	ChatBox->SetVisibility((bHasContent && (HasPendingApproval() || !bYieldToClarification))
-		? EVisibility::Visible
-		: EVisibility::Collapsed);
+	// 2026-12-14 (the director): the reply stays in the transcript while its question is open - the card carries
+	// only the question and its clickable choices, so the transcript is where the reply is read.
+	ChatBox->SetVisibility(bHasContent ? EVisibility::Visible : EVisibility::Collapsed);
 	MessageScroller->ScrollToEnd();
 }
 
@@ -2692,10 +2847,39 @@ FReply STheatreViewportAgentChat::HandleSendClicked()
 		return FReply::Handled();
 	}
 
-	const FString Prompt = InputBox->GetText().ToString().TrimStartAndEnd();
-	if (Prompt.IsEmpty())
+	FString Prompt = InputBox->GetText().ToString().TrimStartAndEnd();
+	if (Prompt.IsEmpty() && PendingAttachments.IsEmpty())
 	{
 		return FReply::Handled();
+	}
+
+	// The waiting pictures go with this message (the web chat: dropping pictures starts the read). A picture that
+	// can't be sent stops the Send with the reason, the text and the pictures kept so nothing typed is lost.
+	TSharedPtr<FJsonObject> Structured;
+	FString AttachedLine;
+	if (!PendingAttachments.IsEmpty())
+	{
+		FString Error;
+		Structured = BuildAttachmentsJson(Error);
+		if (!Structured.IsValid())
+		{
+			if (UTheatreAgentChatHistory* History = GetChatHistory())
+			{
+				History->Append(ETheatreAgentChatRole::System, Error);
+			}
+			return FReply::Handled();
+		}
+		TArray<FString> Names;
+		for (const FString& File : PendingAttachments)
+		{
+			Names.Add(FPaths::GetCleanFilename(File));
+		}
+		AttachedLine = FString::Printf(TEXT("[Attached: %s]"), *FString::Join(Names, TEXT(", ")));
+		if (Prompt.IsEmpty())
+		{
+			Prompt = TEXT("Read these files.");
+		}
+		PendingAttachments.Empty();
 	}
 
 	InputBox->SetText(FText::GetEmpty());
@@ -2706,7 +2890,7 @@ FReply STheatreViewportAgentChat::HandleSendClicked()
 
 	if (UTheatreAgentChatHistory* History = GetChatHistory())
 	{
-		History->Append(ETheatreAgentChatRole::User, Prompt);
+		History->Append(ETheatreAgentChatRole::User, AttachedLine.IsEmpty() ? Prompt : Prompt + TEXT("\n") + AttachedLine);
 	}
 
 	bIsDismissing = false;
@@ -2714,14 +2898,15 @@ FReply STheatreViewportAgentChat::HandleSendClicked()
 	CurrentPillMode = -1;  // force scroller rebuild on first SyncDisplay in busy mode
 	bIsAgentBusy = true;
 	SyncDisplay();
-	DispatchPrompt(Prompt);
+	DispatchPrompt(Prompt, Structured);
 
 	return FReply::Handled();
 }
 
 bool STheatreViewportAgentChat::HasPendingInput() const
 {
-	return InputBox.IsValid() && !InputBox->GetText().ToString().TrimStartAndEnd().IsEmpty();
+	return !PendingAttachments.IsEmpty()
+		|| (InputBox.IsValid() && !InputBox->GetText().ToString().TrimStartAndEnd().IsEmpty());
 }
 
 void STheatreViewportAgentChat::CancelAgentRequest()
@@ -2788,7 +2973,7 @@ FText STheatreViewportAgentChat::GetActionLabel() const
 	}
 	// An open clarification owns the button outright - there is nothing to send while the input is
 	// locked, so Next / Skip / Submit is the only thing a click can mean.
-	return PendingClarification.IsEmpty() ? LOCTEXT("SendLabel", "Send") : GetNavButtonLabel();
+	return LOCTEXT("SendLabel", "Send");
 }
 
 bool STheatreViewportAgentChat::IsActionEnabled() const
@@ -2796,12 +2981,6 @@ bool STheatreViewportAgentChat::IsActionEnabled() const
 	if (bIsAgentBusy)
 	{
 		return true;	// Stop
-	}
-	if (!PendingClarification.IsEmpty())
-	{
-		// The clarification's own rule: a required question must be answered before Next, an optional
-		// one may be skipped, and review is always submittable.
-		return IsNavButtonEnabled();
 	}
 	return HasPendingInput();
 }
@@ -2813,10 +2992,6 @@ FReply STheatreViewportAgentChat::HandleActionClicked()
 		CancelAgentRequest();
 		return FReply::Handled();
 	}
-	if (!PendingClarification.IsEmpty())
-	{
-		return HandleNavButtonClicked();
-	}
 	return HandleSendClicked();
 }
 
@@ -2826,8 +3001,8 @@ bool STheatreViewportAgentChat::IsSendEnabled() const
 	// question, and a free-text prompt sent past it would abandon that question without saying so. The
 	// input is read-only while one is open (see IsInputReadOnly), so this is the second half of the
 	// same rule rather than a redundant guard.
-	return !bIsAgentBusy && PendingClarification.IsEmpty() && !HasPendingApproval()
-		&& InputBox.IsValid() && !InputBox->GetText().IsEmpty();
+	return !bIsAgentBusy && !HasPendingApproval()
+		&& HasPendingInput();	// typed text, or pictures waiting to go
 }
 
 bool STheatreViewportAgentChat::HasPendingApproval() const
@@ -2841,7 +3016,7 @@ bool STheatreViewportAgentChat::IsInputReadOnly() const
 	// An unanswered approval locks the input for the same reason a clarification does: the agent is
 	// stopped, waiting on a yes or a no, and a free-text prompt sent past it would abandon the question
 	// without ever saying so. Approve or Deny is the way out.
-	return !PendingClarification.IsEmpty() || HasPendingApproval();
+	return HasPendingApproval();	// a question waiting does not lock it: a typed message answers it in words
 }
 
 FText STheatreViewportAgentChat::GetInputHintText() const
@@ -2850,13 +3025,20 @@ FText STheatreViewportAgentChat::GetInputHintText() const
 	// screen, so it is where someone looks to find out what is being asked of them.
 	if (PendingClarification.IsEmpty())
 	{
+		if (bPictureDragOver)
+		{
+			return LOCTEXT("DropHint", "Drop files to attach them");
+		}
 		return HasPendingApproval()
 			? LOCTEXT("ApprovalHint", "Approve or deny the request above")
-			: LOCTEXT("InputHint", "Ask the agent...");
+			: PendingAttachments.IsEmpty() ? LOCTEXT("InputHint", "Ask the agent...")
+			: LOCTEXT("AttachedHint", "Say what to do with them, or press Send to read them");
 	}
 
-	// Each hint names the button it is talking about, in full, so the two cannot disagree the way they
-	// did when the button became "Done" and this still said "Next".
+	if (true)
+	{
+		return LOCTEXT("InlineHint", "Click a choice above, or type your answer");
+	}
 	switch (GetClarificationStage())
 	{
 	case EClarificationStage::Review:
@@ -3013,7 +3195,13 @@ void STheatreViewportAgentChat::DispatchPrompt(const FString& Prompt, const TSha
 					Live->ClarificationAnswers.Empty();
 					Live->CurrentQuestionIndex = 0;
 					Live->bReturnToReview = false;
+					Live->InlineHighlight = -1;
 					TheatreAgentClarification::ParseClarification(State->PendingClarification, Live->PendingClarification);
+					if (Live->InputBox.IsValid() && FSlateApplication::IsInitialized())
+					{
+						// The keys go where the question is: the input, which hands arrows and Enter to it.
+						FSlateApplication::Get().SetKeyboardFocus(Live->InputBox, EFocusCause::SetDirectly);
+					}
 				}
 
 				Live->SyncDisplay();
@@ -3249,6 +3437,741 @@ EActiveTimerReturnType STheatreViewportAgentChat::TickDismissTimer(double, float
 	}
 
 	return EActiveTimerReturnType::Continue;
+}
+
+// ── Reference pictures (drag and drop, the attach button) ────────────────────
+
+namespace ViewportChatAttachments
+{
+	/** The host's limits (mihira_agents server: at most 6 per message, 20 MB each, these four formats). */
+	constexpr int32 MaxAttachments = 6;
+	constexpr int64 MaxBytes = 20 * 1024 * 1024;
+	constexpr int64 MaxTotalBytes = 50 * 1024 * 1024;
+
+	/** The media type the host wants for a picture file, or empty when it isn't one. */
+	FString MediaTypeOf(const FString& File)
+	{
+		const FString Ext = FPaths::GetExtension(File).ToLower();
+		if (Ext == TEXT("jpg") || Ext == TEXT("jpeg"))
+		{
+			return TEXT("image/jpeg");
+		}
+		if (Ext == TEXT("png") || Ext == TEXT("gif") || Ext == TEXT("webp"))
+		{
+			return TEXT("image/") + Ext;
+		}
+		// 2026-12-15: any other file goes too - the read takes what it says about the pictures (.psd, .csv, ...)
+		return TEXT("application/octet-stream");
+	}
+}
+
+TArray<FString> STheatreViewportAgentChat::PictureFilesOf(const FDragDropEvent& DragDropEvent)
+{
+	TArray<FString> Pictures;
+	const TSharedPtr<FExternalDragOperation> Op = DragDropEvent.GetOperationAs<FExternalDragOperation>();
+	if (Op.IsValid() && Op->HasFiles())
+	{
+		for (const FString& File : Op->GetFiles())
+		{
+			if (!ViewportChatAttachments::MediaTypeOf(File).IsEmpty())
+			{
+				Pictures.Add(File);
+			}
+		}
+	}
+	return Pictures;
+}
+
+void STheatreViewportAgentChat::OnDragEnter(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent)
+{
+	bPictureDragOver = !PictureFilesOf(DragDropEvent).IsEmpty() && !bIsAgentBusy && !IsInputReadOnly();
+	SCompoundWidget::OnDragEnter(MyGeometry, DragDropEvent);
+}
+
+void STheatreViewportAgentChat::OnDragLeave(const FDragDropEvent& DragDropEvent)
+{
+	bPictureDragOver = false;
+	SCompoundWidget::OnDragLeave(DragDropEvent);
+}
+
+FReply STheatreViewportAgentChat::OnDragOver(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent)
+{
+	if (!PictureFilesOf(DragDropEvent).IsEmpty())
+	{
+		return FReply::Handled();	// a picture file: this panel takes it
+	}
+	return SCompoundWidget::OnDragOver(MyGeometry, DragDropEvent);
+}
+
+FReply STheatreViewportAgentChat::OnDrop(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent)
+{
+	bPictureDragOver = false;
+	const TArray<FString> Pictures = PictureFilesOf(DragDropEvent);
+	if (Pictures.IsEmpty())
+	{
+		return SCompoundWidget::OnDrop(MyGeometry, DragDropEvent);	// not ours (an asset, a non-picture file)
+	}
+	if (bIsAgentBusy || IsInputReadOnly())
+	{
+		if (UTheatreAgentChatHistory* History = GetChatHistory())
+		{
+			History->Append(ETheatreAgentChatRole::System,
+				TEXT("Pictures can be attached once the agent has finished and nothing is waiting on an answer."));
+		}
+		return FReply::Handled();
+	}
+	AddAttachments(Pictures);
+	if (InputBox.IsValid())
+	{
+		FSlateApplication::Get().SetKeyboardFocus(InputBox, EFocusCause::SetDirectly);
+	}
+	return FReply::Handled();
+}
+
+int32 STheatreViewportAgentChat::AddAttachments(const TArray<FString>& Files)
+{
+	int32 Added = 0;
+	TArray<FString> Skipped;
+	for (const FString& Raw : Files)
+	{
+		const FString File = FPaths::ConvertRelativePathToFull(Raw);
+		if (ViewportChatAttachments::MediaTypeOf(File).IsEmpty() || PendingAttachments.Contains(File))
+		{
+			continue;
+		}
+		if (PendingAttachments.Num() >= ViewportChatAttachments::MaxAttachments)
+		{
+			Skipped.Add(FPaths::GetCleanFilename(File));
+			continue;
+		}
+		PendingAttachments.Add(File);
+		++Added;
+	}
+	if (!Skipped.IsEmpty())
+	{
+		if (UTheatreAgentChatHistory* History = GetChatHistory())
+		{
+			History->Append(ETheatreAgentChatRole::System, FString::Printf(
+				TEXT("At most %d files go with one message; not attached: %s. Send these first, then add the rest."),
+				ViewportChatAttachments::MaxAttachments, *FString::Join(Skipped, TEXT(", "))));
+		}
+	}
+	return Added;
+}
+
+FReply STheatreViewportAgentChat::HandleAttachClicked()
+{
+	IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get();
+	if (DesktopPlatform == nullptr)
+	{
+		return FReply::Handled();
+	}
+	TArray<FString> Files;
+	const void* ParentWindow = FSlateApplication::Get().FindBestParentWindowHandleForDialogs(AsShared());
+	const bool bPicked = DesktopPlatform->OpenFileDialog(
+		ParentWindow,
+		LOCTEXT("AttachDialogTitle", "Attach pictures and files about them").ToString(),
+		FString(), FString(),
+		TEXT("All files (*.*)|*.*|Pictures (*.jpg;*.jpeg;*.png;*.gif;*.webp)|*.jpg;*.jpeg;*.png;*.gif;*.webp|Photoshop (*.psd;*.psb)|*.psd;*.psb|Text and tables (*.txt;*.md;*.csv;*.json;*.docx;*.xlsx)|*.txt;*.md;*.csv;*.json;*.docx;*.xlsx"),
+		EFileDialogFlags::Multiple,
+		Files);
+	if (bPicked)
+	{
+		AddAttachments(Files);
+	}
+	return FReply::Handled();
+}
+
+FReply STheatreViewportAgentChat::HandleClearAttachmentsClicked()
+{
+	PendingAttachments.Empty();
+	return FReply::Handled();
+}
+
+EVisibility STheatreViewportAgentChat::GetAttachmentsVisibility() const
+{
+	return PendingAttachments.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible;
+}
+
+FText STheatreViewportAgentChat::GetAttachmentsLabel() const
+{
+	return PendingAttachments.Num() == 1
+		? FText::Format(LOCTEXT("OnePicture", "{0}  ✕"), FText::FromString(FPaths::GetCleanFilename(PendingAttachments[0])))
+		: FText::Format(LOCTEXT("NFiles", "{0} files  ✕"), FText::AsNumber(PendingAttachments.Num()));
+}
+
+FText STheatreViewportAgentChat::GetAttachmentsTooltip() const
+{
+	TArray<FString> Names;
+	for (const FString& File : PendingAttachments)
+	{
+		Names.Add(FPaths::GetCleanFilename(File));
+	}
+	return FText::Format(LOCTEXT("AttachmentsTip", "Goes with your next message: {0}\nClick to remove."),
+		FText::FromString(FString::Join(Names, TEXT(", "))));
+}
+
+TSharedPtr<FJsonObject> STheatreViewportAgentChat::BuildAttachmentsJson(FString& OutError) const
+{
+	TArray<TSharedPtr<FJsonValue>> Items;
+
+	// 2026-12-15 (the director: a 177 MB .psd was refused, "upload them to the ref folder first and then read from
+	// there"): when the agents server runs on this machine, each file goes by its path and the server copies it into
+	// the project's references folder - any size, nothing carried in the message. Bytes only for a server elsewhere.
+	const FString Url = GetDefault<UTheatreAgentSettings>()->ChatBackendUrl.ToLower();
+	const bool bLocalServer = Url.Contains(TEXT("://localhost")) || Url.Contains(TEXT("://127.0.0.1"))
+		|| Url.Contains(TEXT("://[::1]"));
+	if (bLocalServer)
+	{
+		for (const FString& File : PendingAttachments)
+		{
+			const FString Name = FPaths::GetCleanFilename(File);
+			if (IFileManager::Get().FileSize(*File) < 0)
+			{
+				OutError = FString::Printf(TEXT("Couldn't read %s: it is gone or can't be opened. Remove it (click the files) and try again."), *Name);
+				return nullptr;
+			}
+			const TSharedRef<FJsonObject> Item = MakeShared<FJsonObject>();
+			Item->SetStringField(TEXT("name"), Name);
+			Item->SetStringField(TEXT("media_type"), ViewportChatAttachments::MediaTypeOf(File));
+			Item->SetStringField(TEXT("path"), FPaths::ConvertRelativePathToFull(File));
+			Items.Add(MakeShared<FJsonValueObject>(Item));
+		}
+		const TSharedRef<FJsonObject> Out = MakeShared<FJsonObject>();
+		Out->SetArrayField(TEXT("attachments"), Items);
+		return Out;
+	}
+
+	int64 Total = 0;
+	for (const FString& File : PendingAttachments)
+	{
+		Total += FMath::Max<int64>(0, IFileManager::Get().FileSize(*File));
+	}
+	if (Total > ViewportChatAttachments::MaxTotalBytes)
+	{
+		OutError = FString::Printf(TEXT("These files come to %.1f MB; one message to a remote agents server can carry at most 50 MB. Send fewer at once."),
+			Total / (1024.0 * 1024.0));
+		return nullptr;
+	}
+	for (const FString& File : PendingAttachments)
+	{
+		const FString Name = FPaths::GetCleanFilename(File);
+		const int64 Size = IFileManager::Get().FileSize(*File);
+		if (Size < 0)
+		{
+			OutError = FString::Printf(TEXT("Couldn't read %s: it is gone or can't be opened. Remove it (click the files) and try again."), *Name);
+			return nullptr;
+		}
+		if (Size > ViewportChatAttachments::MaxBytes)
+		{
+			OutError = FString::Printf(TEXT("%s is %.1f MB; a remote agents server takes at most 20 MB a file. Remove it (click the files) or make it smaller."),
+				*Name, Size / (1024.0 * 1024.0));
+			return nullptr;
+		}
+		TArray<uint8> Bytes;
+		if (!FFileHelper::LoadFileToArray(Bytes, *File))
+		{
+			OutError = FString::Printf(TEXT("Couldn't read %s. Remove it (click the files) and try again."), *Name);
+			return nullptr;
+		}
+		const TSharedRef<FJsonObject> Item = MakeShared<FJsonObject>();
+		Item->SetStringField(TEXT("name"), Name);
+		Item->SetStringField(TEXT("media_type"), ViewportChatAttachments::MediaTypeOf(File));
+		Item->SetStringField(TEXT("data_base64"), FBase64::Encode(Bytes));
+		Items.Add(MakeShared<FJsonValueObject>(Item));
+	}
+	const TSharedRef<FJsonObject> Out = MakeShared<FJsonObject>();
+	Out->SetArrayField(TEXT("attachments"), Items);
+	return Out;
+}
+
+// ── The open question, inside the conversation ──────────────────────────────
+
+FReply STheatreViewportAgentChat::AnswerInline(const FString& Key, const FClarificationAnswer& Answer)
+{
+	ClarificationAnswers.Add(Key, Answer);
+	InlineHighlight = -1;
+	if (CurrentQuestionIndex + 1 >= PendingClarification.Num())
+	{
+		return SubmitClarificationAnswers();	// the last (or only) question: the answers go now
+	}
+	++CurrentQuestionIndex;
+	SyncDisplay();
+	return FReply::Handled();
+}
+
+TSharedRef<SWidget> STheatreViewportAgentChat::MakeInlineChoice(int32 Index, const FButtonStyle* Style, const FString& Key,
+	const FClarificationAnswer& Answer, const TSharedRef<SWidget>& Content, const FMargin& Padding)
+{
+	return SNew(SBorder)
+		.BorderImage_Lambda([this, Index]() -> const FSlateBrush*
+		{
+			return GetInlineHighlight() == Index ? &InlineRingBrush : FStyleDefaults::GetNoBrush();
+		})
+		.Padding(FMargin(2.f))
+		[
+			SNew(SButton)
+			.ButtonStyle(Style)
+			.IsFocusable(false)
+			.ContentPadding(Padding)
+			.OnHovered_Lambda([this, Index]() { InlineHighlight = Index; })
+			.OnClicked_Lambda([this, Key, Answer]() { return AnswerInline(Key, Answer); })
+			[
+				Content
+			]
+		];
+}
+
+int32 STheatreViewportAgentChat::InlineChoiceCount() const
+{
+	if (PendingClarification.IsEmpty())
+	{
+		return 0;
+	}
+	const FClarificationQuestion& Q = PendingClarification[FMath::Clamp(CurrentQuestionIndex, 0, PendingClarification.Num() - 1)];
+	return Q.Options.Num() + (Q.bAllowAgentChoice ? 1 : 0);
+}
+
+int32 STheatreViewportAgentChat::GetInlineHighlight() const
+{
+	if (InlineHighlight >= 0 || PendingClarification.IsEmpty())
+	{
+		return InlineHighlight;
+	}
+	const FClarificationQuestion& Q = PendingClarification[FMath::Clamp(CurrentQuestionIndex, 0, PendingClarification.Num() - 1)];
+	const int32 Recommended = Q.Options.IndexOfByPredicate([](const FClarificationOption& O) { return O.bRecommended; });
+	return Recommended != INDEX_NONE ? Recommended : 0;
+}
+
+FReply STheatreViewportAgentChat::HandleQuestionKey(const FKeyEvent& KeyEvent)
+{
+	const int32 Count = InlineChoiceCount();
+	if (Count == 0 || bIsAgentBusy || (InputBox.IsValid() && !InputBox->GetText().IsEmpty()))
+	{
+		return FReply::Unhandled();	// no question, or words being typed: the keys are the input's
+	}
+	const FKey Key = KeyEvent.GetKey();
+	const FClarificationQuestion& Q = PendingClarification[FMath::Clamp(CurrentQuestionIndex, 0, PendingClarification.Num() - 1)];
+	auto Pick = [this, &Q](int32 Index) -> FReply
+	{
+		if (Index < Q.Options.Num())
+		{
+			return AnswerInline(Q.Key, FClarificationAnswer{ Q.Options[Index].Value, Q.Options[Index].Label, false });
+		}
+		return AnswerInline(Q.Key, FClarificationAnswer{ FString(), LOCTEXT("AgentChoice", "Let the agent decide").ToString(), true });
+	};
+	if (Key == EKeys::Down || Key == EKeys::Up)
+	{
+		const int32 Step = Key == EKeys::Down ? 1 : -1;
+		InlineHighlight = (GetInlineHighlight() + Step + Count) % Count;	// the ring follows by itself
+		return FReply::Handled();
+	}
+	if (Key == EKeys::Enter)
+	{
+		return Pick(FMath::Clamp(GetInlineHighlight(), 0, Count - 1));
+	}
+	return FReply::Unhandled();
+}
+
+TSharedRef<SWidget> STheatreViewportAgentChat::MakeInlineQuestion()
+{
+	const int32 QIndex = FMath::Clamp(CurrentQuestionIndex, 0, PendingClarification.Num() - 1);
+	const FClarificationQuestion& Q = PendingClarification[QIndex];
+	const FString Key = Q.Key;
+
+	TSharedRef<SVerticalBox> Body = SNew(SVerticalBox);
+	Body->AddSlot()
+	.AutoHeight()
+	.Padding(FMargin(0.f, 0.f, 0.f, 8.f))
+	[
+		SNew(STextBlock)
+		.Text(FText::FromString(PendingClarification.Num() > 1
+			? FString::Printf(TEXT("%s  (%d of %d)"), *Q.QuestionText, QIndex + 1, PendingClarification.Num())
+			: Q.QuestionText))
+		.Font(AgentChatStyle::Font("Theatre.Font.Label"))
+		.ColorAndOpacity(AgentChatStyle::TextPrimary())
+		.AutoWrapText(true)
+	];
+
+	for (const FClarificationOption& Option : Q.Options)
+	{
+		const FClarificationAnswer Answer{ Option.Value, Option.Label, false };
+		TSharedRef<SVerticalBox> Words = SNew(SVerticalBox)
+			+SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(STextBlock)
+				.Text(FText::FromString(Option.bRecommended ? Option.Label + TEXT("   \u2605 Recommended") : Option.Label))
+				.Font(AgentChatStyle::Font("Theatre.Font.Body"))
+				.ColorAndOpacity(AgentChatStyle::TextPrimary())
+				.AutoWrapText(true)
+			];
+		if (!Option.Description.IsEmpty())
+		{
+			Words->AddSlot()
+			.AutoHeight()
+			.Padding(FMargin(0.f, 2.f, 0.f, 0.f))
+			[
+				SNew(STextBlock)
+				.Text(FText::FromString(Option.Description))
+				.Font(AgentChatStyle::Font("Theatre.Font.Small"))
+				.ColorAndOpacity(AgentChatStyle::TextSecondary())
+				.AutoWrapText(true)
+			];
+		}
+		const int32 Index = Q.Options.IndexOfByPredicate([&Option](const FClarificationOption& O) { return &O == &Option; });
+		Body->AddSlot()
+		.AutoHeight()
+		.Padding(FMargin(0.f, 0.f, 0.f, 4.f))
+		[
+			MakeInlineChoice(Index, &CardButtonStyle, Key, Answer, Words, FMargin(12.f, 7.f))
+		];
+	}
+
+	if (Q.bAllowAgentChoice)
+	{
+		const FClarificationAnswer Answer{ FString(), LOCTEXT("AgentChoice", "Let the agent decide").ToString(), true };
+		Body->AddSlot()
+		.AutoHeight()
+		.HAlign(HAlign_Left)
+		[
+			MakeInlineChoice(Q.Options.Num(), &AgentChoiceButtonStyle, Key, Answer,
+				SNew(STextBlock)
+				.Text(LOCTEXT("AgentChoiceInline", "Let the agent decide"))
+				.Font(AgentChatStyle::Font("Theatre.Font.Small"))
+				.ColorAndOpacity(AgentChatStyle::TextSecondary()),
+				FMargin(12.f, 4.f))
+		];
+	}
+
+	return SNew(SBorder)
+		.BorderImage(&BubbleBrush)
+		.Padding(FMargin(14.f, 10.f))
+		[
+			Body
+		];
+}
+
+// ── Process card ────────────────────────────────────────────────────────────
+//
+// The web chat's step card (2026-12-14, the director's screenshot): a header with how many steps are done, one box
+// per step - its mark, its name, and "agent - state - what it ended with - time - cost" - the running one outlined
+// with its Stop and a live timer, what it is doing right now under it, sub-steps under their step, and one line at
+// the foot on what is going on.
+
+namespace ViewportChatProcess
+{
+	void Mark(const FString& State, FString& OutGlyph, FSlateColor& OutColour)
+	{
+		if (State == TEXT("done"))         { OutGlyph = TEXT("\u2714"); OutColour = FSlateColor(FLinearColor(0.42f, 0.80f, 0.52f)); }
+		else if (State == TEXT("running")) { OutGlyph = TEXT("\u25C9"); OutColour = FSlateColor(FLinearColor(0.42f, 0.80f, 0.52f)); }
+		else if (State == TEXT("next"))    { OutGlyph = TEXT("\u25CF"); OutColour = FSlateColor(FLinearColor(0.95f, 0.75f, 0.30f)); }
+		else if (State == TEXT("failed"))  { OutGlyph = TEXT("\u2716"); OutColour = FSlateColor(FLinearColor(0.92f, 0.38f, 0.34f)); }
+		else if (State == TEXT("stopped")) { OutGlyph = TEXT("\u25A0"); OutColour = AgentChatStyle::TextSecondary(); }
+		else                               { OutGlyph = TEXT("\u25CB"); OutColour = AgentChatStyle::TextSecondary(); }
+	}
+
+	FString StateWords(const FString& State)
+	{
+		if (State == TEXT("done"))    { return TEXT("Done"); }
+		if (State == TEXT("running")) { return TEXT("Running"); }
+		if (State == TEXT("next"))    { return TEXT("Waiting for your OK"); }
+		if (State == TEXT("failed"))  { return TEXT("Failed"); }
+		if (State == TEXT("stopped")) { return TEXT("Stopped"); }
+		return TEXT("Pending");
+	}
+
+	FString RunWords(const FString& RunState)
+	{
+		if (RunState == TEXT("waiting")) { return TEXT("Waiting for your OK"); }
+		if (RunState == TEXT("done"))    { return TEXT("Done"); }
+		if (RunState == TEXT("failed"))  { return TEXT("Didn't finish"); }
+		if (RunState == TEXT("stopped")) { return TEXT("Stopped"); }
+		return TEXT("Running");
+	}
+
+	FString Duration(int64 Seconds)
+	{
+		Seconds = FMath::Max<int64>(0, Seconds);
+		if (Seconds >= 3600) { return FString::Printf(TEXT("%lldh %lldm"), Seconds / 3600, (Seconds % 3600) / 60); }
+		if (Seconds >= 60)   { return FString::Printf(TEXT("%lldm %llds"), Seconds / 60, Seconds % 60); }
+		return FString::Printf(TEXT("%llds"), Seconds);
+	}
+
+	int64 Since(double StartedAt)
+	{
+		return StartedAt > 0.0 ? FDateTime::UtcNow().ToUnixTimestamp() - (int64)StartedAt : 0;
+	}
+
+	/** "Inventory agent - Done - 1 images read ... - 7m 20s - $1.19" */
+	FString Meta(const FTheatreProcessStep& Step)
+	{
+		TArray<FString> Bits;
+		if (!Step.Agent.IsEmpty())   { Bits.Add(Step.Agent); }
+		Bits.Add(StateWords(Step.State));
+		if (!Step.Summary.IsEmpty()) { Bits.Add(Step.Summary); }
+		FString Cost;
+		if (Step.Seconds >= 0)       { Cost = Duration(Step.Seconds); }
+		if (Step.Usd >= 0.0)         { Cost += (Cost.IsEmpty() ? TEXT("") : TEXT(" \u00B7 ")) + FString::Printf(TEXT("$%.2f"), Step.Usd); }
+		if (!Cost.IsEmpty())         { Bits.Add(Cost); }
+		return FString::Join(Bits, TEXT(" \u2022 "));
+	}
+}
+
+void STheatreViewportAgentChat::RefreshProcessCard()
+{
+	if (!ProcessBox.IsValid())
+	{
+		ProcessBox = SNew(SVerticalBox).Visibility(EVisibility::Collapsed);
+	}
+	const UTheatreAgentChatHistory* History = GetChatHistory();
+	if (!History)
+	{
+		return;
+	}
+	const FTheatreProcessCard& Card = History->GetProcessCard();
+	if (Card.Revision == ShownProcessRevision)
+	{
+		return;                                     // nothing new: no rebuild, no flicker (the timers tick by themselves)
+	}
+	ShownProcessRevision = Card.Revision;
+	ProcessBox->ClearChildren();
+	if (Card.Steps.Num() == 0)
+	{
+		ProcessBox->SetVisibility(EVisibility::Collapsed);
+		return;
+	}
+
+	using namespace ViewportChatProcess;
+	const FSlateColor Green = FSlateColor(FLinearColor(0.42f, 0.80f, 0.52f));
+	TSharedRef<SVerticalBox> Rows = SNew(SVerticalBox);
+
+	// Header: "● Pipeline: 4 steps"            "1 of 4 done · Running"
+	Rows->AddSlot()
+	.AutoHeight()
+	.Padding(FMargin(2.f, 0.f, 2.f, 8.f))
+	[
+		SNew(SHorizontalBox)
+		+SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(FMargin(0.f, 0.f, 8.f, 0.f))
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(TEXT("\u25CF")))
+			.Font(AgentChatStyle::Font("Theatre.Font.Body"))
+			.ColorAndOpacity(Card.RunState == TEXT("failed") ? FSlateColor(FLinearColor(0.92f, 0.38f, 0.34f)) : Green)
+		]
+		+SHorizontalBox::Slot()
+		.FillWidth(1.f)
+		.VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(FString::Printf(TEXT("%s: %d steps"),
+				Card.Title.IsEmpty() ? TEXT("Pipeline") : *Card.Title, Card.Total)))
+			.Font(AgentChatStyle::Font("Theatre.Font.Label"))
+			.ColorAndOpacity(AgentChatStyle::TextPrimary())
+		]
+		+SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(FString::Printf(TEXT("%d of %d done \u00B7 %s"), Card.Done, Card.Total, *RunWords(Card.RunState))))
+			.Font(AgentChatStyle::Font("Theatre.Font.Label"))
+			.ColorAndOpacity(AgentChatStyle::TextSecondary())
+		]
+	];
+
+	int32 MainIndex = 0;
+	for (const FTheatreProcessStep& Step : Card.Steps)
+	{
+		FString Glyph;
+		FSlateColor Colour;
+		Mark(Step.State, Glyph, Colour);
+		const bool bRunning = Step.State == TEXT("running");
+
+		if (Step.bFollow)
+		{
+			// A sub-step (a build's review, a fix round): a line under its step, not a box.
+			Rows->AddSlot()
+			.AutoHeight()
+			.Padding(FMargin(30.f, 2.f, 0.f, 4.f))
+			[
+				SNew(SHorizontalBox)
+				+SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.f, 0.f, 8.f, 0.f))
+				[
+					SNew(STextBlock).Text(FText::FromString(Glyph)).Font(AgentChatStyle::Font("Theatre.Font.Label")).ColorAndOpacity(Colour)
+				]
+				+SHorizontalBox::Slot().FillWidth(1.f)
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(Step.Label + TEXT("  \u2022  ") + Meta(Step)))
+					.Font(AgentChatStyle::Font("Theatre.Font.Label"))
+					.ColorAndOpacity(bRunning ? AgentChatStyle::TextPrimary() : AgentChatStyle::TextSecondary())
+					.AutoWrapText(true)
+				]
+			];
+			continue;
+		}
+		++MainIndex;
+
+		const FSlateBrush* Box = &StepTodoBrush;
+		if (Step.State == TEXT("done"))         { Box = &StepDoneBrush; }
+		else if (bRunning)                      { Box = &StepRunningBrush; }
+		else if (Step.State == TEXT("next"))    { Box = &StepNextBrush; }
+		else if (Step.State == TEXT("failed"))  { Box = &StepFailedBrush; }
+
+		// The meta line: finished steps say what they ended with; the running one counts up live.
+		TAttribute<FText> MetaText;
+		if (bRunning)
+		{
+			const FString Head = FString::Printf(TEXT("%s \u2022 Running \u2022 Step %d of %d"),
+				Step.Agent.IsEmpty() ? TEXT("Agent") : *Step.Agent, MainIndex, Card.Total);
+			const double StartedAt = Step.StartedAt;
+			MetaText = TAttribute<FText>::CreateLambda([Head, StartedAt]()
+			{
+				return FText::FromString(StartedAt > 0.0 ? Head + TEXT(" \u2022 ") + Duration(Since(StartedAt)) : Head);
+			});
+		}
+		else
+		{
+			MetaText = FText::FromString(Meta(Step));
+		}
+
+		TSharedRef<SHorizontalBox> Line = SNew(SHorizontalBox)
+			+SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Top)
+			.Padding(FMargin(0.f, 0.f, 10.f, 0.f))
+			[
+				SNew(SBox)
+				.WidthOverride(16.f)
+				.HAlign(HAlign_Center)
+				[
+					SNew(STextBlock).Text(FText::FromString(Glyph)).Font(AgentChatStyle::Font("Theatre.Font.Body")).ColorAndOpacity(Colour)
+				]
+			]
+			+SHorizontalBox::Slot()
+			.FillWidth(1.f)
+			[
+				SNew(SVerticalBox)
+				+SVerticalBox::Slot().AutoHeight()
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(Step.Label))
+					.Font(AgentChatStyle::Font("Theatre.Font.Body"))
+					.ColorAndOpacity(Step.State == TEXT("todo") ? AgentChatStyle::TextSecondary() : AgentChatStyle::TextPrimary())
+				]
+				+SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.f, 3.f, 0.f, 0.f))
+				[
+					SNew(STextBlock)
+					.Text(MetaText)
+					.Font(AgentChatStyle::Font("Theatre.Font.Label"))
+					.ColorAndOpacity(AgentChatStyle::TextSecondary())
+					.AutoWrapText(true)
+				]
+			];
+		if (bRunning)
+		{
+			// Stop: ends this turn, and the host stops the run with it.
+			Line->AddSlot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(FMargin(10.f, 0.f, 0.f, 0.f))
+			[
+				SNew(SButton)
+				.ButtonStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("SimpleButton"))
+				.ContentPadding(FMargin(0.f))
+				.IsFocusable(false)
+				.ToolTipText(LOCTEXT("ProcessStopTip", "Stop the run"))
+				.OnClicked_Lambda([this]() { CancelAgentRequest(); return FReply::Handled(); })
+				[
+					SNew(SBorder)
+					.BorderImage(&StopButtonBrush)
+					.Padding(FMargin(10.f, 3.f))
+					[
+						SNew(STextBlock)
+						.Text(FText::FromString(TEXT("\u25A0 Stop")))
+						.Font(AgentChatStyle::Font("Theatre.Font.Label"))
+						.ColorAndOpacity(FSlateColor(FLinearColor(0.92f, 0.38f, 0.34f)))
+					]
+				]
+			];
+		}
+
+		Rows->AddSlot()
+		.AutoHeight()
+		.Padding(FMargin(0.f, 0.f, 0.f, 6.f))
+		[
+			SNew(SBorder)
+			.BorderImage(Box)
+			.Padding(FMargin(12.f, 9.f))
+			[
+				Line
+			]
+		];
+
+		if (bRunning && !Step.Detail.IsEmpty())
+		{
+			// What it is doing right now: "✱ detect_boxes (17 tool calls) • Running... 2m 56s"
+			const FString Doing = Step.Detail;
+			const double StartedAt = Step.StartedAt;
+			Rows->AddSlot()
+			.AutoHeight()
+			.Padding(FMargin(30.f, 0.f, 0.f, 8.f))
+			[
+				SNew(SHorizontalBox)
+				+SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.f, 0.f, 8.f, 0.f))
+				[
+					SNew(STextBlock).Text(FText::FromString(TEXT("\u2731"))).Font(AgentChatStyle::Font("Theatre.Font.Label"))
+					.ColorAndOpacity(FSlateColor(FLinearColor(0.92f, 0.38f, 0.34f)))
+				]
+				+SHorizontalBox::Slot().FillWidth(1.f)
+				[
+					SNew(STextBlock)
+					.Text_Lambda([Doing, StartedAt]()
+					{
+						return FText::FromString(Doing + TEXT("  \u2022  Running...") +
+							(StartedAt > 0.0 ? TEXT(" ") + Duration(Since(StartedAt)) : FString()));
+					})
+					.Font(AgentChatStyle::Font("Theatre.Font.Label"))
+					.ColorAndOpacity(AgentChatStyle::TextPrimary())
+					.AutoWrapText(true)
+				]
+			];
+		}
+	}
+
+	if (!Card.Footer.IsEmpty())
+	{
+		Rows->AddSlot()
+		.AutoHeight()
+		.Padding(FMargin(2.f, 4.f, 2.f, 0.f))
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(Card.Footer))
+			.Font(AgentChatStyle::Font("Theatre.Font.Label"))
+			.ColorAndOpacity(AgentChatStyle::TextSecondary())
+			.AutoWrapText(true)
+		];
+	}
+
+	ProcessBox->AddSlot()
+	.AutoHeight()
+	[
+		SNew(SBorder)
+		.BorderImage(&ChatBgBrush)
+		.Padding(FMargin(14.f, 12.f))
+		[
+			Rows
+		]
+	];
+	ProcessBox->SetVisibility(EVisibility::Visible);
+	if (MessageScroller.IsValid())
+	{
+		MessageScroller->ScrollToEnd();
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -164,9 +164,31 @@ bool UTheatreAgentChatHistory::MarkFeedbackGiven(int32 EntryIndex)
 	return true;
 }
 
+void UTheatreAgentChatHistory::SetProcessCard(const FTheatreProcessCard& Card)
+{
+	const int32 Next = ProcessCard.Revision + 1;
+	ProcessCard = Card;
+	ProcessCard.Revision = Next;
+	OnChanged.Broadcast();
+}
+
+void UTheatreAgentChatHistory::ClearProcessCard()
+{
+	if (ProcessCard.Steps.Num() == 0)
+	{
+		return;
+	}
+	const int32 Next = ProcessCard.Revision + 1;
+	ProcessCard = FTheatreProcessCard();
+	ProcessCard.Revision = Next;
+	OnChanged.Broadcast();
+}
+
 void UTheatreAgentChatHistory::Clear()
 {
 	Entries.Reset();
+	ProcessCard.Steps.Reset();
+	++ProcessCard.Revision;
 	ConversationId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
 	OnChanged.Broadcast();
 }

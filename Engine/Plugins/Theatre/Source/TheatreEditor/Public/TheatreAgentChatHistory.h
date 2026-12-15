@@ -106,6 +106,85 @@ struct FTheatreAgentChatEntry
 	bool bFeedbackGiven = false;
 };
 
+/** One step of a run's process card: what it does, who does it, where it has got to. */
+USTRUCT()
+struct FTheatreProcessStep
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString Label;
+
+	UPROPERTY()
+	FString Agent;
+
+	/** todo, running, done, failed, stopped, or next (waiting for the director's OK). */
+	UPROPERTY()
+	FString State;
+
+	/** A step the one above it runs by itself (a build's review and fix rounds): drawn under it, indented. */
+	UPROPERTY()
+	bool bFollow = false;
+
+	/** The running step's latest activity: what it is doing right now ("detect_boxes (17 tool calls)"). */
+	UPROPERTY()
+	FString Detail;
+
+	/** What a finished step ended with ("1 images read: 19 kinds of things"). */
+	UPROPERTY()
+	FString Summary;
+
+	/** A finished step's time and cost; -1 when not given. */
+	UPROPERTY()
+	int32 Seconds = -1;
+
+	UPROPERTY()
+	double Usd = -1.0;
+
+	/** When the running step started (unix seconds), for its live timer; 0 when not running. */
+	UPROPERTY()
+	double StartedAt = 0.0;
+};
+
+/**
+ * The project pipeline's live process view (the host's `pipeline_card` event): the run's steps, the steps they
+ * run by themselves under them, and the current task - the web chat's step card, in the editor. Not a transcript
+ * entry: it changes in place for the whole run, and the transcript is not rebuilt while a turn is busy.
+ */
+USTRUCT()
+struct FTheatreProcessCard
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString RunId;
+
+	UPROPERTY()
+	FString Title;
+
+	/** running, waiting, done, failed, stopped. */
+	UPROPERTY()
+	FString RunState;
+
+	UPROPERTY()
+	TArray<FTheatreProcessStep> Steps;
+
+	/** Main steps done, and how many there are (sub-steps not counted). */
+	UPROPERTY()
+	int32 Done = 0;
+
+	UPROPERTY()
+	int32 Total = 0;
+
+	/** One line on what is going on now ("Reading the details is running (Inventory agent): detect_boxes ..."). */
+	UPROPERTY()
+	FString Footer;
+
+	/** Bumped on every change, so a widget rebuilds only when there is something new. */
+	UPROPERTY()
+	int32 Revision = 0;
+};
+
 DECLARE_MULTICAST_DELEGATE(FOnTheatreAgentChatHistoryChanged);
 
 /**
@@ -190,11 +269,22 @@ public:
 	 *  hitting /chat/reset on the host so the host's pending+history dicts also clear. */
 	void Clear();
 
+	/** Replace the run's process card (a new run's card replaces the last run's). */
+	void SetProcessCard(const FTheatreProcessCard& Card);
+
+	/** Hide the process card. */
+	void ClearProcessCard();
+
+	const FTheatreProcessCard& GetProcessCard() const { return ProcessCard; }
+
 	FOnTheatreAgentChatHistoryChanged OnChanged;
 
 private:
 	UPROPERTY()
 	TArray<FTheatreAgentChatEntry> Entries;
+
+	UPROPERTY()
+	FTheatreProcessCard ProcessCard;
 
 	FString ConversationId;
 };

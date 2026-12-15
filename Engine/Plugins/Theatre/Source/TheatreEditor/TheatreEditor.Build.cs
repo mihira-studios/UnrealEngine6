@@ -70,6 +70,7 @@ public class TheatreEditor : ModuleRules
 				"StatusBar",
 				"MainFrame",
 				"HTTP",
+				"DesktopPlatform",	// the agent chat's attach button: the file dialog for reference pictures
 				"OutputLog",  // engine output-log widget (captures GLog) for the persistent Log chip
 				// Needed by FTheatreFeedbackContext's Slate pump: it enqueues an EndFrame render command
 				// so the frame fence advances between ticks while the game thread is blocked in a slow
