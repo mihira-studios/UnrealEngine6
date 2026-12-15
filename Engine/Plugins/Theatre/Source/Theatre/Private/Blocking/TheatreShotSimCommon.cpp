@@ -461,6 +461,22 @@ namespace TheatreGenAnim
 
 	namespace
 	{
+		/** B5: the converted-character retarget's code key (CODE, CompareSolverFingerprints). */
+		const TCHAR* const RouteRigFingerprintKey = TEXT("rig");
+	}
+
+	FString WithRouteRigPart(const FString& Fingerprint, bool bConverted)
+	{
+		return bConverted ? FString::Printf(TEXT("%s;%s=%s"), *Fingerprint, RouteRigFingerprintKey, TheatreShotSim::GRouteRigCodeVersion) : Fingerprint;
+	}
+
+	bool RouteFingerprintHasRig(const FString& Fingerprint)
+	{
+		return Fingerprint.Contains(FString::Printf(TEXT(";%s="), RouteRigFingerprintKey));
+	}
+
+	namespace
+	{
 		/** "key=value;key=value;..." -> ordered keys + map. A part with no '=' is its own key with an empty value (e.g. "genanim-fp/1"). */
 		void SplitFingerprint(const FString& Fingerprint, TArray<FString>& OutKeys, TMap<FString, FString>& OutValues)
 		{
@@ -511,6 +527,7 @@ namespace TheatreGenAnim
 			TEXT("vaultdrop"), // vaultdrop: every take that baked a vault / hurdle over a lower far side (2026-11-11)
 			TEXT("sit"), // sit: every take that baked a sit (the seat montage, seated to the end; 2026-11-11)
 			TEXT("loose"), // loose: doc 129, every character take carrying a Loose value (departure delay / pace; 2026-11-23)
+			TEXT("rig"), // rig: B5, every take of a converted DCC character (its own retarget; 2026-12-14)
 			TEXT("faceoff") }; // faceoff: a marks-driven prop take with a face offset (yaw / pitch / roll on its heading; 2026-11-17)
 		auto IsCodeKey = [](const FString& Key)
 		{

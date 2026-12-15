@@ -105,8 +105,8 @@ namespace TheatreGenAnim
 	struct FBindingInfo
 	{
 		FString SlotPath;
-		FString SkeletonPath;   // slot + theatre:skelRootSuffix
-		FString AnimationPath;  // SkeletonPath + "/Animation"
+		FString SkeletonPath;   // slot + theatre:skelRootSuffix (kit Manny); the Skeleton under that SkelRoot (B5 converted character)
+		FString AnimationPath;  // slot + theatre:skelRootSuffix + "/Animation"
 		TArray<FString> Joints; // the bound Skeleton's `joints`, in order
 		bool bMasterAuthorsScales = false;
 	};
@@ -134,6 +134,13 @@ namespace TheatreGenAnim
 		double TimeCodesPerSecond = 0.0;
 		double FramesPerSecond = 0.0;
 		TArray<FSourceFrame> Frames;    // one per stage frame
+		/**
+		 * B5 (2026-12-14): a converted DCC character's retargeted pose (TheatreRouteRig::Retarget), one row per frame, each the WORLD
+		 * transform of every target bone in target ref order (the representation ExpectedTargetWorld returns). When set, the locals are
+		 * taken from it (root = World * W_c^-1, every other bone relative to its parent) instead of the proxy's; Frames still sets the
+		 * frame count. Null = the kit Manny path, unchanged.
+		 */
+		const TArray<TArray<FTransform>>* TargetWorld = nullptr;
 	};
 
 	/**

@@ -70,6 +70,13 @@ namespace TheatreShotSim
 	 *  take - never carries it, so neither this addition nor a later bump flips them. Bump it whenever those semantics change. */
 	inline constexpr const TCHAR* GRouteLooseCodeVersion = TEXT("route-loose/2 2026-11-23");
 
+	/** B5 (2026-12-14): the HAND-BUMPED code version of the converted-character retarget (TheatreRouteRig: own FK from an aim-aligned
+	 *  reference, pelvis height scaled, two-bone contact IK faded over 0.25 s, every other joint rebuilt from its parent). Printed as
+	 *  ";rig=<this>" ONLY into the fingerprints of takes whose character is a CONVERTED DCC character (TheatreGenAnim::WithRouteRigPart),
+	 *  appended OUTERMOST (after the loose part); "rig" is a CODE key in CompareSolverFingerprints. Kit-Manny takes - and every GenAnim
+	 *  take - never carry it, so neither this addition nor a later bump flips them. Bump it whenever the retarget's output changes. */
+	inline constexpr const TCHAR* GRouteRigCodeVersion = TEXT("route-rig/1 2026-12-14");
+
 	/** Doc 95: the HAND-BUMPED code version of the directed-contact bake (paired beats). Printed as ";pair=<this>;pairs=<md5 of the
 	 *  parsed beat_clips.json pairs section>" ONLY into the fingerprints of takes that baked a paired beat (TheatreGenAnim::
 	 *  WithRoutePairsPart). "pair" is a CODE key, "pairs" a settings key (a catalogue edit reads "solver settings changed (pairs)").

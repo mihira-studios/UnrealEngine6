@@ -349,6 +349,15 @@ proper backwards compatibility for all usds generated, esp for stuff like choreo
   `Theatre.Route.Sit.*` + `test_route_sit.py`): ONLY the GOAL's last beat (else `SIT_NOT_LAST`: not bakeable, not INVALID) - seat
   height probed on the anchor (`probed` kwarg, hashed; none = `SIT_NO_SURFACE`), bench clip by approach side (`beat_clips.json`
   `beats.sitOn`, outside the `beat_clips.json=` hash), the GOAL's position derived, seated idle to the end; `;sit=` only on sit takes.
+  **Converted DCC characters** (B5, 2026-12-14; VERIFIED 2026-12-15 by the lead on sc04: characters stand, `Theatre.Route.Rig.*` pass, Rudra START->GOAL Play + Record bakes with feet planted): a character whose joints are the kit Manny's then
+  `x_*` extras (`_route_take.rig_verdict` = `converted`) bakes through its OWN retarget, `TheatreRouteRig` (never UE's IK Retargeter:
+  it assumes depth-first joint order and leaves appended `x_*` joints behind): FK from an aim-aligned reference, pelvis height scaled,
+  two-bone contact IK on planted balls / hands faded over 0.25 s, every other joint rebuilt from its parent. Proven first by
+  `.crew/scripts/b5_retarget_probe.py` (runs 10-11). get_route_take carries `rig`; RIG_NOT_BAKEABLE is lifted only when the PLUGIN
+  reports `UTheatreRouteRigLibrary::GetRouteRigRetargetVersion() >= 1`. Its reference = the bind pose with the ROOT from rest (UE's
+  reference root lies on its back for a Z-up-cm skeleton, kit Manny's too); a skeleton converted to SkelRoot `/root` > Skeleton
+  `/root/skel` is resolved by `ValidateBinding` (the leaf slot+suffix may be the SkelRoot). Pack schema 4 (rotated root bind) was
+  WRONG and is reverted: it laid every un-animated character on its back in UE. Fingerprint `;rig=route-rig/1` (CODE key, outermost) on converted takes only. Tests `Theatre.Route.Rig.*`.
   Not yet: `standUp`, `lookAt`, **`paired`** (takedown beat, doc 95), moments, islands
   (multi-character simulation, F1 parked). Change the table in the same change as the C++ refusal.
 
