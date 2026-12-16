@@ -65,6 +65,38 @@ public:
 	virtual FReply OnMouseWheel(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FVector2D ComputeDesiredSize(float LayoutScaleMultiplier) const override;
 
+	// ── Reference files (drag and drop, the attach button) ─────────────────────
+	//
+	// The web chat's file drop, in the editor: files of any kind dropped on the panel (or picked with +) wait beside
+	// the input and go with the next Send as the host's ChatRequest.attachments. To an agents server on this machine
+	// each goes by its path ({name, media_type, path}) and the server copies it into the project's refs folder, any
+	// size; to one elsewhere, as bytes ({name, media_type, data_base64}). The project pipeline reads them from there.
+	// Anything else dropped here (an asset from the content browser) is left to whatever else handles it.
+	virtual void OnDragEnter(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent) override;
+	virtual void OnDragLeave(const FDragDropEvent& DragDropEvent) override;
+	virtual FReply OnDragOver(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent) override;
+	virtual FReply OnDrop(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent) override;
+
+private:
+	/** The files (absolute paths) waiting for the next Send, in the order they were added. */
+	TArray<FString> PendingAttachments;
+	/** True while picture files are dragged over the panel: the input's hint says to drop them. */
+	bool bPictureDragOver = false;
+
+	/** The picture files among Files added (duplicates and non-pictures skipped, at most MaxAttachments). How many. */
+	int32 AddAttachments(const TArray<FString>& Files);
+	/** The image files a drag carries, or none when it carries no picture file. */
+	static TArray<FString> PictureFilesOf(const FDragDropEvent& DragDropEvent);
+	FReply HandleAttachClicked();
+	FReply HandleClearAttachmentsClicked();
+	FText GetAttachmentsLabel() const;
+	FText GetAttachmentsTooltip() const;
+	EVisibility GetAttachmentsVisibility() const;
+	/** {"attachments": [...]} for the waiting pictures, or null with OutError set when one can't be sent. */
+	TSharedPtr<FJsonObject> BuildAttachmentsJson(FString& OutError) const;
+
+public:
+
 	// ── Collapsed / expanded pill ────────────────────────────────────────────
 	//
 	// A second, outer collapse: the whole pill retracts to a circle carrying just the leading badge.
@@ -179,6 +211,22 @@ private:
 	 * flag the host does not send yet.
 	 */
 	TSharedRef<SWidget> MakeOptionCards(const FClarificationQuestion& Question);
+	/** The open question as the conversation's last row: the question and a button per choice (2026-12-14). */
+	TSharedRef<SWidget> MakeInlineQuestion();
+	/** Records a click on an inline choice: the next question, or - after the last - the answers sent. */
+	FReply AnswerInline(const FString& Key, const FClarificationAnswer& Answer);
+	/** The keyboard on an open question, from the input while it is empty: Up/Down move, Enter picks. */
+	FReply HandleQuestionKey(const FKeyEvent& KeyEvent);
+	/** The choices of the open question in order ("Let the agent decide" last, when allowed). */
+	int32 InlineChoiceCount() const;
+	/** Which one is highlighted: -1 until the keys move it (the recommended one, else the first). */
+	int32 InlineHighlight = -1;
+	/** The ring around the highlighted choice (keys or mouse). */
+	FSlateBrush InlineRingBrush;
+	/** A choice's row: its button inside a ring drawn live from the highlight, hover moving the highlight. */
+	TSharedRef<SWidget> MakeInlineChoice(int32 Index, const FButtonStyle* Style, const FString& Key,
+		const FClarificationAnswer& Answer, const TSharedRef<SWidget>& Content, const FMargin& Padding);
+	int32 GetInlineHighlight() const;
 
 	// ── "Let the agent decide" ────────────────────────────────────────────────
 	//
@@ -283,6 +331,10 @@ private:
 	EVisibility GetPanelHostVisibility(const TSharedPtr<SWidget>& Panel) const;
 	EVisibility GetTranscriptHostVisibility() const;
 	EVisibility GetClarificationHostVisibility() const;
+	EVisibility GetProcessHostVisibility() const;
+
+	/** Rebuild the floating process card (the pipeline run's steps and current task) when it changed. */
+	void RefreshProcessCard();
 
 	/** Symmetric while retracted, so the badge centres in the circle; offset once the pill is open. */
 	FMargin GetBadgeSlotPadding() const;
@@ -337,6 +389,15 @@ private:
 	TSharedPtr<SHorizontalBox>   PillContentFade;
 	/** The floating clarification layer, rebuilt on its own by RefreshClarification. */
 	TSharedPtr<SVerticalBox>     ClarificationBox;
+	TSharedPtr<SVerticalBox>     ProcessBox;
+	int32                        ShownProcessRevision = -1;
+	/** The process card's step boxes: done, running, waiting for the OK, failed, still to do. */
+	FSlateBrush                  StepDoneBrush;
+	FSlateBrush                  StepRunningBrush;
+	FSlateBrush                  StepNextBrush;
+	FSlateBrush                  StepFailedBrush;
+	FSlateBrush                  StepTodoBrush;
+	FSlateBrush                  StopButtonBrush;
 	FDelegateHandle              HistoryChangedHandle;
 
 	/** The user opened the transcript by hand, so nothing may auto-collapse it. */
