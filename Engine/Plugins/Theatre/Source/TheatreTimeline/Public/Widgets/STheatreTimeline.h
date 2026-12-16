@@ -86,6 +86,19 @@ protected:
 	/** True when a mocap solve can start now (shot view, launcher registered, none running); else false with the reason. */
 	bool CanSolveMocapNow(FText& OutReason) const;
 	FText GetSolveMocapButtonToolTip() const;
+
+	/**
+	 * Import Previz (scene view, doc 120): lists the DCC previz exports in {Root Path}/{project}/interim_packs (this
+	 * scene's first, newest first; other scenes' in a submenu; Browse... for a folder elsewhere), asks, then runs
+	 * TheatrePrevizImport. A scene with no shots is BUILT from the export; a scene with shots gets its animation as new
+	 * takes (cameras and shots are Theatre's after the first import).
+	 */
+	FReply OnImportPrevizClicked();
+	bool CanImportPrevizNow(FText& OutReason) const;
+	FText GetImportPrevizToolTip() const;
+	/** Confirm, then import PackDir with the kind the scene calls for. */
+	void ImportPrevizPack(FString PackDir);
+	void BrowsePrevizPack();
 	/** Scene-view header group: "N unapplied edits", Discard and Apply; collapsed while there is no scene draft. */
 	TSharedRef<SWidget> MakeSceneDraftControls();
 	FReply OnApplySceneDraftClicked();

@@ -18,7 +18,11 @@
 //   4. stagelib.place_previz_pack: environment + props + vehicles + cameras in master, one camera take per shot, the
 //      shot's active camera, the slots' animation as takes (B4: moving props, vehicles' wheels / rotors); saves master.
 // Not undoable (like creating shots from the catalog). Shots a later step could not finish stay, and the log says which.
+//
+// The timeline's Import Previz button (STheatreTimeline, scene view) lists the packs (ListPacks), asks, then calls
+// RunAndNotify with the kind CanImportNow picked: a scene with no shots gets Import, one with shots ReimportAnimation.
 
+#include "Systems/TheatrePrevizImport.h"
 #include "Systems/TheatreShotsFromCatalog.h"
 #include "Systems/TheatreTimeline.h"
 #include "TheatreStageSettings.h"
@@ -38,6 +42,7 @@
 #include "HAL/PlatformMisc.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopedSlowTask.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "USDStageActor.h"
@@ -55,7 +60,7 @@ namespace TheatrePrevizImport
 		int32 Frames = 0;
 	};
 
-	static FString PacksDir()
+	FString PacksDir()
 	{
 		const FString Root = GetDefault<UTheatreStageSettings>()->RootPath.Path;
 		const FString Proj = FPlatformMisc::GetEnvironmentVariable(TEXT("MVL_PROJECT"));
@@ -136,6 +141,173 @@ namespace TheatrePrevizImport
 		return true;
 	}
 
+	FPackInfo ReadPackInfo(const FString& InDir)
+	{
+		FPackInfo Info;
+		Info.Dir = InDir;
+		FPaths::NormalizeDirectoryName(Info.Dir);
+		Info.Name = FPaths::GetCleanFilename(Info.Dir);
+		FString Text;
+		TSharedPtr<FJsonObject> Root;
+		if (!FFileHelper::LoadFileToString(Text, *FPaths::Combine(Info.Dir, TEXT("manifest.json"))))
+		{
+			Info.Problem = TEXT("not a previz export (no manifest.json)");
+			return Info;
+		}
+		if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) || !Root.IsValid())
+		{
+			Info.Problem = TEXT("manifest.json is not valid JSON");
+			return Info;
+		}
+		const TSharedPtr<FJsonObject>* Context = nullptr;
+		if (Root->TryGetObjectField(TEXT("context"), Context) && Context)
+		{
+			(*Context)->TryGetStringField(TEXT("project"), Info.Project);
+			(*Context)->TryGetStringField(TEXT("scope"), Info.Scope);
+		}
+		FString Created;
+		if (Root->TryGetStringField(TEXT("created_utc"), Created))
+		{
+			FDateTime::ParseIso8601(*Created, Info.CreatedUtc);
+		}
+		const TSharedPtr<FJsonObject>* Time = nullptr;
+		Info.Fps = (Root->TryGetObjectField(TEXT("time"), Time) && Time) ? (*Time)->GetNumberField(TEXT("fps")) : 0.0;
+		const TArray<TSharedPtr<FJsonValue>>* Shots = nullptr;
+		Info.NumShots = (Root->TryGetArrayField(TEXT("shots"), Shots) && Shots) ? Shots->Num() : 0;
+		if (Info.NumShots == 0)
+		{
+			Info.Problem = TEXT("it has no shots");
+		}
+		return Info;
+	}
+
+	TArray<FPackInfo> ListPacks()
+	{
+		TArray<FPackInfo> Out;
+		const FString Dir = PacksDir();
+		if (Dir.IsEmpty())
+		{
+			return Out;
+		}
+		TArray<FString> Names;
+		IFileManager::Get().FindFiles(Names, *FPaths::Combine(Dir, TEXT("*")), false, true);
+		for (const FString& N : Names)
+		{
+			if (!N.StartsWith(TEXT(".")))
+			{
+				Out.Add(ReadPackInfo(FPaths::Combine(Dir, N)));
+			}
+		}
+		// Newest first: the manifest's time, else the folder name (<proj>_<scope>_<UTC> sorts by time).
+		Out.Sort([](const FPackInfo& A, const FPackInfo& B)
+		{
+			return A.CreatedUtc != B.CreatedUtc ? A.CreatedUtc > B.CreatedUtc : A.Name > B.Name;
+		});
+		return Out;
+	}
+
+	FString OpenSceneName()
+	{
+		const UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		const UTheatreScene* Scene = Timeline ? Timeline->GetScene() : nullptr;
+		return Scene ? Scene->GetSceneName().ToString() : FString();
+	}
+
+	bool CanImportNow(EImportKind& OutKind, FText& OutReason)
+	{
+		UTheatreTimeline* Timeline = GEditor ? GEditor->GetEditorSubsystem<UTheatreTimeline>() : nullptr;
+		const UTheatreScene* Scene = Timeline ? Timeline->GetScene() : nullptr;
+		if (!Scene || SceneRootPath().IsEmpty())
+		{
+			OutReason = LOCTEXT("NoScene", "Open a scene in Shot Design first.");
+			return false;
+		}
+		if (Timeline->GetCurrentShot())
+		{
+			OutReason = LOCTEXT("ShotOpen", "Leave the shot first: previz comes into the whole scene.");
+			return false;
+		}
+		if (Timeline->HasSceneDraft())
+		{
+			OutReason = LOCTEXT("Draft", "The scene has unapplied edits: apply or discard them first.");
+			return false;
+		}
+		if (!TheatreSceneData::FindSceneDataSession(Scene))
+		{
+			OutReason = LOCTEXT("Format", "This scene is from an older Theatre: upgrade it first (it offers when the scene opens).");
+			return false;
+		}
+		if (GetDefault<UTheatreStageSettings>()->RootPath.Path.IsEmpty())
+		{
+			OutReason = LOCTEXT("Root", "Project Settings > Theatre > Root Path is not set.");
+			return false;
+		}
+		OutKind = Scene->GetShots().Num() == 0 ? EImportKind::Full : EImportKind::Animation;
+		return true;
+	}
+
+	static int64 FolderBytes(const FString& Dir)
+	{
+		int64 Bytes = 0;
+		IFileManager::Get().IterateDirectoryStatRecursively(*Dir, [&Bytes](const TCHAR*, const FFileStatData& Stat)
+		{
+			if (!Stat.bIsDirectory)
+			{
+				Bytes += Stat.FileSize;
+			}
+			return true;
+		});
+		return Bytes;
+	}
+
+	FPrunePlan PlanPrune(int32 KeepPerScene)
+	{
+		FPrunePlan Plan;
+		TMap<FString, int32> Seen;	// scene -> exports already kept (ListPacks is newest first)
+		for (const FPackInfo& P : ListPacks())
+		{
+			if (!P.Problem.IsEmpty() || P.CreatedUtc == FDateTime::MinValue())
+			{
+				continue;
+			}
+			int32& N = Seen.FindOrAdd(P.Project + TEXT("/") + P.Scope);
+			if (++N > FMath::Max(KeepPerScene, 1))
+			{
+				Plan.Remove.Add(P);
+				Plan.Bytes += FolderBytes(P.Dir);
+			}
+		}
+		return Plan;
+	}
+
+	int32 Prune(const FPrunePlan& Plan, FString& OutReport)
+	{
+		const FString Root = PacksDir();
+		int32 Done = 0;
+		TArray<FString> Failed;
+		for (const FPackInfo& P : Plan.Remove)
+		{
+			// Only ever a direct child of the exports folder (never a path from elsewhere).
+			if (Root.IsEmpty() || !FPaths::IsSamePath(FPaths::GetPath(P.Dir), Root))
+			{
+				Failed.Add(P.Name + TEXT(" (not in the exports folder)"));
+				continue;
+			}
+			if (IFileManager::Get().DeleteDirectory(*P.Dir, false, true))
+			{
+				++Done;
+				UE_LOG(LogTheatrePrevizImport, Display, TEXT("Deleted old previz export %s"), *P.Dir);
+			}
+			else
+			{
+				Failed.Add(P.Name);
+			}
+		}
+		OutReport = FString::Printf(TEXT("deleted %d old export(s), %.1f GB freed%s%s"), Done, Plan.Bytes / 1073741824.0,
+			Failed.Num() ? TEXT("; could not delete: ") : TEXT(""), *FString::Join(Failed, TEXT(", ")));
+		return Done;
+	}
+
 	static FString ResolvePack(const FString& Arg)
 	{
 		FString P = Arg.TrimStartAndEnd().TrimQuotes();
@@ -147,7 +319,7 @@ namespace TheatrePrevizImport
 		return P;
 	}
 
-	static bool Import(const FString& PackArg, FString& OutReport)
+	bool Import(const FString& PackArg, FString& OutReport)
 	{
 		auto Refuse = [&OutReport](const FString& Why)
 		{
@@ -284,7 +456,7 @@ namespace TheatrePrevizImport
 	}
 
 	/** Re-import: the pack's animation as new takes in the already-imported scene (stagelib.import_previz_animation). */
-	static bool ReimportAnimation(const FString& PackArg, FString& OutReport)
+	bool ReimportAnimation(const FString& PackArg, FString& OutReport)
 	{
 		auto Refuse = [&OutReport](const FString& Why)
 		{
@@ -380,6 +552,26 @@ namespace TheatrePrevizImport
 			NumPlaced, *FPaths::GetCleanFilename(PackDir), NumNotes);
 		return true;
 	}
+
+	bool RunAndNotify(EImportKind Kind, const FString& PackArg)
+	{
+		const bool bFull = Kind == EImportKind::Full;
+		FString Report;
+		bool bOk = false;
+		{
+			// Blocking (Python publish + placement): a progress dialog instead of a frozen window. Not cancellable.
+			FScopedSlowTask Task(1.f, bFull ? LOCTEXT("Importing", "Importing previz: publishing, creating shots, placing...")
+				: LOCTEXT("Reimporting", "Bringing in the previz animation as new takes..."));
+			Task.MakeDialog(false);
+			Task.EnterProgressFrame(1.f);
+			bOk = bFull ? Import(PackArg, Report) : ReimportAnimation(PackArg, Report);
+		}
+		const TCHAR* What = bFull ? TEXT("Import previz") : TEXT("Previz animation");
+		UE_LOG(LogTheatrePrevizImport, Display, TEXT("%s: %s%s"), What, bOk ? TEXT("") : TEXT("REFUSED - "), *Report);
+		Notify(FText::FromString(FString::Printf(TEXT("%s%s: %s"), What, bOk ? TEXT("") : TEXT(" refused"), *Report)),
+			bOk ? SNotificationItem::CS_Success : SNotificationItem::CS_Fail);
+		return bOk;
+	}
 }
 
 static FAutoConsoleCommand GTheatrePrevizReimportAnimCmd(
@@ -395,11 +587,7 @@ static FAutoConsoleCommand GTheatrePrevizReimportAnimCmd(
 			UE_LOG(LogTheatrePrevizImport, Warning, TEXT("Theatre.Previz.ReimportAnim: give the pack folder (Theatre.Previz.List shows them)."));
 			return;
 		}
-		FString Report;
-		const bool bOk = ReimportAnimation(FString::Join(Args, TEXT(" ")), Report);
-		UE_LOG(LogTheatrePrevizImport, Display, TEXT("Theatre.Previz.ReimportAnim: %s%s"), bOk ? TEXT("") : TEXT("REFUSED - "), *Report);
-		Notify(FText::FromString((bOk ? TEXT("Re-import previz animation: ") : TEXT("Re-import refused: ")) + Report),
-			bOk ? SNotificationItem::CS_Success : SNotificationItem::CS_Fail);
+		RunAndNotify(EImportKind::Animation, FString::Join(Args, TEXT(" ")));
 	}));
 
 static FAutoConsoleCommand GTheatrePrevizImportCmd(
@@ -414,11 +602,42 @@ static FAutoConsoleCommand GTheatrePrevizImportCmd(
 			UE_LOG(LogTheatrePrevizImport, Warning, TEXT("Theatre.Previz.Import: give the pack folder (Theatre.Previz.List shows them)."));
 			return;
 		}
-		FString Report;
-		const bool bOk = Import(FString::Join(Args, TEXT(" ")), Report);
-		UE_LOG(LogTheatrePrevizImport, Display, TEXT("Theatre.Previz.Import: %s%s"), bOk ? TEXT("") : TEXT("REFUSED - "), *Report);
-		Notify(FText::FromString((bOk ? TEXT("Import previz: ") : TEXT("Import previz refused: ")) + Report),
-			bOk ? SNotificationItem::CS_Success : SNotificationItem::CS_Fail);
+		RunAndNotify(EImportKind::Full, FString::Join(Args, TEXT(" ")));
+	}));
+
+static FAutoConsoleCommand GTheatrePrevizPruneCmd(
+	TEXT("Theatre.Previz.Prune"),
+	TEXT("Theatre.Previz.Prune [keep N] [apply] - list (or with apply, delete) the previz exports beyond each scene's newest N "
+		 "(default 2). Exports are regenerable from the .blend."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		using namespace TheatrePrevizImport;
+		int32 Keep = 2;
+		bool bApply = false;
+		for (int32 i = 0; i < Args.Num(); ++i)
+		{
+			if (Args[i] == TEXT("apply"))
+			{
+				bApply = true;
+			}
+			else if (Args[i] == TEXT("keep") && i + 1 < Args.Num())
+			{
+				Keep = FCString::Atoi(*Args[++i]);
+			}
+		}
+		const FPrunePlan Plan = PlanPrune(Keep);
+		UE_LOG(LogTheatrePrevizImport, Display, TEXT("Theatre.Previz.Prune: %d export(s) beyond each scene's newest %d, %.1f GB%s"),
+			Plan.Remove.Num(), Keep, Plan.Bytes / 1073741824.0, bApply ? TEXT("") : TEXT(" (add 'apply' to delete)"));
+		for (const FPackInfo& P : Plan.Remove)
+		{
+			UE_LOG(LogTheatrePrevizImport, Display, TEXT("  %s"), *P.Name);
+		}
+		if (bApply && Plan.Remove.Num())
+		{
+			FString Report;
+			Prune(Plan, Report);
+			UE_LOG(LogTheatrePrevizImport, Display, TEXT("Theatre.Previz.Prune: %s"), *Report);
+		}
 	}));
 
 static FAutoConsoleCommand GTheatrePrevizListCmd(
@@ -432,14 +651,12 @@ static FAutoConsoleCommand GTheatrePrevizListCmd(
 			UE_LOG(LogTheatrePrevizImport, Warning, TEXT("Theatre.Previz.List: Root Path or MVL_PROJECT is not set."));
 			return;
 		}
-		TArray<FString> Names;
-		IFileManager::Get().FindFiles(Names, *FPaths::Combine(Dir, TEXT("*")), false, true);
-		Names.RemoveAll([](const FString& N) { return N.StartsWith(TEXT(".")); });
-		Names.Sort([](const FString& A, const FString& B) { return A > B; });  // <proj>_<scope>_<UTC>: newest first
-		UE_LOG(LogTheatrePrevizImport, Display, TEXT("Theatre.Previz.List: %d pack(s) in %s"), Names.Num(), *Dir);
-		for (const FString& N : Names)
+		const TArray<TheatrePrevizImport::FPackInfo> Packs = TheatrePrevizImport::ListPacks();
+		UE_LOG(LogTheatrePrevizImport, Display, TEXT("Theatre.Previz.List: %d pack(s) in %s"), Packs.Num(), *Dir);
+		for (const TheatrePrevizImport::FPackInfo& P : Packs)
 		{
-			UE_LOG(LogTheatrePrevizImport, Display, TEXT("  %s"), *N);
+			UE_LOG(LogTheatrePrevizImport, Display, TEXT("  %s  (%s, %d shots%s%s)"), *P.Name, *P.Scope, P.NumShots,
+				P.Problem.IsEmpty() ? TEXT("") : TEXT("; "), *P.Problem);
 		}
 	}));
 
