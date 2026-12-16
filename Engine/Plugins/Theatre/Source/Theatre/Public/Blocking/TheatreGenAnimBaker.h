@@ -174,6 +174,15 @@ namespace TheatreGenAnim
 	/** True when a recorded Route fingerprint carries the Loose part (";loose="). */
 	THEATRE_API bool RouteFingerprintHasLoose(const FString& Fingerprint);
 
+	/** B5 (2026-12-14): Fingerprint + ";rig=<GRouteRigCodeVersion>" when bConverted (the take's character is a converted DCC character,
+	 *  baked by its own retarget, TheatreRouteRig), else Fingerprint unchanged. Appended OUTERMOST (after the loose part), so every kit
+	 *  Manny take keeps its exact string. "rig" is a CODE key. The projection appends it when the RECORD carries it (a converted take could
+	 *  not be recorded before this part existed). */
+	THEATRE_API FString WithRouteRigPart(const FString& Fingerprint, bool bConverted);
+
+	/** True when a recorded Route fingerprint carries the rig part (";rig="). */
+	THEATRE_API bool RouteFingerprintHasRig(const FString& Fingerprint);
+
 	/** CompareSolverFingerprints' answer. */
 	struct FSolverDrift
 	{

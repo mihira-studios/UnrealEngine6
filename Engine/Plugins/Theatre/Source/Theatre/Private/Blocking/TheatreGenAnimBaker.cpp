@@ -86,6 +86,7 @@
 #include "Blocking/TheatreRouteButtons.h"
 #include "Blocking/TheatreRouteInStride.h"
 #include "Blocking/TheatreRouteMontage.h"
+#include "Blocking/TheatreRouteRigRetarget.h"
 #include "Blocking/TheatreRoutePreviewLayer.h"
 #include "Blocking/TheatreRouteSit.h"
 #include "Blocking/TheatreRouteTiming.h"
@@ -978,6 +979,9 @@ struct FTheatreGenAnimBakeRun
 	TOptional<double> RoutePacePercent;
 	/** Doc 129: the take CARRIES a Loose value (TheatreRouteTiming::FLooseValues::bCarried) - the fingerprint's ";loose=" rule. */
 	bool bRouteLoose = false;
+	/** B5 (2026-12-14): the snapshot's `rig` is "converted" - the cache is written through the character's own retarget
+	 *  (TheatreRouteRig) and the fingerprint carries ";rig=" (TheatreGenAnim::WithRouteRigPart). */
+	bool bRouteRig = false;
 
 	// ---- state machine
 	EBakePhase Phase = EBakePhase::Simulating;
@@ -1059,6 +1063,8 @@ struct FTheatreRoutePreviewKept
 	FString SitFingerprintValue;
 	/** Doc 129: the fingerprint carries ";loose=<GRouteLooseCodeVersion>" (TheatreGenAnim::WithRouteLoosePart), outermost. */
 	bool bFingerprintWithLoose = false;
+	/** B5: a converted character - the fingerprint carries ";rig=" (outermost) AND the cache is written through its own retarget. */
+	bool bFingerprintWithRig = false;
 	int32 ShotStartFrame = 0;
 	int32 ShotEndFrame = 0;
 	int32 CacheStartFrame = 0;
@@ -3483,6 +3489,14 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 			OutError = FString::Printf(TEXT("%s has body '%s': only CHARACTER Route takes are baked here (props and cameras are later work)."), *TakePath, *Body);
 			return false;
 		}
+		// B5 (2026-12-14): theatre_py's one rig rule (_route_take.rig_verdict). Absent (an older theatre_py) = the kit Manny path: such a
+		// theatre_py still refuses converted characters as not bakeable, so nothing converted reaches here without the key.
+		R->bRouteRig = JsonString(Take, TEXT("rig")) == TEXT("converted");
+		if (R->bRouteRig)
+		{
+			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("Route.Bake %s: %s is a CONVERTED DCC character - written through its own retarget (%s)."),
+				*TakePath, *R->CharacterPath, TheatreShotSim::GRouteRigCodeVersion);
+		}
 		static const TCHAR* Bakeable[] = { TEXT("NEVER_BAKED"), TEXT("MISSING_ARTIFACT"), TEXT("STALE"), TEXT("FRESH") };
 		bool bKnownState = false;
 		for (const TCHAR* State : Bakeable)
@@ -4645,6 +4659,9 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 			/*bVaultDrop=*/R->Traversals.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P) { return IsVaultDropPlay(P); })),
 			/*bSit=*/R->Sit.IsSet(), R->Sit.IsSet() ? TheatreRouteSit::SitFingerprintValue(R->Sit.Plan.Catalogue.Md5) : FString()),
 			/*bLoose=*/R->bRouteLoose);
+		// B5 (2026-12-14): a converted character's take also carries ";rig=<GRouteRigCodeVersion>" (a CODE key), OUTERMOST - after the loose
+		// part; every kit-Manny take keeps its exact string.
+		R->Fingerprint = TheatreGenAnim::WithRouteRigPart(R->Fingerprint, R->bRouteRig);
 	}
 	{
 		FString IgnoreWarning;
@@ -9153,6 +9170,20 @@ bool UTheatreGenAnimBaker::OnCoreTick(float /*DeltaTime*/)
 
 		// Expected per-frame per-bone WORLD poses from the recording: T^-1 * (B_p * W_p), every mapped bone, root included.
 		const TArray<TheatreGenAnim::FSourceFrame>& Written = bRouteVerify ? R.RouteCacheFrames : R.Sims[0].Frames;
+		// B5: a converted character was written through its own retarget - expect THAT pose (the same deterministic call as the writer's).
+		TArray<TArray<FTransform>> RigWorld;
+		if (bRouteVerify && R.bRouteRig)
+		{
+			FString RigError;
+			TArray<FString> RigLog;
+			if (!TheatreRouteRig::RetargetCalibrated(R.Cal, Written, R.Fps, RigWorld, RigError, RigLog))
+			{
+				R.VerifyResult = FString::Printf(TEXT("FAIL: the retarget for the expected pose refused: %s"), *RigError);
+				R.Warnings.Add(FString::Printf(TEXT("post-bake verify: %s"), *R.VerifyResult));
+				Finish(true, FString());
+				return false;
+			}
+		}
 		for (int32 I = 0; I < R.Cal.TargetBoneNames.Num(); ++I)
 		{
 			if (R.Cal.bMapped.IsValidIndex(I) && R.Cal.bMapped[I])
@@ -9168,7 +9199,7 @@ bool UTheatreGenAnimBaker::OnCoreTick(float /*DeltaTime*/)
 			{
 				if (R.Cal.bMapped.IsValidIndex(I) && R.Cal.bMapped[I])
 				{
-					const FTransform W = TheatreGenAnim::ExpectedTargetWorld(R.Cal, Written[N], I);
+					const FTransform W = RigWorld.Num() > 0 ? RigWorld[N][I] : TheatreGenAnim::ExpectedTargetWorld(R.Cal, Written[N], I);
 					Setup.ExpPos[N].Add(W.GetLocation());
 					Setup.ExpRot[N].Add(W.GetRotation().GetNormalized());
 				}
@@ -10154,6 +10185,7 @@ bool UTheatreGenAnimBaker::FinalizeRoute(const TSharedPtr<FTheatreGenAnimBakeRun
 		K.bFingerprintWithVaultDrop = R.Traversals.ContainsByPredicate([](const FTheatreGenAnimBakeRun::FRouteTraversalPlay& P) { return IsVaultDropPlay(P); }); // 2026-11-11
 		K.bFingerprintWithSit = R.Sit.IsSet(); // 2026-11-11 sitOn S3
 		K.bFingerprintWithLoose = R.bRouteLoose; // doc 129
+		K.bFingerprintWithRig = R.bRouteRig; // B5
 		K.SitFingerprintValue = R.Sit.IsSet() ? TheatreRouteSit::SitFingerprintValue(R.Sit.Plan.Catalogue.Md5) : FString();
 		if (R.Upper.IsValid())
 		{
@@ -10268,6 +10300,24 @@ bool UTheatreGenAnimBaker::CommitRouteResult(const FTheatreRoutePreviewKept& K, 
 		Params.TimeCodesPerSecond = K.Fps;
 		Params.FramesPerSecond = static_cast<const AUsdStageActor*>(StageActor)->GetUsdStage().GetFramesPerSecond();
 		Params.Frames = K.RouteCacheFrames;
+		// B5: a converted character is written through its own retarget (TheatreRouteRig), never the proxy's locals.
+		TArray<TArray<FTransform>> RigWorld;
+		if (K.bFingerprintWithRig)
+		{
+			FString RigError;
+			TArray<FString> RigLog;
+			const bool bRig = TheatreRouteRig::RetargetCalibrated(K.Cal, K.RouteCacheFrames, K.Fps, RigWorld, RigError, RigLog);
+			for (const FString& Line : RigLog)
+			{
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("%s"), *Line);
+			}
+			if (!bRig)
+			{
+				Out.Error = FString::Printf(TEXT("the converted-character retarget refused: %s. Nothing written."), *RigError);
+				return false;
+			}
+			Params.TargetWorld = &RigWorld;
+		}
 		TArray<FString> WriterLog;
 		if (!TheatreGenAnim::WriteCache(*Target, static_cast<const AUsdStageActor*>(StageActor)->GetUsdStage(), K.Binding, K.Cal, Params, WriterLog))
 		{
@@ -10515,6 +10565,24 @@ bool UTheatreGenAnimBaker::FinishRoutePreview(const TSharedPtr<FTheatreGenAnimBa
 		Params.TimeCodesPerSecond = Kept->Fps;
 		Params.FramesPerSecond = static_cast<const AUsdStageActor*>(StageActor)->GetUsdStage().GetFramesPerSecond();
 		Params.Frames = Kept->RouteCacheFrames;
+		// B5: the same retarget the commit writes with (CommitRouteResult), so the preview plays what Record would write.
+		TArray<TArray<FTransform>> RigWorld;
+		if (Kept->bFingerprintWithRig)
+		{
+			FString RigError;
+			TArray<FString> RigLog;
+			const bool bRig = TheatreRouteRig::RetargetCalibrated(R.Cal, Kept->RouteCacheFrames, Kept->Fps, RigWorld, RigError, RigLog);
+			for (const FString& Line : RigLog)
+			{
+				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("%s"), *Line);
+			}
+			if (!bRig)
+			{
+				Abort(FString::Printf(TEXT("the converted-character retarget refused: %s"), *RigError));
+				return false;
+			}
+			Params.TargetWorld = &RigWorld;
+		}
 		TArray<FString> WriterLog;
 		if (!TheatreGenAnim::WriteCache(*Target, static_cast<const AUsdStageActor*>(StageActor)->GetUsdStage(), R.Binding, R.Cal, Params, WriterLog))
 		{
@@ -10579,10 +10647,10 @@ bool UTheatreGenAnimBaker::FinishRoutePreview(const TSharedPtr<FTheatreGenAnimBa
 		// in-memory sublayer inserted at index 0 of the root layer (never saved) instead of the session layer. Until then a NO-GO
 		// preview is still kept, but the viewport may not show it.
 	}
-	if (TheatreGenAnim::WithRouteLoosePart(TheatreGenAnim::WithRouteSitPart(TheatreGenAnim::WithRouteVaultDropPart(TheatreGenAnim::WithRouteFallPart(TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(Kept->bFingerprintWithBeatClipList,
+	if (TheatreGenAnim::WithRouteRigPart(TheatreGenAnim::WithRouteLoosePart(TheatreGenAnim::WithRouteSitPart(TheatreGenAnim::WithRouteVaultDropPart(TheatreGenAnim::WithRouteFallPart(TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(Kept->bFingerprintWithBeatClipList,
 		Kept->bFingerprintWithTraversalClips, Kept->FingerprintTraversalDecisions), Kept->bFingerprintWithSync), Kept->bFingerprintWithPairs), Kept->bFingerprintWithGetUp), Kept->bFingerprintWithStride),
 		Kept->bFingerprintWithUpper, Kept->bFingerprintWithUpper ? TheatreUpperBody::UpperClipsHash(Kept->UpperRefs) : FString()), Kept->bFingerprintWithFall), Kept->bFingerprintWithVaultDrop),
-		Kept->bFingerprintWithSit, Kept->SitFingerprintValue), Kept->bFingerprintWithLoose) != Kept->Fingerprint)
+		Kept->bFingerprintWithSit, Kept->SitFingerprintValue), Kept->bFingerprintWithLoose), Kept->bFingerprintWithRig) != Kept->Fingerprint)
 	{
 		// Reuse would then never match: say so, rather than re-simulate on every Play with no visible reason.
 		UE_LOG(LogTheatreGenAnimBake, Warning, TEXT("  preview: the fingerprint does not recompute from its own inputs - this preview will never be reused."));
@@ -10723,11 +10791,12 @@ bool UTheatreGenAnimBaker::IsRoutePreviewReusableWithBasis(const FString& TakePa
 		}
 	}
 	// (3) the current Route fingerprint with the kept traversal decisions.
-	Now.Fingerprint = TheatreGenAnim::WithRouteLoosePart(TheatreGenAnim::WithRouteSitPart(TheatreGenAnim::WithRouteVaultDropPart(TheatreGenAnim::WithRouteFallPart(TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(K.bFingerprintWithBeatClipList,
+	Now.Fingerprint = TheatreGenAnim::WithRouteRigPart(TheatreGenAnim::WithRouteLoosePart(TheatreGenAnim::WithRouteSitPart(TheatreGenAnim::WithRouteVaultDropPart(TheatreGenAnim::WithRouteFallPart(TheatreGenAnim::WithRouteUpperPart(TheatreGenAnim::WithRouteStridePart(TheatreGenAnim::WithRouteGetUpPart(TheatreGenAnim::WithRoutePairsPart(TheatreGenAnim::WithRouteSyncPart(TheatreGenAnim::ComputeRouteSolverFingerprintWithTraversals(K.bFingerprintWithBeatClipList,
 		K.bFingerprintWithTraversalClips, K.FingerprintTraversalDecisions), K.bFingerprintWithSync), K.bFingerprintWithPairs), K.bFingerprintWithGetUp), K.bFingerprintWithStride),
 		K.bFingerprintWithUpper, K.bFingerprintWithUpper ? TheatreUpperBody::UpperClipsHash(K.UpperRefs) : FString()), K.bFingerprintWithFall), K.bFingerprintWithVaultDrop),
 		K.bFingerprintWithSit, K.bFingerprintWithSit ? TheatreRouteSit::CurrentSitFingerprintValue() : FString()), // sitOn S3: the CURRENT bench catalogue
-		K.bFingerprintWithLoose); // doc 129, outermost
+		K.bFingerprintWithLoose), // doc 129
+		K.bFingerprintWithRig); // B5, outermost
 
 	// (5) W_c, and what the session layer plays now.
 	if (AUsdStageActor* StageActor = K.StageActor.Get())

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "Widgets/SCompoundWidget.h"
+#include "Styling/SlateTypes.h"
 
 class UTheatreShots;
 class STimelineOutliner;
@@ -86,6 +87,27 @@ protected:
 	/** True when a mocap solve can start now (shot view, launcher registered, none running); else false with the reason. */
 	bool CanSolveMocapNow(FText& OutReason) const;
 	FText GetSolveMocapButtonToolTip() const;
+
+	/**
+	 * Import Previz (scene view, doc 120): lists the DCC previz exports in {Root Path}/{project}/interim_packs (this
+	 * scene's first, newest first; other scenes' in a submenu; Browse... for a folder elsewhere), asks, then runs
+	 * TheatrePrevizImport. A scene with no shots is BUILT from the export; a scene with shots gets its animation as new
+	 * takes (cameras and shots are Theatre's after the first import).
+	 */
+	FReply OnImportPrevizClicked();
+	/** The menu card, styled like the main toolbar's settings menu (rounded toast card, flat pill rows, icon gutter). */
+	TSharedRef<SWidget> MakePrevizMenuContent();
+	/** One row: icon gutter, label, muted detail on the right. A disabled row is muted and does nothing. */
+	TSharedRef<SWidget> MakePrevizMenuRow(FName Icon, const FText& Label, const FText& Detail, const FText& ToolTip, bool bEnabled,
+		TFunction<void()> OnClicked, bool bDestructive = false);
+	TSharedPtr<SMenuAnchor> PrevizMenuAnchor;
+	/** SButton keeps its style by pointer: one member for every row. */
+	FButtonStyle PrevizMenuRowStyle;
+	bool CanImportPrevizNow(FText& OutReason) const;
+	FText GetImportPrevizToolTip() const;
+	/** Confirm, then import PackDir with the kind the scene calls for. */
+	void ImportPrevizPack(FString PackDir);
+	void BrowsePrevizPack();
 	/** Scene-view header group: "N unapplied edits", Discard and Apply; collapsed while there is no scene draft. */
 	TSharedRef<SWidget> MakeSceneDraftControls();
 	FReply OnApplySceneDraftClicked();

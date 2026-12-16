@@ -39,6 +39,7 @@
 #include "pxr/usd/usd/stage.h"
 #include "pxr/usd/usdGeom/metrics.h"
 #include "pxr/usd/usdSkel/animation.h"
+#include "pxr/usd/usdSkel/root.h"
 #include "pxr/usd/usdSkel/bindingAPI.h"
 #include "pxr/usd/usdSkel/skeleton.h"
 #include "pxr/usd/usdSkel/utils.h"
@@ -229,13 +230,46 @@ namespace TheatreGenAnim
 			THEATRE_SAY(Error, TEXT("ValidateBinding: %s has no composed theatre:skelRootSuffix - refusing rather than guessing the leaf."), *SlotPath);
 			return false;
 		}
-		Out.SkeletonPath = SlotPath + FromUtf8(Suffix);
-		Out.AnimationPath = Out.SkeletonPath + TEXT("/Animation");
+		// The LEAF (slot + suffix) carries the master binding (skel:animationSource + the Animation child), as Python resolves it.
+		// Kit Manny: the leaf IS the Skeleton (/manny/root). B5 converted DCC character: the leaf is the SkelRoot (/root) and the
+		// Skeleton its child (/root/skel, the SkelRoot's skel:skeleton) - UsdSkel inherits the animationSource down to it.
+		const FString LeafPath = SlotPath + FromUtf8(Suffix);
+		Out.AnimationPath = LeafPath + TEXT("/Animation");
+		const pxr::UsdPrim LeafPrim = PxrStage->GetPrimAtPath(pxr::SdfPath(ToUtf8(LeafPath)));
+		Out.SkeletonPath = LeafPath;
+		if (LeafPrim && LeafPrim.IsA<pxr::UsdSkelRoot>())
+		{
+			pxr::SdfPathVector SkelTargets;
+			pxr::UsdSkelBindingAPI(LeafPrim).GetSkeletonRel().GetForwardedTargets(&SkelTargets);
+			TArray<FString> Children;
+			for (const pxr::UsdPrim& Child : LeafPrim.GetChildren())
+			{
+				if (Child.IsA<pxr::UsdSkelSkeleton>())
+				{
+					Children.Add(FromUtf8(Child.GetPath().GetString()));
+				}
+			}
+			if (SkelTargets.size() == 1)
+			{
+				Out.SkeletonPath = FromUtf8(SkelTargets[0].GetString());
+			}
+			else if (SkelTargets.empty() && Children.Num() == 1)
+			{
+				Out.SkeletonPath = Children[0];
+			}
+			else
+			{
+				THEATRE_SAY(Error, TEXT("ValidateBinding: SkelRoot %s binds %d skeleton(s) and has %d Skeleton child(ren) - cannot tell which one plays."),
+					*LeafPath, static_cast<int32>(SkelTargets.size()), Children.Num());
+				return false;
+			}
+			THEATRE_SAY(Log, TEXT("  %s is a SkelRoot (a converted DCC character): its Skeleton is %s, its Animation %s."), *LeafPath, *Out.SkeletonPath, *Out.AnimationPath);
+		}
 
 		const pxr::UsdSkelSkeleton Skeleton(PxrStage->GetPrimAtPath(pxr::SdfPath(ToUtf8(Out.SkeletonPath))));
 		if (!Skeleton)
 		{
-			THEATRE_SAY(Error, TEXT("ValidateBinding: %s is not a composed UsdSkelSkeleton."), *Out.SkeletonPath);
+			THEATRE_SAY(Error, TEXT("ValidateBinding: %s is not a composed UsdSkelSkeleton (nor a SkelRoot holding one)."), *Out.SkeletonPath);
 			return false;
 		}
 		pxr::VtTokenArray SkelJoints;
@@ -276,11 +310,11 @@ namespace TheatreGenAnim
 			*Out.AnimationPath, *Out.SkeletonPath, Out.Joints.Num(), *Out.Joints[0], *Out.Joints.Last());
 
 		pxr::SdfPathVector Targets;
-		pxr::UsdSkelBindingAPI(Skeleton.GetPrim()).GetAnimationSourceRel().GetTargets(&Targets);
+		pxr::UsdSkelBindingAPI(LeafPrim).GetAnimationSourceRel().GetTargets(&Targets); // on the leaf (== the Skeleton for the kit Manny)
 		if (Targets.size() != 1 || FromUtf8(Targets[0].GetString()) != Out.AnimationPath)
 		{
 			THEATRE_SAY(Error, TEXT("ValidateBinding: %s skel:animationSource does not target exactly %s (%d target(s)%s)."),
-				*Out.SkeletonPath, *Out.AnimationPath, static_cast<int32>(Targets.size()),
+				*LeafPath, *Out.AnimationPath, static_cast<int32>(Targets.size()),
 				Targets.empty() ? TEXT("") : *FString::Printf(TEXT(", first %s"), *FromUtf8(Targets[0].GetString())));
 			return false;
 		}
@@ -683,7 +717,34 @@ namespace TheatreGenAnim
 		TArray<TArray<FTransform>> Local;
 		Local.SetNum(NumFrames);
 		double MaxBoneSpaceDiscrepancy = 0.0;
-		for (int32 N = 0; N < NumFrames; ++N)
+		if (Params.TargetWorld)
+		{
+			// B5: a converted character's own retarget (TheatreRouteRig). Same identity as below with the target's world pose given:
+			// G_local(b) = World(b) relative-to World(parent), G_root = World(root) * W_c^-1.
+			const TArray<TArray<FTransform>>& World = *Params.TargetWorld;
+			if (World.Num() != NumFrames)
+			{
+				THEATRE_SAY(Error, TEXT("WriteCache: the retargeted pose has %d frames, the recording %d."), World.Num(), NumFrames);
+				return false;
+			}
+			for (int32 N = 0; N < NumFrames; ++N)
+			{
+				if (World[N].Num() != NumBones)
+				{
+					THEATRE_SAY(Error, TEXT("WriteCache: retargeted frame %d has %d bones, the target mesh %d."), N, World[N].Num(), NumBones);
+					return false;
+				}
+				TArray<FTransform>& Row = Local[N];
+				Row.SetNum(NumBones);
+				for (int32 I = 0; I < NumBones; ++I)
+				{
+					const int32 P = Cal.TargetParents[I];
+					Row[I] = P == INDEX_NONE ? World[N][I] * WcInv : World[N][I].GetRelativeTransform(World[N][P]);
+				}
+			}
+			THEATRE_SAY(Log, TEXT("  RIG RETARGET: locals from the character's own retarget (%d frames x %d bones), not the proxy's."), NumFrames, NumBones);
+		}
+		for (int32 N = 0; N < NumFrames && !Params.TargetWorld; ++N)
 		{
 			const FSourceFrame& F = Params.Frames[N];
 			TArray<FTransform>& Row = Local[N];

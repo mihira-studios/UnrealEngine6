@@ -349,6 +349,15 @@ proper backwards compatibility for all usds generated, esp for stuff like choreo
   `Theatre.Route.Sit.*` + `test_route_sit.py`): ONLY the GOAL's last beat (else `SIT_NOT_LAST`: not bakeable, not INVALID) - seat
   height probed on the anchor (`probed` kwarg, hashed; none = `SIT_NO_SURFACE`), bench clip by approach side (`beat_clips.json`
   `beats.sitOn`, outside the `beat_clips.json=` hash), the GOAL's position derived, seated idle to the end; `;sit=` only on sit takes.
+  **Converted DCC characters** (B5, 2026-12-14; VERIFIED 2026-12-15 by the lead on sc04: characters stand, `Theatre.Route.Rig.*` pass, Rudra START->GOAL Play + Record bakes with feet planted): a character whose joints are the kit Manny's then
+  `x_*` extras (`_route_take.rig_verdict` = `converted`) bakes through its OWN retarget, `TheatreRouteRig` (never UE's IK Retargeter:
+  it assumes depth-first joint order and leaves appended `x_*` joints behind): FK from an aim-aligned reference, pelvis height scaled,
+  two-bone contact IK on planted balls / hands faded over 0.25 s, every other joint rebuilt from its parent. Proven first by
+  `.crew/scripts/b5_retarget_probe.py` (runs 10-11). get_route_take carries `rig`; RIG_NOT_BAKEABLE is lifted only when the PLUGIN
+  reports `UTheatreRouteRigLibrary::GetRouteRigRetargetVersion() >= 1`. Its reference = the bind pose with the ROOT from rest (UE's
+  reference root lies on its back for a Z-up-cm skeleton, kit Manny's too); a skeleton converted to SkelRoot `/root` > Skeleton
+  `/root/skel` is resolved by `ValidateBinding` (the leaf slot+suffix may be the SkelRoot). Pack schema 4 (rotated root bind) was
+  WRONG and is reverted: it laid every un-animated character on its back in UE. Fingerprint `;rig=route-rig/1` (CODE key, outermost) on converted takes only. Tests `Theatre.Route.Rig.*`.
   Not yet: `standUp`, `lookAt`, **`paired`** (takedown beat, doc 95), moments, islands
   (multi-character simulation, F1 parked). Change the table in the same change as the C++ refusal.
 
@@ -845,6 +854,13 @@ Third-party Python packages (requests, numpy, dateutil, etc.) are bundled in `Co
 - **`Sdf`'s layer registry holds only WEAK references** — Theatre's deliberately no-save authoring atomics (`define_prim`, `set_custom_string_attr`, `add_sublayer`, ...) each open a layer, author in memory, and drop the reference, so chaining them lost **every** edit silently, with no exception anywhere (`theatre_py`'s "M3" bug). `stagelib.create_or_open_layer` now **pins** layers for the life of the process (`theatre_py/python/utils/layer_registry.py`): once pinned, every later `Sdf.Layer.FindOrOpen(path)` in that process returns **the same live object**, so chained no-save atomics accumulate on one layer and a single `Save()` persists all of them. **The cost, stated plainly:** a pinned layer will **not** pick up a change made to the file by another process — `layer_registry.reload_pinned` is the supported escape hatch. This is a deliberate trade of visible, recoverable staleness against silent total edit loss.
 - **Import previz** (doc 120 slice B2, 2026-12-01; unbuilt at the time of writing): a DCC previz pack (exported by the
   `C:/dev/python/theatre_dcc` add-ons to `{RootPath}/{proj}/interim_packs/<proj>_<scope>_<UTC>/`) -> the open scene.
+  **Import Previz button** (2026-12-16, unbuilt at the time of writing): the timeline header in the scene view; lists the
+  exports (this scene's newest first, other scenes' in a submenu, Browse...), confirms, then imports - a scene with NO
+  shots is built from it, one WITH shots gets its animation as new takes (`TheatrePrevizImport::CanImportNow` picks;
+  public API `Theatre/Public/Systems/TheatrePrevizImport.h`, shared with the console twins).
+  The same menu offers **Delete N old exports** (keeps each scene's newest 2; `PlanPrune` / `Prune`, console
+  `Theatre.Previz.Prune [keep N] [apply]`): exports are regenerable from the .blend and no imported scene references
+  them (checked 2026-12-16: no USD under gen63 `work/` or `publish/` names `interim_packs`).
   `Theatre.Previz.List`, `Theatre.Previz.Import <pack>` (`Systems/TheatrePrevizImport.cpp`): Shot Design, scene format 3,
   NO shots yet (re-import is B6). Steps: checks -> `assetlib.publish_previz_pack` (environment = 4x4 terrain tiles +
   assembly in `publish/environments/<env>/`, props AND ground props in content-named folders `publish/props/<env>/<asset>/<hash16>/` (2026-12-09: hash16 =

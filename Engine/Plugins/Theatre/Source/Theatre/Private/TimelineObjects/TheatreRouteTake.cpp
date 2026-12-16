@@ -792,6 +792,10 @@ namespace TheatreRoute
 						// part: a recorded take that gains its first value shows the code key appearing (beside its INPUT_CHANGED). Others:
 						// unchanged.
 						CurrentFull = TheatreGenAnim::WithRouteLoosePart(CurrentFull, TheatreRouteTiming::TakeCarriesLoose(*TakeView));
+						// B5 (2026-12-14): a converted character's take carries ";rig=" (a CODE key), OUTERMOST - after the loose part, the
+						// baker's order. Read from the RECORD, as the fall part: a converted take could not be recorded before the key
+						// existed. Kit-Manny takes: unchanged.
+						CurrentFull = TheatreGenAnim::WithRouteRigPart(CurrentFull, TheatreGenAnim::RouteFingerprintHasRig(Take->GetBakeSolverFingerprint()));
 						const TheatreGenAnim::FSolverDrift Drift = TheatreGenAnim::CompareSolverFingerprints(Take->GetBakeSolverFingerprint(), CurrentFull);
 						Take->ApplySolverDrift(Drift.bDrift, Drift.bBakeCodeChanged, Drift.Reason);
 						NumDrifted += Drift.bDrift ? 1 : 0;
