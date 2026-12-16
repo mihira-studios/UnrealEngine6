@@ -39,6 +39,9 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSpacer.h"
+#include "Styling/StyleDefaults.h"
+#include "Widgets/Images/SImage.h"
+#include "Widgets/Layout/SSeparator.h"
 #include "Widgets/SNullWidget.h"
 #include "Widgets/SOverlay.h"
 #include "Editor.h"
@@ -617,82 +620,186 @@ FText STheatreTimeline::GetImportPrevizToolTip() const
 		return Reason;
 	}
 	return Kind == TheatrePrevizImport::EImportKind::Full
-		? NSLOCTEXT("TheatreTimeline", "PrevizImportTip", "Build this scene from a Blender previz export: its shots, cameras, set, props and animation.")
-		: NSLOCTEXT("TheatreTimeline", "PrevizAnimTip", "Bring a later Blender export's animation in as new takes. Shots, cameras and what is already placed stay as they are; anything the scene lacks is placed.");
+		? NSLOCTEXT("TheatreTimeline", "PrevizImportTip", "Import Previz\nBuild this scene from a Blender previz export: its shots, cameras, set, props and animation.")
+		: NSLOCTEXT("TheatreTimeline", "PrevizAnimTip", "Import Previz\nBring a later Blender export's animation in as new takes. Shots, cameras and what is already placed stay as they are; anything the scene lacks is placed.");
 }
 
 FReply STheatreTimeline::OnImportPrevizClicked()
 {
+	TheatrePrevizImport::EImportKind Kind = TheatrePrevizImport::EImportKind::Full;
+	FText Reason;
+	if (PrevizMenuAnchor.IsValid() && TheatrePrevizImport::CanImportNow(Kind, Reason))
+	{
+		PrevizMenuAnchor->SetIsOpen(!PrevizMenuAnchor->IsOpen());
+	}
+	return FReply::Handled();
+}
+
+namespace PrevizMenuStyle
+{
+	// The main toolbar's settings-menu numbers (STheatreViewportToolbar's ViewportToolbarStyles), so the two read alike.
+	constexpr float IconSize = 17.f;
+	constexpr float IconGap = 10.f;
+	constexpr float RowPaddingX = 10.f;
+	constexpr float RowPaddingY = 6.f;
+	constexpr float RowGap = 1.5f;
+	constexpr float CardPadding = 8.f;
+	constexpr float RowRadius = 8.f;
+	constexpr float GapToButton = 8.f;
+	constexpr float Width = 340.f;
+}
+
+TSharedRef<SWidget> STheatreTimeline::MakePrevizMenuRow(FName Icon, const FText& Label, const FText& Detail, const FText& ToolTip,
+	bool bEnabled, TFunction<void()> OnClicked, bool bDestructive)
+{
+	const FLinearColor Text = FTheatreAppStyle::Get().GetColor(bDestructive ? "Theatre.Colours.Destructive" : bEnabled
+		? "Theatre.Colours.TextPrimary" : "Theatre.Colours.TextMuted");
+	return SNew(SButton)
+		.ButtonStyle(&PrevizMenuRowStyle)
+		.ContentPadding(FMargin(PrevizMenuStyle::RowPaddingX, PrevizMenuStyle::RowPaddingY))
+		.IsFocusable(false)
+		.IsEnabled(bEnabled)
+		.ToolTipText(ToolTip)
+		.OnClicked_Lambda([this, OnClicked]()
+		{
+			if (PrevizMenuAnchor.IsValid())
+			{
+				PrevizMenuAnchor->SetIsOpen(false);
+			}
+			if (OnClicked)
+			{
+				OnClicked();
+			}
+			return FReply::Handled();
+		})
+		.Content()
+		[
+			SNew(SHorizontalBox)
+			// Fixed-width gutter: every label starts at the same x whatever the icon is.
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(FMargin(0.f, 0.f, PrevizMenuStyle::IconGap, 0.f))
+			[
+				SNew(SBox)
+				.WidthOverride(PrevizMenuStyle::IconSize)
+				.HeightOverride(PrevizMenuStyle::IconSize)
+				[
+					SNew(SImage)
+					.Image(Icon.IsNone() ? FStyleDefaults::GetNoBrush() : FTheatreAppStyle::Get().GetBrush(Icon))
+					.ColorAndOpacity(FSlateColor(Text))
+				]
+			]
+			+ SHorizontalBox::Slot()
+			.FillWidth(1.f)
+			.VAlign(VAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text(Label)
+				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Body"))
+				.ColorAndOpacity(FSlateColor(Text))
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(FMargin(12.f, 0.f, 0.f, 0.f))
+			[
+				SNew(STextBlock)
+				.Text(Detail)
+				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Small"))
+				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+			]
+		];
+}
+
+TSharedRef<SWidget> STheatreTimeline::MakePrevizMenuContent()
+{
 	using namespace TheatrePrevizImport;
+	PrevizMenuRowStyle = FTheatreAppStyle::MakeFlatButtonStyle(FTheatreAppStyle::Get().GetColor("Theatre.Colours.ButtonDefault"),
+		PrevizMenuStyle::RowRadius);
+
 	EImportKind Kind = EImportKind::Full;
 	FText Reason;
-	if (!CanImportNow(Kind, Reason))
-	{
-		return FReply::Handled();
-	}
+	CanImportNow(Kind, Reason);
 	const FString Scene = OpenSceneName();
 	const FTimespan LocalOffset = FDateTime::Now() - FDateTime::UtcNow();
-	auto EntryLabel = [LocalOffset](const FPackInfo& P)
-	{
-		const FString When = P.CreatedUtc == FDateTime::MinValue() ? P.Name
-			: (P.CreatedUtc + LocalOffset).ToString(TEXT("%d %b %Y, %H:%M"));
-		return FText::FromString(P.Problem.IsEmpty() ? FString::Printf(TEXT("%s   %s, %d shots"), *When, *P.Scope, P.NumShots)
-			: FString::Printf(TEXT("%s   (%s)"), *When, *P.Problem));
-	};
-	// By value throughout: the "other scenes" submenu calls this after OnImportPrevizClicked has returned.
-	auto AddPack = [this, EntryLabel](FMenuBuilder& Menu, const FPackInfo& P)
-	{
-		const bool bOk = P.Problem.IsEmpty();
-		Menu.AddMenuEntry(EntryLabel(P), FText::FromString(P.Dir), FSlateIcon(),
-			FUIAction(FExecuteAction::CreateSP(this, &STheatreTimeline::ImportPrevizPack, P.Dir),
-				FCanExecuteAction::CreateLambda([bOk]() { return bOk; })));
-	};
-
-	const TArray<FPackInfo> Packs = ListPacks();
 	TArray<FPackInfo> Mine, Others;
-	for (const FPackInfo& P : Packs)
+	for (const FPackInfo& P : ListPacks())
 	{
 		(P.Scope.Equals(Scene, ESearchCase::IgnoreCase) ? Mine : Others).Add(P);
 	}
 
-	FMenuBuilder Menu(true, nullptr);
-	Menu.BeginSection(NAME_None, Kind == EImportKind::Full
+	TSharedRef<SVerticalBox> List = SNew(SVerticalBox);
+	auto Heading = [&List](const FText& Text, bool bFirst)
+	{
+		List->AddSlot()
+			.AutoHeight()
+			.Padding(FMargin(PrevizMenuStyle::RowPaddingX, bFirst ? 2.f : 10.f, PrevizMenuStyle::RowPaddingX, 4.f))
+			[
+				SNew(STextBlock)
+				.Text(Text)
+				.Font(FTheatreAppStyle::Get().GetFontStyle("Theatre.Font.Label"))
+				.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted")))
+			];
+	};
+	auto Row = [&List](const TSharedRef<SWidget>& W)
+	{
+		List->AddSlot().AutoHeight().Padding(FMargin(0.f, PrevizMenuStyle::RowGap))[W];
+	};
+	auto PackRow = [this, &Row, LocalOffset](const FPackInfo& P)
+	{
+		const bool bOk = P.Problem.IsEmpty();
+		const FText When = FText::FromString(P.CreatedUtc == FDateTime::MinValue() ? P.Name
+			: (P.CreatedUtc + LocalOffset).ToString(TEXT("%d %b %Y, %H:%M")));
+		const FText Detail = FText::FromString(bOk ? FString::Printf(TEXT("%s  \u00B7  %d shots"), *P.Scope, P.NumShots) : P.Problem);
+		const FString Dir = P.Dir;
+		Row(MakePrevizMenuRow("Theatre.Icons.PrevizImport", When, Detail, FText::FromString(P.Dir), bOk,
+			[this, Dir]() { ImportPrevizPack(Dir); }));
+	};
+
+	Heading(Kind == EImportKind::Full
 		? FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizSecFull", "Build {0} from a Blender export"), FText::FromString(Scene))
-		: FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizSecAnim", "Bring animation into {0} (new takes)"), FText::FromString(Scene)));
+		: FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizSecAnim", "Bring a Blender export into {0}"), FText::FromString(Scene)), true);
 	if (PacksDir().IsEmpty())
 	{
-		Menu.AddMenuEntry(NSLOCTEXT("TheatreTimeline", "PrevizNoDir", "No export folder: Root Path or the project is not set"), FText::GetEmpty(),
-			FSlateIcon(), FUIAction(FExecuteAction(), FCanExecuteAction::CreateLambda([]() { return false; })));
+		Row(MakePrevizMenuRow(NAME_None, NSLOCTEXT("TheatreTimeline", "PrevizNoDir", "No export folder"),
+			NSLOCTEXT("TheatreTimeline", "PrevizNoDirDetail", "Root Path / project not set"), FText::GetEmpty(), false, nullptr));
 	}
 	else if (Mine.Num() == 0)
 	{
-		Menu.AddMenuEntry(FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizNone", "No exports for {0} yet"), FText::FromString(Scene)),
-			FText::FromString(PacksDir()), FSlateIcon(), FUIAction(FExecuteAction(), FCanExecuteAction::CreateLambda([]() { return false; })));
+		Row(MakePrevizMenuRow(NAME_None, FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizNone", "No exports for {0} yet"),
+			FText::FromString(Scene)), FText::GetEmpty(), FText::FromString(PacksDir()), false, nullptr));
 	}
 	for (const FPackInfo& P : Mine)
 	{
-		AddPack(Menu, P);
+		PackRow(P);
 	}
-	Menu.EndSection();
 	if (Others.Num() > 0)
 	{
-		Menu.BeginSection(NAME_None);
-		Menu.AddSubMenu(FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizOthers", "Exports of other scenes ({0})"), Others.Num()),
-			NSLOCTEXT("TheatreTimeline", "PrevizOthersTip", "Exports made for a different scene name. Importing one here is allowed, but check it is the scene you mean."),
-			FNewMenuDelegate::CreateLambda([Others, AddPack](FMenuBuilder& Sub)
-			{
-				for (const FPackInfo& P : Others)
-				{
-					AddPack(Sub, P);
-				}
-			}));
-		Menu.EndSection();
+		Heading(NSLOCTEXT("TheatreTimeline", "PrevizOthersHeading", "Other scenes' exports"), false);
+		for (int32 i = 0; i < FMath::Min(Others.Num(), 5); ++i)
+		{
+			PackRow(Others[i]);
+		}
+		if (Others.Num() > 5)
+		{
+			Row(MakePrevizMenuRow(NAME_None, FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizOthersMore", "{0} more: use Browse"),
+				Others.Num() - 5), FText::GetEmpty(), FText::GetEmpty(), false, nullptr));
+		}
 	}
-	Menu.BeginSection(NAME_None);
-	Menu.AddMenuEntry(NSLOCTEXT("TheatreTimeline", "PrevizBrowse", "Browse for an export folder..."),
-		NSLOCTEXT("TheatreTimeline", "PrevizBrowseTip", "An export folder somewhere else (one with a manifest.json)."),
-		FSlateIcon(FTheatreAppStyle::GetStyleSetName(), "Theatre.Icons.FolderOpen"),
-		FUIAction(FExecuteAction::CreateSP(this, &STheatreTimeline::BrowsePrevizPack)));
+
+	List->AddSlot()
+		.AutoHeight()
+		.Padding(FMargin(PrevizMenuStyle::RowPaddingX, 8.f))
+		[
+			SNew(SSeparator)
+			.Thickness(1.f)
+			.ColorAndOpacity(FSlateColor(FTheatreAppStyle::Get().GetColor("Theatre.Colours.TextMuted").CopyWithNewOpacity(0.35f)))
+		];
+	Row(MakePrevizMenuRow("Theatre.Icons.FolderOpen", NSLOCTEXT("TheatreTimeline", "PrevizBrowse", "Browse for an export folder..."),
+		FText::GetEmpty(), NSLOCTEXT("TheatreTimeline", "PrevizBrowseTip", "An export folder somewhere else (one with a manifest.json)."),
+		true, [this]() { BrowsePrevizPack(); }));
+
 	// Old exports pile up (~0.4 GB each on gen63): keep each scene's newest 2. They can be made again from the .blend,
 	// and an import copies what it uses, so this only frees disk.
 	const FPrunePlan Prune = PlanPrune(2);
@@ -700,12 +807,11 @@ FReply STheatreTimeline::OnImportPrevizClicked()
 	{
 		FNumberFormattingOptions OneDecimal;
 		OneDecimal.SetMaximumFractionalDigits(1);
-		Menu.AddMenuEntry(
-			FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizPrune", "Delete {0} old {0}|plural(one=export,other=exports) ({1} GB)..."),
-				Prune.Remove.Num(), FText::AsNumber(Prune.Bytes / 1073741824.0, &OneDecimal)),
+		Row(MakePrevizMenuRow("Theatre.Icons.Delete",
+			FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizPrune", "Delete {0} old {0}|plural(one=export,other=exports)..."), Prune.Remove.Num()),
+			FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizPruneSize", "{0} GB"), FText::AsNumber(Prune.Bytes / 1073741824.0, &OneDecimal)),
 			NSLOCTEXT("TheatreTimeline", "PrevizPruneTip", "Keeps each scene's newest 2 exports. An export can always be made again from the .blend; scenes already imported don't use them."),
-			FSlateIcon(FTheatreAppStyle::GetStyleSetName(), "Theatre.Icons.Delete"),
-			FUIAction(FExecuteAction::CreateLambda([Prune]()
+			true, [Prune]()
 			{
 				TArray<FString> Names;
 				for (const FPackInfo& P : Prune.Remove)
@@ -728,13 +834,24 @@ FReply STheatreTimeline::OnImportPrevizClicked()
 				{
 					Item->SetCompletionState(Done == Prune.Remove.Num() ? SNotificationItem::CS_Success : SNotificationItem::CS_Fail);
 				}
-			})));
+			}, true));
 	}
-	Menu.EndSection();
 
-	FSlateApplication::Get().PushMenu(AsShared(), FWidgetPath(), Menu.MakeWidget(), FSlateApplication::Get().GetCursorPos(),
-		FPopupTransitionEffect(FPopupTransitionEffect::ContextMenu));
-	return FReply::Handled();
+	// The gap sits OUTSIDE the card, so the card floats clear of the button (the toolbar menu's MenuTopGap).
+	return SNew(SBox)
+		.Padding(FMargin(0.f, 0.f, 0.f, PrevizMenuStyle::GapToButton))
+		[
+			SNew(SBorder)
+			.BorderImage(FTheatreAppStyle::Get().GetBrush("Theatre.Toast.Background"))
+			.Padding(FMargin(PrevizMenuStyle::CardPadding))
+			[
+				SNew(SBox)
+				.WidthOverride(PrevizMenuStyle::Width)
+				[
+					List
+				]
+			]
+		];
 }
 
 void STheatreTimeline::BrowsePrevizPack()
@@ -772,22 +889,64 @@ void STheatreTimeline::ImportPrevizPack(FString PackDir)
 	const FString Scene = OpenSceneName();
 	const FText ScopeWarning = P.Scope.Equals(Scene, ESearchCase::IgnoreCase) ? FText::GetEmpty()
 		: FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizScopeWarn", "\n\nThis export was made for {0}, not {1}."), FText::FromString(P.Scope), FText::FromString(Scene));
-	const bool bFull = Kind == EImportKind::Full;
-	const FText Message = bFull
-		? FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizAskFull",
-			"Creates {0} shots in {1}, publishes the set and props, places them, and gives each shot its camera and animation.\n\n"
-			"This can't be undone with Ctrl+Z. After it, shots and cameras are Theatre's: a later export brings only animation.{2}"),
-			P.NumShots, FText::FromString(Scene), ScopeWarning)
-		: FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizAskAnim",
-			"Adds this export's animation to {0} as new takes (each a new version; nothing is replaced). Shots, cameras and what is "
-			"already placed stay as they are; anything the scene lacks is placed.{1}"), FText::FromString(Scene), ScopeWarning);
-	if (!STheatreConfirmDialog::Ask(NSLOCTEXT("TheatreTimeline", "PrevizWindow", "Import Previz"),
-		FText::FromString(P.Name), Message,
-		bFull ? NSLOCTEXT("TheatreTimeline", "PrevizDoFull", "Import") : NSLOCTEXT("TheatreTimeline", "PrevizDoAnim", "Bring in animation"), false))
+	if (Kind == EImportKind::Animation)
 	{
+		// Two ways in (lead 2026-12-16): only what the scene lacks (nothing existing gets a take, so its active takes -
+		// choreoGRAPH recordings - stay active), or every slot's animation as new, active takes.
+		TArray<FString> Missing;
+		FString Error;
+		if (!ListMissingSlots(P.Dir, Missing, Error))
+		{
+			FMessageDialog::Open(EAppMsgType::Ok, FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizMissingFailed",
+				"Could not compare {0} with the scene: {1}"), FText::FromString(P.Name), FText::FromString(Error)));
+			return;
+		}
+		const FText AllText = NSLOCTEXT("TheatreTimeline", "PrevizAllText",
+			"All animation: every item gets this export's animation as a new take, and that take becomes the active one, "
+			"also over choreoGRAPH takes (they stay in the take list).");
+		const FText Title = FText::FromString(P.Name);
+		const FText Window = NSLOCTEXT("TheatreTimeline", "PrevizWindow", "Import Previz");
+		if (Missing.Num() == 0)
+		{
+			if (STheatreConfirmDialog::Ask(Window, Title, FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizNothingMissing",
+				"{0} already has everything in this export.\n\n{1}{2}"), FText::FromString(Scene), AllText, ScopeWarning),
+				NSLOCTEXT("TheatreTimeline", "PrevizDoAll", "All animation"), false))
+			{
+				RunAndNotify(Kind, P.Dir, false);
+			}
+			return;
+		}
+		FString Names;
+		for (int32 i = 0; i < FMath::Min(Missing.Num(), 12); ++i)
+		{
+			Names += (i ? TEXT(", ") : TEXT("")) + Missing[i];
+		}
+		if (Missing.Num() > 12)
+		{
+			Names += FString::Printf(TEXT(" +%d more"), Missing.Num() - 12);
+		}
+		const ETheatreConfirmChoice Choice = STheatreConfirmDialog::AskChoice(Window, Title,
+			FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizAskMissing",
+				"{0} lacks {1} {1}|plural(one=item,other=items) from this export: {2}.\n\n"
+				"Only what's missing: places them with their animation; nothing already in the scene changes.\n\n{3}{4}"),
+				FText::FromString(Scene), Missing.Num(), FText::FromString(Names), AllText, ScopeWarning),
+			FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizDoMissing", "Only what's missing ({0})"), Missing.Num()), false,
+			NSLOCTEXT("TheatreTimeline", "PrevizDoAll", "All animation"), false);
+		if (Choice != ETheatreConfirmChoice::Cancel)
+		{
+			RunAndNotify(Kind, P.Dir, Choice == ETheatreConfirmChoice::Confirm);
+		}
 		return;
 	}
-	RunAndNotify(Kind, P.Dir);
+	const FText Message = FText::Format(NSLOCTEXT("TheatreTimeline", "PrevizAskFull",
+		"Creates {0} shots in {1}, publishes the set and props, places them, and gives each shot its camera and animation.\n\n"
+		"This can't be undone with Ctrl+Z. After it, shots and cameras are Theatre's: a later export brings only animation.{2}"),
+		P.NumShots, FText::FromString(Scene), ScopeWarning);
+	if (STheatreConfirmDialog::Ask(NSLOCTEXT("TheatreTimeline", "PrevizWindow", "Import Previz"), FText::FromString(P.Name), Message,
+		NSLOCTEXT("TheatreTimeline", "PrevizDoFull", "Import"), false))
+	{
+		RunAndNotify(Kind, P.Dir);
+	}
 }
 
 FReply STheatreTimeline::OnRefreshButtonClicked()
@@ -1382,17 +1541,24 @@ void STheatreTimeline::BuildWidget()
 						.VAlign(VAlign_Center)
 						.Padding(0.f, 0.f, 6.f, 0.f)
 						[
+							// Opens ABOVE (the timeline sits at the bottom); no menu-stack background and no OS popup window,
+							// so only the rounded card shows - as the main toolbar's settings menu.
+							SAssignNew(PrevizMenuAnchor, SMenuAnchor)
+							.Placement(MenuPlacement_AboveAnchor)
+							.ShowMenuBackground(false)
+							.Method(EPopupMethod::UseCurrentWindow)
+							.OnGetMenuContent(this, &STheatreTimeline::MakePrevizMenuContent)
+							[
+							// Same as the Render button beside it (lead 2026-12-16): a flat 32x32 icon, no label; the tooltip names it.
 							SNew(STheatreIconButton)
-							.Width(0.f)
-							.Height(28.f)
-							.Label(NSLOCTEXT("TheatreTimeline", "PrevizImportLabel", "Import Previz"))
-							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.FolderOpen"))
-							.IconSize(14.f)
-							.CornerRadius(6.f)
+							.Width(32.f)
+							.Height(32.f)
 							.bFlat(true)
+							.Icon(FTheatreAppStyle::Get().GetBrush("Theatre.Icons.PrevizImport"))
 							.IsEnabled_Lambda([this]() { FText Reason; return CanImportPrevizNow(Reason); })
 							.ToolTip(STheatreDetailTooltip::MakeText(TAttribute<FText>::CreateSP(this, &STheatreTimeline::GetImportPrevizToolTip)))
 							.OnClicked(this, &STheatreTimeline::OnImportPrevizClicked)
+							]
 						]
 						+SHorizontalBox::Slot()
 						.AutoWidth()

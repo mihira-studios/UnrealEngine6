@@ -5,6 +5,7 @@
 #pragma once
 
 #include "Widgets/SCompoundWidget.h"
+#include "Styling/SlateTypes.h"
 
 class UTheatreShots;
 class STimelineOutliner;
@@ -94,6 +95,14 @@ protected:
 	 * takes (cameras and shots are Theatre's after the first import).
 	 */
 	FReply OnImportPrevizClicked();
+	/** The menu card, styled like the main toolbar's settings menu (rounded toast card, flat pill rows, icon gutter). */
+	TSharedRef<SWidget> MakePrevizMenuContent();
+	/** One row: icon gutter, label, muted detail on the right. A disabled row is muted and does nothing. */
+	TSharedRef<SWidget> MakePrevizMenuRow(FName Icon, const FText& Label, const FText& Detail, const FText& ToolTip, bool bEnabled,
+		TFunction<void()> OnClicked, bool bDestructive = false);
+	TSharedPtr<SMenuAnchor> PrevizMenuAnchor;
+	/** SButton keeps its style by pointer: one member for every row. */
+	FButtonStyle PrevizMenuRowStyle;
 	bool CanImportPrevizNow(FText& OutReason) const;
 	FText GetImportPrevizToolTip() const;
 	/** Confirm, then import PackDir with the kind the scene calls for. */

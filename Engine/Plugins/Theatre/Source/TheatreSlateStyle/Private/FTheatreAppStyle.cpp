@@ -224,6 +224,18 @@ void FTheatreAppStyle::Initialize()
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/folder-open"), TEXT(".svg")), Icon20x20)
 	);
 
+	// Import Previz (timeline header): a clapperboard with an arrow entering it - shots coming in from the DCC.
+	StyleSet->Set(
+		"Theatre.Icons.PrevizImport",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/previz-import"), TEXT(".svg")), Icon20x20)
+	);
+
+	// Alternative drawn with it (2026-12-16): an arrow landing on a strip of shots.
+	StyleSet->Set(
+		"Theatre.Icons.PrevizShotsIn",
+		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/previz-shots-in"), TEXT(".svg")), Icon20x20)
+	);
+
 	StyleSet->Set(
 		"Theatre.Icons.PointLight",
 		new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("icons/point-light"), TEXT(".svg")), Icon20x20)

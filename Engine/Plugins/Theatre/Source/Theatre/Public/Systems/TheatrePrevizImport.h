@@ -59,11 +59,17 @@ namespace TheatrePrevizImport
 	/** Full import (scene with no shots). False with the reason; see TheatrePrevizImport.cpp for the order of steps. */
 	THEATRE_API bool Import(const FString& PackDirOrName, FString& OutReport);
 
-	/** The pack's animation as new takes (scene with shots). */
-	THEATRE_API bool ReimportAnimation(const FString& PackDirOrName, FString& OutReport);
+	/**
+	 * The pack's animation as new takes (scene with shots). bMissingOnly: only place (and animate) the slots the scene
+	 * lacks; nothing already in the scene gets a new take, so its active takes (choreoGRAPH recordings) stay active.
+	 */
+	THEATRE_API bool ReimportAnimation(const FString& PackDirOrName, FString& OutReport, bool bMissingOnly = false);
+
+	/** The pack's slots the open scene lacks (stagelib.list_previz_missing_slots). False with OutError on failure. */
+	THEATRE_API bool ListMissingSlots(const FString& PackDirOrName, TArray<FString>& OutSlots, FString& OutError);
 
 	/** Runs the kind CanImportNow chose, logs the report and shows it as a notification. Returns success. */
-	THEATRE_API bool RunAndNotify(EImportKind Kind, const FString& PackDirOrName);
+	THEATRE_API bool RunAndNotify(EImportKind Kind, const FString& PackDirOrName, bool bMissingOnly = false);
 
 	/**
 	 * Old exports to delete: every scene's exports beyond its newest KeepPerScene (by manifest time). Exports are

@@ -456,7 +456,37 @@ namespace TheatrePrevizImport
 	}
 
 	/** Re-import: the pack's animation as new takes in the already-imported scene (stagelib.import_previz_animation). */
-	bool ReimportAnimation(const FString& PackArg, FString& OutReport)
+	bool ListMissingSlots(const FString& PackArg, TArray<FString>& OutSlots, FString& OutError)
+	{
+		const FString StagePath = SceneRootPath();
+		if (StagePath.IsEmpty())
+		{
+			OutError = TEXT("no scene is open");
+			return false;
+		}
+		const TSharedRef<FJsonObject> Args = MakeShared<FJsonObject>();
+		Args->SetStringField(TEXT("stage_path"), StagePath);
+		Args->SetStringField(TEXT("pack_dir"), ResolvePack(PackArg));
+		FString Json;
+		if (!UTheatreStatics::TheatreExecutePythonCmdString(TEXT("stagelib.list_previz_missing_slots"), Args, Json, OutError))
+		{
+			OutError = LastLine(OutError);
+			return false;
+		}
+		TSharedPtr<FJsonObject> R;
+		if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), R) || !R.IsValid())
+		{
+			OutError = TEXT("unreadable answer from list_previz_missing_slots");
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& V : R->GetArrayField(TEXT("missing")))
+		{
+			OutSlots.Add(V->AsObject()->GetStringField(TEXT("slot")));
+		}
+		return true;
+	}
+
+	bool ReimportAnimation(const FString& PackArg, FString& OutReport, bool bMissingOnly)
 	{
 		auto Refuse = [&OutReport](const FString& Why)
 		{
@@ -504,6 +534,7 @@ namespace TheatrePrevizImport
 		Args->SetStringField(TEXT("stage_path"), StagePath);
 		Args->SetStringField(TEXT("pack_dir"), PackDir);
 		Args->SetStringField(TEXT("proj_root"), ProjRoot);
+		Args->SetBoolField(TEXT("missing_only"), bMissingOnly);
 		FString Json;
 		if (!UTheatreStatics::TheatreExecutePythonCmdString(TEXT("stagelib.import_previz_animation"), Args, Json, Error))
 		{
@@ -553,7 +584,7 @@ namespace TheatrePrevizImport
 		return true;
 	}
 
-	bool RunAndNotify(EImportKind Kind, const FString& PackArg)
+	bool RunAndNotify(EImportKind Kind, const FString& PackArg, bool bMissingOnly)
 	{
 		const bool bFull = Kind == EImportKind::Full;
 		FString Report;
@@ -564,9 +595,9 @@ namespace TheatrePrevizImport
 				: LOCTEXT("Reimporting", "Bringing in the previz animation as new takes..."));
 			Task.MakeDialog(false);
 			Task.EnterProgressFrame(1.f);
-			bOk = bFull ? Import(PackArg, Report) : ReimportAnimation(PackArg, Report);
+			bOk = bFull ? Import(PackArg, Report) : ReimportAnimation(PackArg, Report, bMissingOnly);
 		}
-		const TCHAR* What = bFull ? TEXT("Import previz") : TEXT("Previz animation");
+		const TCHAR* What = bFull ? TEXT("Import previz") : bMissingOnly ? TEXT("Previz: what the scene lacks") : TEXT("Previz animation");
 		UE_LOG(LogTheatrePrevizImport, Display, TEXT("%s: %s%s"), What, bOk ? TEXT("") : TEXT("REFUSED - "), *Report);
 		Notify(FText::FromString(FString::Printf(TEXT("%s%s: %s"), What, bOk ? TEXT("") : TEXT(" refused"), *Report)),
 			bOk ? SNotificationItem::CS_Success : SNotificationItem::CS_Fail);
@@ -576,7 +607,7 @@ namespace TheatrePrevizImport
 
 static FAutoConsoleCommand GTheatrePrevizReimportAnimCmd(
 	TEXT("Theatre.Previz.ReimportAnim"),
-	TEXT("Theatre.Previz.ReimportAnim <pack folder or name> - bring a later DCC export's animation into the already imported scene "
+	TEXT("Theatre.Previz.ReimportAnim <pack folder or name> [missing] - (missing: only what the scene lacks) bring a later DCC export's animation into the already imported scene "
 		 "as new takes (doc 120 B4), placing slots the stage lacks. Cameras, shots and existing placements are not touched. "
 		 "Shot Design, no shot open."),
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
@@ -587,7 +618,9 @@ static FAutoConsoleCommand GTheatrePrevizReimportAnimCmd(
 			UE_LOG(LogTheatrePrevizImport, Warning, TEXT("Theatre.Previz.ReimportAnim: give the pack folder (Theatre.Previz.List shows them)."));
 			return;
 		}
-		RunAndNotify(EImportKind::Animation, FString::Join(Args, TEXT(" ")));
+		TArray<FString> Parts = Args;
+		const bool bMissing = Parts.Remove(TEXT("missing")) > 0;
+		RunAndNotify(EImportKind::Animation, FString::Join(Parts, TEXT(" ")), bMissing);
 	}));
 
 static FAutoConsoleCommand GTheatrePrevizImportCmd(
