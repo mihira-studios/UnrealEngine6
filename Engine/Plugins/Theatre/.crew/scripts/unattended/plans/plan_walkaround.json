@@ -17,12 +17,12 @@
               "DDCVar.ThreadSafeAnimationUpdate.Enable 1", "a.MotionWarping.Disable 0", "a.animnode.offsetrootbone.enable 1",
               "a.ParallelBlendPhysics 1"]},
     {"sleep_s": 5},
-    {"py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/walkaround_preview.py"},
+    {"py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/walkaround_preview.py"},
     {"sleep_s": 3},
-    {"py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/walkaround_bake_setup.py"},
+    {"py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/walkaround_bake_setup.py"},
     {"wait_log": "Route[.]Bake (END|REFUSED)|REFUSED|refused", "timeout_s": 900},
     {"sleep_s": 5},
-    {"py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/walkaround_report.py"},
+    {"py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/walkaround_report.py"},
     {"sleep_s": 3}
   ]
 }

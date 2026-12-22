@@ -66,7 +66,7 @@
    "sleep_s": 5
   },
   {
-   "cmd": "py \"C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py\""
+   "cmd": "py \"C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py\""
   },
   {
    "sleep_s": 5
@@ -118,13 +118,13 @@
    "sleep_s": 25
   },
   {
-   "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/sit_setup.py"
+   "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/sit_setup.py"
   },
   {
    "sleep_s": 8
   },
   {
-   "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/sit_bake.py"
+   "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/sit_bake.py"
   },
   {
    "wait_log": "Route\\.Bake (END|REFUSED)",
@@ -134,7 +134,7 @@
    "sleep_s": 10
   },
   {
-   "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/sit_cleanup.py"
+   "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/sit_cleanup.py"
   },
   {
    "sleep_s": 5

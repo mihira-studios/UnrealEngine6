@@ -5,7 +5,7 @@ import json
 import os
 import sys
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra")
 import lyra_lib as L  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__)).replace("\\", "/")

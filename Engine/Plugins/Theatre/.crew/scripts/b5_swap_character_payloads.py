@@ -13,7 +13,7 @@ changed rig, so this swaps them by hand, once:
 Nothing else is touched: takes, lay / edits layers, the scene manifest, other assets.
 
 Run INSIDE the editor with the sequence open (show sync: this session must hold it writable):
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/b5_swap_character_payloads.py" pack=<pack dir> seq=<seq dir>
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/b5_swap_character_payloads.py" pack=<pack dir> seq=<seq dir>
         dry run: prints what it would do, writes nothing
     ... apply      does it
 Also runs outside the editor (plain Python with pxr + theatre_py on the path) when the sequence is not open anywhere.
@@ -21,7 +21,7 @@ Also runs outside the editor (plain Python with pxr + theatre_py on the path) wh
 REVERT (2026-12-15): schema 4 was WRONG - UE poses a character with no joint take at its bind pose, so the rotated root
 bind laid every un-animated converted character on its back. The bake now takes its root from rest instead. Put each
 converted character back on its schema-3 folder (a sibling content folder with an identity root bind, same joints):
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/b5_swap_character_payloads.py" revert seq=<seq dir>
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/b5_swap_character_payloads.py" revert seq=<seq dir>
         dry run; add 'apply' to do it (backs master up first, changes only those payload paths, saves master)
 """
 from __future__ import annotations

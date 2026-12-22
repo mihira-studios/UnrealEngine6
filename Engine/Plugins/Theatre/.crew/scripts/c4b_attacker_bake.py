@@ -1,12 +1,12 @@
 # Doc 95 C4b - the ATTACKER bake (2026-10-25). Needs the C4a victim take (c4a_victim_bake.py) RECORDED and playing first.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/c4b_attacker_bake.py" /world/sc_02/chr/<attacker>
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/c4b_attacker_bake.py" /world/sc_02/chr/<attacker>
 #                py ".../c4b_attacker_bake.py" /world/sc_02/chr/<attacker> new      (always a fresh attacker take)
 # Makes (or reuses) a take on <attacker>: START at its slot -> a contact mark placed by animlib.place_route_pair_attacker at the pose
 # the victim's preview derives (derived_attacker), tied to the victim's takedown; then bakes it with verify. The bake aims from the
 # victim's RECORDING (PAIR AIM line), pins its clip to the victim's recorded play step (PINNED HOLD / PAIRED CLIP START) and corrects
 # the residual at the clip start (PAIR START CORRECTION). Check with c4b_attacker_check.py once "=== Route.Bake END" is in the log.
 import sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, rb_lib  # noqa: E401
 importlib.reload(rb_lib)
 from rb_lib import *  # noqa: F401,F403

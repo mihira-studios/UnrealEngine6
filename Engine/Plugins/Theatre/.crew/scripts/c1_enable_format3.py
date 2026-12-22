@@ -15,7 +15,7 @@ Safe to run twice (prints "already" and changes nothing). Each line must be foun
 form, or nothing is written. Line endings are kept. `--revert` puts both lines back (sequences already upgraded to 3
 then read as NEWER and open read-only: roll each back with c1_undo_format3_upgrade.py first).
 
-    C:\\Python\\Python313\\python C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/c1_enable_format3.py
+    C:\\Python\\Python313\\python C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/c1_enable_format3.py
     ... c1_enable_format3.py --revert
     ... c1_enable_format3.py --theatre-py-root D:/copy/of/python      (a copy, for testing this script)
 """

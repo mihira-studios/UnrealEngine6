@@ -9,8 +9,8 @@ instead of
 The {prefix}_vNNN folder is unaffected and stays; only the file is renamed.
 
 RUN IT INSIDE THE EDITOR (UE console):
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/rename_misnamed_takes.py"                 <- dry run
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/rename_misnamed_takes.py" apply           <- does it
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/rename_misnamed_takes.py"                 <- dry run
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/rename_misnamed_takes.py" apply           <- does it
 Optional words, any order:
     sc_01/sh001          limit to one shot (repeatable)
     noreflatten          do not re-flatten the shot clips (the clips do not name take files; see below)

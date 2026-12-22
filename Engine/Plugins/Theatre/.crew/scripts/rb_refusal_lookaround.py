@@ -3,11 +3,11 @@
 raise SystemExit("rb_refusal_lookaround.py is retired: lookAround bakes now - use lb_lookaround_bake.py + lb_lookaround_check.py")
 
 # Route bake test 3 (2026-10-12): a take with a lookAround beat is REFUSED before anything happens, and nothing is written.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/rb_refusal_lookaround.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/rb_refusal_lookaround.py"
 # Makes (first run only) a take on paler_1: START -> STOP with [idle 1 s, lookAround 2 s] -> GOAL. The refusal is synchronous, so
 # this one script runs the bake command and checks the result.
 import sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, rb_lib
 importlib.reload(rb_lib)
 from rb_lib import *

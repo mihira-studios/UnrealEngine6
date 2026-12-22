@@ -2,7 +2,7 @@
 # tied, so the agent's script finds it and re-places it onto the derived pose (instead of starting trailer_1 at its far-away slot,
 # which would only test the "too late" refusal). Main agent 2026-10-25. Never raises SystemExit.
 import sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, rb_lib  # noqa: E401
 importlib.reload(rb_lib)
 from rb_lib import *  # noqa: F401,F403

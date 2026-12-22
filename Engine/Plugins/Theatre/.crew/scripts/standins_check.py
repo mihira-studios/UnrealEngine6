@@ -3,8 +3,8 @@
 No mapping = list the tags, suggestions and the catalog's characters. With tag=key pairs = plan, then the Yes / No
 dialog (link_character_standins). No = nothing changed. Theatre must be started by the launcher (catalog access).
 
-  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/standins_check.py" "<scene usda path>"
-  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/standins_check.py" "<scene usda path>" goon=characters/tertiary/henchman hero=characters/primary/hero
+  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/standins_check.py" "<scene usda path>"
+  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/standins_check.py" "<scene usda path>" goon=characters/tertiary/henchman hero=characters/primary/hero
 """
 import sys
 

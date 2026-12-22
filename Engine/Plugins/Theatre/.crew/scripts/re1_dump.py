@@ -1,6 +1,6 @@
 # Manual Route editor test helper 1 (2026-10-12): READ-ONLY. Prints paler_1's character Route takes (sc_02 sh001): every mark,
 # its authored leg fields and its beats, plus a short HASH of that content, so "Ctrl+Z restored it" is a number you can compare.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/re1_dump.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/re1_dump.py"
 import base64, hashlib, json
 from scripts.theatre_dispatch import theatre_dispatch
 

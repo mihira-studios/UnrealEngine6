@@ -561,7 +561,7 @@ Design: docs 89 (+ its "Lead rulings" block) and 89a; code `TheatreRouteCrossing
   (a pasted console block runs in ONE frame); prefer `py "<script>"` lines over multi-line Python.
 - **GenAnim gate** (the regression reference, cor `sc_02` **sh001**, take `/world/sc_02/takes/scaler_1/genAnim_9d16accf`):
   `.crew/RUNSHEET-2026-10-12.md` block 1 with `Theatre.GenAnim.Bake.LegacyRange 1` before the Bake line, then
-  `py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py"`. The per-step root CSV must be byte-identical
+  `py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py"`. The per-step root CSV must be byte-identical
   to **md5 `5bc2920f`** (lead ACCEPTED 2026-11-04 after the doc 104 stop-decel change; replaces `a0384c7a`, which replaced `5ec6733d`). Any work that must not change GenAnim proves it here.
 - **The gate's scene no longer lives at cor sc_02** (2026-11-23: the lead cleared sc_02 and rebuilds it with one shot). The
   gate's data (old sc_02 incl. `genAnim_9d16accf` + its uassets) is archived at

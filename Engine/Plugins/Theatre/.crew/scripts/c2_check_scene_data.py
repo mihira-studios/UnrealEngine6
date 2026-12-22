@@ -2,7 +2,7 @@
 stamps of this machine's scene / shot uassets, side by side. Read-only.
 
 In the editor console (the sequence's name is MVL_SCOPE's, e.g. sc_02):
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/c2_check_scene_data.py" C:/projects/cor/publish/sequences/sc_02
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/c2_check_scene_data.py" C:/projects/cor/publish/sequences/sc_02
 Outside the editor the uasset half is skipped.
 """
 from __future__ import annotations

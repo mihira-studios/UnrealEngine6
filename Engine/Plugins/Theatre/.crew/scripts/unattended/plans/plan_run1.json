@@ -35,7 +35,7 @@
     ]},
     {"wait_log": "=== GenAnim\\.Bake END", "timeout_s": 2400},
     {"sleep_s": 5},
-    {"cmd": "py \"C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py\""},
+    {"cmd": "py \"C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py\""},
     {"sleep_s": 10},
     {"cmd": "Theatre.Shot.Load sh003"},
     {"wait_shot": "sh003", "settle_s": 30, "timeout_s": 900},

@@ -7,7 +7,7 @@ import math
 import os
 import sys
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import test_target as tt  # noqa: E402
 
 from theatre_py.python.querylib.list_route_takes import list_route_takes  # noqa: E402

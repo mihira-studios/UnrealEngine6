@@ -61,7 +61,7 @@
       "sleep_s": 5
     },
     {
-      "cmd": "py \"C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py\""
+      "cmd": "py \"C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py\""
     },
     {
       "cmd": "Theatre.Shot.Load sh003"
@@ -92,10 +92,10 @@
       ]
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_1_setup.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_1_setup.py"
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_no_console_bake.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_no_console_bake.py"
     },
     {
       "sleep_s": 5
@@ -122,13 +122,13 @@
       "sleep_s": 8
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_2_row.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_2_row.py"
     },
     {
       "sleep_s": 15
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_2_row.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_2_row.py"
     },
     {
       "sleep_s": 15
@@ -140,7 +140,7 @@
       "sleep_s": 5
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_3_check_rows.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_3_check_rows.py"
     },
     {
       "sleep_s": 3
@@ -156,7 +156,7 @@
       "sleep_s": 12
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_states.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_states.py"
     },
     {
       "cmd": "Theatre.Blocking.Record"
@@ -169,10 +169,10 @@
       "sleep_s": 12
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_states.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_states.py"
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_5_check_bakes.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_5_check_bakes.py"
     },
     {
       "timeout_s": 1800,
@@ -182,7 +182,7 @@
       "sleep_s": 5
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_6_final.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_6_final.py"
     },
     {
       "cmd": "Theatre.Blocking.Play"
@@ -195,7 +195,7 @@
       "sleep_s": 12
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_states.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_states.py"
     },
     {
       "cmd": "Theatre.Route.Row.Dump"
@@ -234,7 +234,7 @@
       "sleep_s": 6
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_states.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_states.py"
     },
     {
       "cmd": "Theatre.Route.Row.Leader.Change paler_1"
@@ -255,7 +255,7 @@
       "sleep_s": 4
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_states.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_states.py"
     },
     {
       "cmd": "Theatre.Route.Row.Delete 1"
@@ -270,7 +270,7 @@
       "sleep_s": 4
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_states.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/e2e_states.py"
     },
     {
       "sleep_s": 3

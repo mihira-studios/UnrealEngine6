@@ -3,7 +3,7 @@ applied to multiple buildings and if that would give the user an idea of what's 
 
 Run in the Theatre editor with cor sc_02 open (Set Design), unattended via plan_ghost_look.json:
 
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ghost_look_spike/ghost_look_spike.py"
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ghost_look_spike/ghost_look_spike.py"
 
 The line returns at once; the spike runs on Slate ticks and ends with "GHOSTSPIKE DONE". Writes PNGs + result.json next
 to this file. Looks are switched ONLY through the console variable Theatre.Ghost.Look (0 off, 1 A, 2 B, 3 C), which the

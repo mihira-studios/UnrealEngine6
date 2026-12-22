@@ -5,7 +5,7 @@
     {"settle_s": 45, "timeout_s": 900, "wait_stage": true},
     {"wait_log_ever": "mounted mode switch overlay", "timeout_s": 600},
     {"sleep_s": 5},
-    {"cmd": "py \"C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/envproposal_spike.py\" noswitch"},
+    {"cmd": "py \"C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/envproposal_spike.py\" noswitch"},
     {"wait_log": "ENVSPIKE VERDICT (GO|NO-GO|INCOMPLETE)", "timeout_s": 900},
     {"sleep_s": 3}
   ]

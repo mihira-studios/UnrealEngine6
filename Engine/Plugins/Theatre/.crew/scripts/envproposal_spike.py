@@ -2,7 +2,7 @@
 
 Run in the Theatre editor, Set Design, on a scene that has a stage (format 3, writable, at least one shot):
 
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/envproposal_spike.py"
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/envproposal_spike.py"
 
 Optional argument `noswitch` skips check 5 (the Set -> Shot -> Set Design round trip; see "Check 5 writes" below).
 

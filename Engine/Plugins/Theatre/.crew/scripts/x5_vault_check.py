@@ -1,6 +1,6 @@
 # X5 (doc 89a, slice X5): check the traversal bake started by x5_vault_bake.py. Read-only (the preview is read-only too).
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/x5_vault_check.py" mantle
-#                py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/x5_vault_check.py" vault
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/x5_vault_check.py" mantle
+#                py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/x5_vault_check.py" vault
 # Checks: BEGIN / END OK, root determinism 0 (<= 0.001 cm), READBACK PASS, the take FRESH + active + complete, the record's traversal
 # row (source auto for the mantle / stored for the vault, clip, measured hand-off / hand-back), hand-off within ONE frame of the
 # preview's take-off time, hand-back within one frame of the preview's landing time, and where it ends: ON the top (mantle - the
@@ -8,7 +8,7 @@
 # "yes, treat landing as arrival"), at rest on the landing, no further from the mark than the reported distance) / PAST the box
 # (vault - the hand-back beyond the far face).
 import sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, re, x5_lib  # noqa: E401
 importlib.reload(x5_lib)
 from x5_lib import *  # noqa: F401,F403

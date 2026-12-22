@@ -1,7 +1,7 @@
 """Compute the kit guns' grip + foregrip from Lyra's own data (lyra_gun_dump.json) and write them onto the kit items (doc 108).
 
 Run with any Python that has pxr (no editor needed):
-    C:/Python/Python313/python.exe "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/upperbody/author_gun_kit.py" [write]
+    C:/Python/Python313/python.exe "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/upperbody/author_gun_kit.py" [write]
 Without `write` it prints the values and the checks only.
 
 The chain, per gun (all from the dump; nothing hand-fitted):
@@ -27,7 +27,7 @@ from pxr import Gf, Sdf, Usd, UsdGeom
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DUMP = os.path.join(HERE, "lyra_gun_dump.json")
-KIT = "C:/dev/UnrealEngine/Engine/Plugins/Theatre/Content/BlockoutKit"
+KIT = "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/Content/BlockoutKit"
 ATTACH = Gf.Quatd(0.7071067811865476, Gf.Vec3d(0.0, 0.0, -0.7071067811865476))   # WID_*: -90 yaw at weapon_r
 # UE's actual bone frame -> the Python hold code's bone basis (animlib._route_holds.grip_from_ue / _joint_to_bone): a 90 deg turn
 # about the bone's X. MEASURED 2026-11-11, not assumed: the same hip pose (MM_Rifle_Idle_Hipfire) in Lyra's clip vs Theatre's

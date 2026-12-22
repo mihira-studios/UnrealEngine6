@@ -1,5 +1,5 @@
 # Every Camera prim on the open stage vs the actor/component Unreal generated for it, plus every CineCameraActor in the world.
-#   py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/probe_cameras.py"
+#   py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/probe_cameras.py"
 import os
 
 import unreal

@@ -53,7 +53,7 @@
       ]
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/g5h6_setup.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/g5h6_setup.py"
     },
     {
       "wait_log": "G5H6 SETUP DONE",
@@ -92,7 +92,7 @@
       "sleep_s": 8
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/g5h6_drive.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/g5h6_drive.py"
     },
     {
       "wait_log": "G5H6 DRIVE DONE",
@@ -102,7 +102,7 @@
       "sleep_s": 12
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
     },
     {
       "sleep_s": 4
@@ -114,7 +114,7 @@
       "sleep_s": 8
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
     },
     {
       "sleep_s": 4
@@ -126,7 +126,7 @@
       "sleep_s": 8
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
     },
     {
       "sleep_s": 4
@@ -148,13 +148,13 @@
       "sleep_s": 10
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
     },
     {
       "sleep_s": 4
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/g5h6_verify.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/g5h6_verify.py"
     },
     {
       "wait_log": "G5H6 VERIFY DONE",

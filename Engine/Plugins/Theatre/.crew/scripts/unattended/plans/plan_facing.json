@@ -53,7 +53,7 @@
       ]
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/pair_agent_recipe.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/pair_agent_recipe.py"
     },
     {
       "sleep_s": 5
@@ -71,7 +71,7 @@
       "sleep_s": 15
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
     },
     {
       "sleep_s": 4
@@ -83,7 +83,7 @@
       "sleep_s": 15
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
     },
     {
       "sleep_s": 4
@@ -95,7 +95,7 @@
       "sleep_s": 15
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
     },
     {
       "sleep_s": 4
@@ -117,7 +117,7 @@
       "sleep_s": 12
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/fight_batch_check.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/fight_batch_check.py"
     },
     {
       "cmd": "Theatre.Blocking.Tab trailer_1"
@@ -126,7 +126,7 @@
       "sleep_s": 15
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
     },
     {
       "sleep_s": 4
@@ -180,7 +180,7 @@
       "sleep_s": 5
     },
     {
-      "cmd": "py \"C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py\""
+      "cmd": "py \"C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py\""
     },
     {
       "sleep_s": 8

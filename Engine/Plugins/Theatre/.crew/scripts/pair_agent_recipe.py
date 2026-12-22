@@ -3,7 +3,7 @@
 # order, with no LLM - the way ba4_two_char.py drives the two-character proposal.
 #
 # Run with cor sc_02 <test_target.SHOT> ENTERED (editor; the solve previews need it):
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/pair_agent_recipe.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/pair_agent_recipe.py"
 #
 # Sentence: "paler_1 walks to Bro_1 and punches him in the face" (victim scaler_1 instead if Bro_1 already holds a takedown).
 # Writes NOTHING to disk: every call goes through theatre_dispatch_agent (the /exec entry) and is checked against
@@ -23,13 +23,13 @@ import sys
 
 from scripts.theatre_dispatch import REFUSED_PREFIX, theatre_dispatch_agent
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import test_target as _tt  # noqa: E402
 
 importlib.reload(_tt)
 S, SH = _tt.STAGE, _tt.SHOT
 
-TOOLS_JSON = "C:/dev/UnrealEngine/Engine/Plugins/Theatre/Content/Python/scripts/theatre_tools.json"
+TOOLS_JSON = "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/Content/Python/scripts/theatre_tools.json"
 ALLOWED_SCOPES = ("read", "proposal")
 WALK_CM_S = 150.0        # the recipe's planning guess for a natural walk (an ESTIMATE, said so in the output)
 MARGIN_S = 0.5

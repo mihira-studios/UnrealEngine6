@@ -1,5 +1,5 @@
 # Step 1 of 6 - stage the Lyra source clips so the editor can load them (doc 108 stream A).
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_01_stage_lyra_source.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_01_stage_lyra_source.py"
 #
 # Lyra's clips reference Lyra's own skeleton by package path (/Game/Characters/Heroes/Mannequin/Meshes/SK_Mannequin), so the files
 # only load when they sit at that SAME path inside a project's Content. This copies the 88 needed .uasset files from
@@ -16,7 +16,7 @@ import re
 import shutil
 import sys
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra")
 import importlib  # noqa: E402
 
 import lyra_lib as L  # noqa: E402

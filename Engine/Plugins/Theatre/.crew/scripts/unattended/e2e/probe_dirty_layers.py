@@ -1,6 +1,6 @@
 # Lists every USD layer with unsaved changes in the running editor. Run once, press Play (let it freeze / finish), run again:
 # a layer that turns dirty from playback alone means something authored into USD during Play.
-#   py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/probe_dirty_layers.py"
+#   py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/probe_dirty_layers.py"
 import unreal
 from pxr import Sdf
 

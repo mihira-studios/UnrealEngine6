@@ -1,6 +1,6 @@
 """pytest for rename_misnamed_takes.py - the pure half only (names, discovery, reference finding, USD-side apply).
 
-Run:  python -m pytest -q "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/test_rename_misnamed_takes.py"
+Run:  python -m pytest -q "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/test_rename_misnamed_takes.py"
 Uses the REAL fixed parser from theatre_py (C:/dev/python on sys.path) and a temp tree - never the cor tree.
 """
 from __future__ import annotations

@@ -1,6 +1,6 @@
 # After dragging a STATIC prim in the viewport: prints what the drag wrote on the edit target (expected: translate / orient /
 # scale, no xformOp:transform). Select the dragged actor, then:
-#   py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/check_drag_trs.py"
+#   py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/check_drag_trs.py"
 import unreal
 from pxr import UsdGeom
 

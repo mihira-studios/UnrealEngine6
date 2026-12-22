@@ -3,7 +3,7 @@
 Run in Theatre.exe with cor sc_02 open in Set Design, unattended via plan_dressing_e2e.json (run_plan.ps1 -EnvFile with the
 sandbox block: registration goes ONLY to the sandbox registrar, labelled sandbox plumbing):
 
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/dressing_e2e.py"
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/dressing_e2e.py"
 
 Returns at once; runs on Slate post-tick callbacks and ends with "DRESSINGE2E DONE". Drives ONLY console commands and
 in-process Python (no keyboard / mouse input). Writes dressing_e2e_result.json + PNGs next to this file.

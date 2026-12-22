@@ -4,9 +4,9 @@ Plans, prints the plan, then calls publish_scene_drafts, which shows the Yes / N
 A draft whose name already has a version here with other geometry reads "needs a choice": add <asset>=use (the
 existing version replaces the draft) or <asset>=publish (the draft becomes the next number).
 
-  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/scene_drafts_check.py" "<scene usda path>" plan
-  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/scene_drafts_check.py" "<scene usda path>"
-  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/scene_drafts_check.py" "<scene usda path>" suv_fullsize_yfwd=use plan
+  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/scene_drafts_check.py" "<scene usda path>" plan
+  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/scene_drafts_check.py" "<scene usda path>"
+  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/scene_drafts_check.py" "<scene usda path>" suv_fullsize_yfwd=use plan
 """
 import json
 import sys

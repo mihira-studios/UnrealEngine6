@@ -1,5 +1,5 @@
 # M5 camera takes (doc 87), live check on the TEST SHOT (test_target.py: cor sc_02 sh002). Enter that shot first.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/m5_take_toggle.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/m5_take_toggle.py"
 # Needs the Theatre module rebuilt with UTheatreCameraTakeLibrary::SetCameraTakeActive / GetCurrentShotContextRefusal.
 #
 # 1. prints querylib.get_shot_layer_context
@@ -16,7 +16,7 @@ import base64, json, sys, importlib  # noqa: E401
 import unreal
 from scripts.theatre_dispatch import theatre_dispatch
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import test_target  # noqa: E402
 importlib.reload(test_target)
 from theatre_py.python.utils import ue_bridge  # noqa: E402

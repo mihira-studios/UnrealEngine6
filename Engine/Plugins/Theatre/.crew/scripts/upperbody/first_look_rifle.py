@@ -4,9 +4,9 @@ STOPGAP, NOT PRODUCT: nothing in Theatre can mark a prop as a weapon yet, and th
 script does both for ONE test, so the lead can see the result before that UI exists. It never bakes, records or accepts.
 
 Run in the editor console, with the shot ENTERED (Shot Design / choreoGRAPH open on it):
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/upperbody/first_look_rifle.py" <seq> <shot> <character> <prop> [weapon] [reset]
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/upperbody/first_look_rifle.py" <seq> <shot> <character> <prop> [weapon] [reset]
 e.g.
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/upperbody/first_look_rifle.py" sc_05 sh001 hero_1 rifle_1
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/upperbody/first_look_rifle.py" sc_05 sh001 hero_1 rifle_1
 
   character / prop  the prim NAMES under /world/<seq>/chr and /world/<seq>/prp (their active Route takes are used)
   weapon            rifle (default) | pistol | shotgun

@@ -1,11 +1,11 @@
 # Doc 95 C4a - the VICTIM bake (2026-10-25). Makes (or reuses) this script's one-mark victim take on paler_1:
 #     m001 (START) = [idle 3 s, paired victim takedown from behind, standing]
 # and starts its Route bake with verify. Check it when "=== Route.Bake END" is in the log: c4a_victim_check.py.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/c4a_victim_bake.py"
-#                py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/c4a_victim_bake.py" new     (always a fresh take)
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/c4a_victim_bake.py"
+#                py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/c4a_victim_bake.py" new     (always a fresh take)
 # Shot: test_target.SHOT (enter it first). Writes the route file (the new take) and, through the bake, the artifact, the records, the lay.
 import sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, rb_lib  # noqa: E401
 importlib.reload(rb_lib)
 from rb_lib import *  # noqa: F401,F403

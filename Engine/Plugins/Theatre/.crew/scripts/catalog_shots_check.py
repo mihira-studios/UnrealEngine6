@@ -1,7 +1,7 @@
 # Doc 136 section 5, live check helper (2026-11-26): what the OPEN scene's USD holds for its shots after "create the
 # scene's shots from the script" - per shot in playlist order: frames (start..end, count), Theatre's permanent shot id
 # and the catalog uuid (theatre:shot:catalogId) in its sidecar record. Read-only.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/catalog_shots_check.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/catalog_shots_check.py"
 import base64, json, os  # noqa: E401
 
 import unreal

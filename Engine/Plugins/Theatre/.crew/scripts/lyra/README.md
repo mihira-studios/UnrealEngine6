@@ -24,22 +24,22 @@ Lyra's clips are bound to Lyra's skeleton by package path `/Game/Characters/Hero
 
 ## Lead's run order (each one line in the editor console; options go after the path)
 
-1. `py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_01_stage_lyra_source.py"`
+1. `py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_01_stage_lyra_source.py"`
    success: `=== lyra_01_stage_lyra_source: PASS`, "copied 88 file(s)", "asset registry sees 88 assets". Skips what is already staged.
-2. `py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_02_make_retargeter.py"`
+2. `py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_02_make_retargeter.py"`
    success: PASS, op list, a target-chain -> source-chain table, "copied pose ... UE5 / UEFN". Creates `RTG_UE5_to_UEFN_Mannequin` in
    `UE5_Mannequins/Rigs/`. Look at the table: expected WARN = `Head` (and maybe toes) unmapped. Rebuild: add `force`.
-3. `py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_03_batch_retarget.py"`
+3. `py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_03_batch_retarget.py"`
    success: PASS, a source table marking which clips are ADDITIVE, "results checked: skeleton mismatches 0, length mismatches 0",
    each `AO_...: 15 samples, 15 pointing into .../Animations/Lyra`, "no result depends on /Game". Shows a progress dialog. 35 clips/AOs + 45
    pose sequences = 80 assets in `.../UEFN_Mannequin/Animations/Lyra/` (flat, names unchanged). Re-run on a complete set only verifies;
    a partial set needs `force`. `twins` adds the 5 `_Additive` twins.
-4. `py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_04_drift_check.py"`
+4. `py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_04_drift_check.py"`
    success: PASS, one line per clip (`MM_Rifle_Fire`, `MM_Rifle_Idle_Hipfire`): hand_l / hand_r / hand-gap max+mean in cm, all < 1.0.
    `all` checks every clip; a clip name checks that one. Writes `lyra_drift_result.json`.
-5. `py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_05_verify_proposal.py"`
+5. `py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_05_verify_proposal.py"`
    success: PASS, a per-clip table (additive? root travel cm, length) and `beat_clips_proposal.verified.json`.
-6. `py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_06_cleanup_stage.py"`
+6. `py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_06_cleanup_stage.py"`
    success: PASS, "staged Lyra copy and drift scratch removed; results ... stand alone". Refuses if a result still depends on `/Game`.
    Run only after 3-5 are accepted (it removes their inputs; re-staging is step 1 again).
 

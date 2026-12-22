@@ -1,5 +1,5 @@
 # Step 2 of 6 - create the IK Retargeter RTG_UE5_to_UEFN_Mannequin (doc 108 stream A).
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_02_make_retargeter.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_02_make_retargeter.py"
 #   Rebuild from scratch:  py "...lyra_02_make_retargeter.py" force
 #
 # Source IK rig = IK_UE5_Mannequin_Retarget (our UE5 Manny rig), target = IK_UEFN_Mannequin. Written to
@@ -13,7 +13,7 @@
 # Idempotent: if the asset exists it is only re-checked (and the chain table printed); `force` deletes and rebuilds it.
 import sys
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra")
 import importlib  # noqa: E402
 
 import lyra_lib as L  # noqa: E402

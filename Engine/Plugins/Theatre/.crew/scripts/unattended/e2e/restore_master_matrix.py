@@ -1,7 +1,7 @@
 # Main agent 2026-11-04: the first build of the TRS drag rewrote cor sc_02 block_211 in MASTER as translate / orient / scale,
 # but block_211 is in the scene manifest (sh002 holds its own per-shot matrix, carried by the sh002 clip), so master must keep
 # the matrix op or the scene view drops sh002's placement. Puts the SAME pose back as a single xformOp:transform in master.
-# In the open editor:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/restore_master_matrix.py"
+# In the open editor:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/restore_master_matrix.py"
 from pxr import Gf, Sdf
 
 MASTER = "C:/projects/cor/publish/sequences/sc_02/master/sc_02_master.usda"

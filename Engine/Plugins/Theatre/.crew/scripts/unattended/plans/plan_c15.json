@@ -53,7 +53,7 @@
    ]
   },
   {
-   "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_setup.py"
+   "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_setup.py"
   },
   {
    "wait_log": "C15 SETUP DONE",
@@ -69,7 +69,7 @@
    "sleep_s": 25
   },
   {
-   "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_t1s.py"
+   "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_t1s.py"
   },
   {
    "cmd": "Theatre.Blocking.Record"
@@ -79,20 +79,20 @@
    "timeout_s": 2400
   },
   {
-   "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_t1e.py"
+   "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_t1e.py"
   },
   {
    "sleep_s": 10
   },
   {
-   "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_v1.py"
+   "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_v1.py"
   },
   {
    "wait_log": "C15 VERIFY r1 DONE",
    "timeout_s": 300
   },
   {
-   "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_edit.py"
+   "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_edit.py"
   },
   {
    "wait_log": "C15 EDIT DONE",
@@ -102,7 +102,7 @@
    "sleep_s": 10
   },
   {
-   "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_t2s.py"
+   "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_t2s.py"
   },
   {
    "cmd": "Theatre.Blocking.Record"
@@ -112,13 +112,13 @@
    "timeout_s": 2400
   },
   {
-   "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_t2e.py"
+   "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_t2e.py"
   },
   {
    "sleep_s": 10
   },
   {
-   "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_v2.py"
+   "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c15_v2.py"
   },
   {
    "wait_log": "C15 VERIFY r2 DONE",

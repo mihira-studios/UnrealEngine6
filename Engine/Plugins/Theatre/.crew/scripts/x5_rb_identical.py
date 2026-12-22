@@ -1,7 +1,7 @@
 # X5 regression (doc 89a 3.6): a Route take with NO traversal must bake identically before and after X5. Read-only.
 #   1. (already on disk if rb_playback_bake.py ran before this build) the pre-X5 CSV of the beat-playback take;
 #   2. run rb_playback_bake.py on the X5 build and wait for "=== Route.Bake END";
-#   3. UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/x5_rb_identical.py"
+#   3. UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/x5_rb_identical.py"
 #
 # WHICH TAKE A CSV BELONGS TO comes from the editor logs (Saved/Logs/TheatreEditor*.log, the current log and its backups): every bake
 # logs "=== Route.Bake BEGIN <take path> |" and then "per-step trajectory csv -> .../bake-<stamp>.csv". The CSV itself carries no take

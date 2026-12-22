@@ -1,9 +1,9 @@
 # Doc 95 C4b - check the ATTACKER bake started by c4b_attacker_bake.py (after "=== Route.Bake END" is in the log).
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/c4b_attacker_check.py" /world/sc_02/chr/<attacker>
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/c4b_attacker_check.py" /world/sc_02/chr/<attacker>
 # Doc 95 C4b test: "the two clips start on the same step (log both). Correction under 2 cm on a clean run." Also: the attacker reads
 # FRESH (the projection's ;pair= recompute), and the record's victim numbers equal the victim record's.
 import sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, rb_lib  # noqa: E401
 importlib.reload(rb_lib)
 from rb_lib import *  # noqa: F401,F403

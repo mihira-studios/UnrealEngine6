@@ -1,5 +1,5 @@
 # X1 (montage player lift, 2026-10-13): compares the newest spike CSVs with the pre-lift references. Read-only.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/x1_spike_md5.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/x1_spike_md5.py"
 # References = md5 of the per-step CSVs the passing pre-lift runs wrote (identical across two launches on 2026-10-12):
 #   climb  (RUNSHEET 2026-10-12 block 3a, run A)             1dec78cd  montagespike-live-warped-climb_walk_approach-dual-A-*.csv
 #   get-up (RUNSHEET 2026-10-12 block 5, G1)                 f96095f2  ragdollspike-probe-manual-*.csv (the newest, ~136 KB)

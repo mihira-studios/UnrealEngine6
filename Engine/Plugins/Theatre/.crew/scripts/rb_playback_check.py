@@ -1,8 +1,8 @@
 # Route bake test 2b (2026-10-12; arrival rule + stop-creep checks added 2026-10-13): check the beat-playback bake started by
 # rb_playback_bake.py. Read-only.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/rb_playback_check.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/rb_playback_check.py"
 import sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, rb_lib
 importlib.reload(rb_lib)
 from rb_lib import *

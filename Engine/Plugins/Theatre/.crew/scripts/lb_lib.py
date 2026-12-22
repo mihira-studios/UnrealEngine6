@@ -3,14 +3,14 @@
 import json
 import sys
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib  # noqa: E402
 import rb_lib  # noqa: E402
 
 importlib.reload(rb_lib)
 from rb_lib import *  # noqa: E402,F401,F403
 
-CLIPS_JSON = "C:/dev/UnrealEngine/Engine/Plugins/Theatre/Content/Direction/beat_clips.json"
+CLIPS_JSON = "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/Content/Direction/beat_clips.json"
 SIGNATURE = [[], ["lookAround"], []]
 
 

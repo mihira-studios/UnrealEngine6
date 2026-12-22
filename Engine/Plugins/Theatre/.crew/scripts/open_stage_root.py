@@ -4,7 +4,7 @@ Theatre's own Open (FTheatreEditorModule::OpenFile) only opens {RootPath}/{MVL_P
 and Theatre.exe has no USD Stage editor, so a scratch copy such as C:/scratch/a0/sc_02 cannot be opened from the UI.
 
 Usage, in the editor console:
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/open_stage_root.py" C:/scratch/a0/sc_02/sc_02_scene.usda
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/open_stage_root.py" C:/scratch/a0/sc_02/sc_02_scene.usda
 
 This calls AUsdStageActor::SetRootLayer directly - the same thing the USD Stage editor's File > Open does - so it skips
 FTheatreOpenUsdStage's extras (stale-shot-sublayer strip, set_edit_target, default light rig). The scene-format guard

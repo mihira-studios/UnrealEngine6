@@ -1,5 +1,5 @@
 # Run-up groundwork (2026-10-13): the "out of date when the bake code changes" check. Read-only (lists, never writes).
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ru_staleness.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ru_staleness.py"
 # Run it TWICE: once after the CVar block and BEFORE any bake ("before"), once after the Route bake ("after"). It decides which by
 # whether this log already holds a Route.Bake BEGIN for the beat-playback take on paler_1 (the take rb_playback_bake.py bakes).
 #
@@ -9,7 +9,7 @@
 # Expected AFTER the Route bake: that Route.Bake BEGIN said "state SOLVER_DRIFT" with the same "out of date" line under it; the take
 #   now reads FRESH. Run the CVar block first: a CVar that differs from the bake's shows as "solver settings changed", not code.
 import sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, re, time, rb_lib
 importlib.reload(rb_lib)
 from rb_lib import console, find_take, log_lines, verdict, S, SH

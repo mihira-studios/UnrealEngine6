@@ -3,6 +3,6 @@
 import os
 
 if os.environ.get("AGENT_DRIVER_PLAN"):
-    _path = "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/agent_driver.py"
+    _path = "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/agent_driver.py"
     with open(_path, "r", encoding="utf-8") as _f:
         exec(compile(_f.read(), _path, "exec"), {"__name__": "agent_driver", "__file__": _path})

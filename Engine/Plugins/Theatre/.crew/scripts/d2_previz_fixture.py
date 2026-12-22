@@ -1,7 +1,7 @@
 """Build a throwaway previz test sequence for slices D2 / D3 (run sheet RUNSHEET-2026-11-20-previz.md).
 
 Run OUTSIDE the editor with Python 3.13 (it has pxr), editor open or closed:
-    C:\\Python\\Python313\\python C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/d2_previz_fixture.py [root] [--fresh]
+    C:\\Python\\Python313\\python C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/d2_previz_fixture.py [root] [--fresh]
     ... d2_previz_fixture.py [root] --check      print what the editor's check will say (querylib.check_previz_pins)
 
 Default root C:/scratch/d2_previz. Writes ONLY under that root (refuses a root under C:/projects or on T:). Layout:
@@ -21,7 +21,7 @@ import sys
 
 ROOT_DEFAULT = "C:/scratch/d2_previz"
 PROJ, SEQ = "cor", "pv_01"
-KIT = "C:/dev/UnrealEngine/Engine/Plugins/Theatre/Content/BlockoutKit"
+KIT = "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/Content/BlockoutKit"
 sys.path.insert(0, "C:/dev/python")
 
 

@@ -75,7 +75,7 @@
       "sleep_s": 3
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
     },
     {
       "sleep_s": 4
@@ -87,7 +87,7 @@
       "sleep_s": 12
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
     },
     {
       "sleep_s": 4
@@ -99,7 +99,7 @@
       "sleep_s": 12
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
     },
     {
       "sleep_s": 4
@@ -120,7 +120,7 @@
       "sleep_s": 12
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
     },
     {
       "sleep_s": 4
@@ -132,7 +132,7 @@
       "sleep_s": 10
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
     },
     {
       "sleep_s": 5

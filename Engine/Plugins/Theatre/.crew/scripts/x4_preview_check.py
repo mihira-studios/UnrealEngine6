@@ -1,6 +1,6 @@
 # X4 (doc 89a + doc 89 lead rulings 2026-10-13) - traversal planning + preview check. Run in the UE editor with cor sc_02
 # <test_target.SHOT> entered:
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/x4_preview_check.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/x4_preview_check.py"
 #
 # Writes at most TWO route files (Route takes on /world/sc_02/chr/paler_1, reused on later runs, never stacked):
 #   VAULT  : START -> a pass-through mark on /world/sc_02/prp/dirtester_1 (stored "Pass by: vault", pinned) -> GOAL past the box.
@@ -15,7 +15,7 @@ import base64, json, sys, importlib as _il  # noqa: E401
 import unreal
 from scripts.theatre_dispatch import theatre_dispatch
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import test_target as _tt  # noqa: E402
 _il.reload(_tt)
 import theatre_py.python.utils.ue_bridge as _ueb  # noqa: E402

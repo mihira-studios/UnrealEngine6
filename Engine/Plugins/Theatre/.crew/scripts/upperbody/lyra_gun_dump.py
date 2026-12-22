@@ -1,7 +1,7 @@
 """READ-ONLY dump of everything Lyra knows about holding its guns, for the Theatre kit guns' grip + foregrip (doc 108, 2026-11-10).
 
 Run ONCE, in the LYRA project's editor (C:/Unreal Projects/LyraStarterGame), Output Log -> Python:
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/upperbody/lyra_gun_dump.py"
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/upperbody/lyra_gun_dump.py"
 It changes nothing in Lyra. It writes one JSON next to itself (lyra_gun_dump.json); the main agent converts it offline into the
 kit items' theatre:hold:grip / theatre:hold:foregrip (with the axis + unit conversion and sanity checks) - no Theatre editor needed.
 

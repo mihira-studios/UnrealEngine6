@@ -5,7 +5,7 @@
     {"settle_s": 45, "timeout_s": 900, "wait_stage": true},
     {"wait_log_ever": "mounted mode switch overlay", "timeout_s": 600},
     {"sleep_s": 5},
-    {"cmd": "py \"C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ghost_look_spike/ghost_look_spike.py\""},
+    {"cmd": "py \"C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ghost_look_spike/ghost_look_spike.py\""},
     {"wait_log": "GHOSTSPIKE DONE", "timeout_s": 1500},
     {"sleep_s": 3},
     {"cmd": "Automation RunTests Theatre.AgentChat+Theatre.AssetLibrary+Theatre.SiteRoot+Theatre.SessionLayer+Theatre.TransientAssetCache"},

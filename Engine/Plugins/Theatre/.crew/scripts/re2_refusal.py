@@ -2,7 +2,7 @@
 # has no hold_seconds, so set_route_mark(hold_seconds=...) on a character mark is refused by the atomic. This goes through
 # animlib.apply_manual_route_edit exactly as the tray does (minus the undo step), prints the message the tray will show, and
 # proves nothing changed (the content hash is the same before and after). WRITES NOTHING.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/re2_refusal.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/re2_refusal.py"
 # The same refusal through the TRAY (toast + inline message + log line), with a take selected:
 #   Theatre.Route.ManualEdit animlib.set_route_mark {'mark_name':'m002','hold_seconds':2}
 import base64, hashlib, json

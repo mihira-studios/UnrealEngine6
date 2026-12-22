@@ -15,7 +15,7 @@
       "sleep_s": 3
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/Content/Python/scripts/tools/measure_gait_profile_remeasure.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/Content/Python/scripts/tools/measure_gait_profile_remeasure.py"
     },
     {
       "wait_log_ever": "\\[GaitRemeasure\\] DONE (ok|FAILED)",

@@ -1,7 +1,7 @@
 """Unattended sit test cleanup: remove the sitOn beat and the sit place (saved, so sh003's files lose them even if the bake saved them),
 then delete the in-memory bench prim (master is never saved)."""
 import json, os, sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import test_target as tt
 from theatre_py.python.animlib.remove_route_beat import remove_route_beat
 from theatre_py.python.stagelib.delete_place import delete_place

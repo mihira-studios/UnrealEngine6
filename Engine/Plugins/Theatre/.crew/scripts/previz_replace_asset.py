@@ -9,8 +9,8 @@ slot(s) in master to the new pivot. Nothing else is touched: every other asset, 
 
 Run with Theatre CLOSED (it edits master on disk), under the editor's USD (Python 3.13 + USD 0.26):
 
-    py -3.13 C:\\dev\\UnrealEngine\\Engine\\Plugins\\Theatre\\.crew\\scripts\\previz_replace_asset.py <new pack folder> Beam_block           # dry run
-    py -3.13 C:\\dev\\UnrealEngine\\Engine\\Plugins\\Theatre\\.crew\\scripts\\previz_replace_asset.py <new pack folder> Beam_block --apply   # do it
+    py -3.13 C:\\dev\\UnrealEngine6\\UnrealEngine6\\Engine\\Plugins\\Theatre\\.crew\\scripts\\previz_replace_asset.py <new pack folder> Beam_block           # dry run
+    py -3.13 C:\\dev\\UnrealEngine6\\UnrealEngine6\\Engine\\Plugins\\Theatre\\.crew\\scripts\\previz_replace_asset.py <new pack folder> Beam_block --apply   # do it
 
 --apply: the old published folder is MOVED (not deleted) to {root}/{proj}/interim_packs/_replaced/<asset>_<UTC>/, the
 new one is published with theatre_py's own writer (assetlib.publish_previz_pack: everything else in the pack is

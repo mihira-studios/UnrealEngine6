@@ -1,7 +1,7 @@
 # Format-3 beta blocker 1, live check (2026-11-19): a take registered from Python shows on the open timeline at once and
 # survives the editor's next save. On the TEST SHOT (test_target.py), on a cor sc_02 already upgraded to scene format 3.
 # Enter that shot first, then:
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/beta_reload_check.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/beta_reload_check.py"
 #   ... add  keep  at the end to stop after step 3 and look at the new take on the timeline (remove it by hand after).
 # Needs the Theatre build with UTheatreSceneDataLibrary::ReloadShotSceneData.
 #
@@ -16,7 +16,7 @@ import base64, json, sys, importlib  # noqa: E401
 import unreal
 from scripts.theatre_dispatch import theatre_dispatch
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import test_target  # noqa: E402
 importlib.reload(test_target)
 from theatre_py.python.utils import ue_bridge  # noqa: E402

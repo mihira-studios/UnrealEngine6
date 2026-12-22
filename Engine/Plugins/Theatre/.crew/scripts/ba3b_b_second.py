@@ -1,5 +1,5 @@
 # BA3b test B (2026-10-12): a SECOND proposal, for Reject. Run after test A was accepted (paler_1 then has a Route take):
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ba3b_b_second.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ba3b_b_second.py"
 # Writes NOTHING to disk. Then press Reject in the tray: expect nothing to change on disk and the ghosts to vanish.
 import base64, json
 from scripts.theatre_dispatch import theatre_dispatch

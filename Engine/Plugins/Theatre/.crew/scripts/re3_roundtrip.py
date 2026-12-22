@@ -3,7 +3,7 @@
 # where it started; only the take's nextSerial counter stays bumped - serials are never reused by design).
 # It proves animlib.apply_manual_route_edit returns a restorable before/after snapshot and that animlib.restore_blocking_layers
 # accepts it: changed=True both ways, content hash back to the original after the final undo.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/re3_roundtrip.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/re3_roundtrip.py"
 # Run it with the Blocking tray CLOSED (or run the console command Theatre.Route.ReloadView afterwards): it changes USD behind the tray's back.
 import base64, hashlib, json
 from scripts.theatre_dispatch import theatre_dispatch

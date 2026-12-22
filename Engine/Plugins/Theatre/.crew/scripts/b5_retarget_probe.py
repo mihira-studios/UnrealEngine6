@@ -3,7 +3,7 @@ joints + x_* extras, USD rest = Manny's rest rotations, USD bind = the character
 landing where the simulation's land? Read-only measurement; decides how the Route bake retargets converted characters.
 
     UE console, sc04 open (any shot), choreoGRAPH not needed:
-        py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/b5_retarget_probe.py" prim=/world/sc04/chr/Rudra
+        py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/b5_retarget_probe.py" prim=/world/sc04/chr/Rudra
     options: crate=<path to the character's published or pack .usdc> (default: found from the stage's payload),
              keep [look=<variant>] (default own: leave our own retarget's vault clip on the character + Manny's, in
              memory only; look=<UE variant> leaves that retargeter for the IK Retarget editor instead)
@@ -57,7 +57,7 @@ ARM_SEGS = (("upperarm_l", "lowerarm_l"), ("lowerarm_l", "hand_l"), ("upperarm_r
 LEG_SEGS = (("thigh_l", "calf_l"), ("calf_l", "foot_l"), ("thigh_r", "calf_r"), ("calf_r", "foot_r"))
 FRAME_SEGS = (("pelvis", "spine_05"), ("spine_05", "head"), ("pelvis", "thigh_l"), ("pelvis", "thigh_r"))
 B2S_CHAINS = ("LeftArm", "RightArm", "LeftLeg", "RightLeg")
-OUT = "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/out/b5_retarget_probe.json"
+OUT = "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/out/b5_retarget_probe.json"
 
 SRC, TGT = unreal.RetargetSourceOrTarget.SOURCE, unreal.RetargetSourceOrTarget.TARGET
 _report = {"notes": [], "warnings": []}

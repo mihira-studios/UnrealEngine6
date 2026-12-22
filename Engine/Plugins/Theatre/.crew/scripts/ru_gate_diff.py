@@ -1,5 +1,5 @@
 # Run-up groundwork (2026-10-13): GenAnim gate regression guard. Read-only. Run AFTER the gate bake (RUNSHEET block + LegacyRange 1).
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py"
 #
 # This work must not change GenAnim output at all, so the gate's per-step root CSV must be BYTE-IDENTICAL to the reference bake
 # (md5 5bc2920f, lead ACCEPTED 2026-11-04 after the doc 104 stop-decel change walk 800 / run+sprint 1660; replaces a0384c7a, the
@@ -13,7 +13,7 @@ import unreal
 TAKE = "/world/sc_02/takes/scaler_1/genAnim_9d16accf"
 REF_MD5 = "5bc2920f"
 REFS = [
-    "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/runup_gate_reference_5bc2920f.csv",
+    "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/runup_gate_reference_5bc2920f.csv",
 ]
 ok = True
 

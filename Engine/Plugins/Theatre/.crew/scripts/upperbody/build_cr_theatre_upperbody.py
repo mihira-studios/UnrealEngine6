@@ -2,7 +2,7 @@
 
 Run in the Unreal editor console, ONE line:
 
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/upperbody/build_cr_theatre_upperbody.py"
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/upperbody/build_cr_theatre_upperbody.py"
 
 Optional:  --force   rebuild even if the asset was edited by hand since the last build
                      (the hand edits are thrown away).

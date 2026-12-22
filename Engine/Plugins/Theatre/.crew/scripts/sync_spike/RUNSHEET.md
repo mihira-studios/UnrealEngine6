@@ -17,7 +17,7 @@ Changes from doc 114 section 8:
 ```powershell
 # ===== 8.0 BOTH machines, once: install the script (on B copy smb_race.py across first, then run lines 1 and 3 only)
 New-Item -ItemType Directory -Force -Path "C:\theatre_sync_spike" | Out-Null
-Copy-Item -Force "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\scripts\sync_spike\smb_race.py" "C:\theatre_sync_spike\smb_race.py"
+Copy-Item -Force "C:\dev\UnrealEngine6\UnrealEngine6\Engine\Plugins\Theatre\.crew\scripts\sync_spike\smb_race.py" "C:\theatre_sync_spike\smb_race.py"
 & "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" --version
 
 # ===== 8.1 Machine A, ADMIN PowerShell, once: open the coordinator port
@@ -78,8 +78,8 @@ Disable-NetAdapter -Name "Ethernet" -Confirm:$false; Start-Sleep -Seconds 30; En
 
 # ===== 8.9 Machine A: read the verdict, copy results into the repo
 & "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" report --root "T:\_theatre_sync_spike" --run RUN1
-New-Item -ItemType Directory -Force -Path "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\spikes\114\RUN1" | Out-Null
-Copy-Item -Force "T:\_theatre_sync_spike\RUN1\summary.json","T:\_theatre_sync_spike\RUN1\env-*.json" "C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\spikes\114\RUN1\"
+New-Item -ItemType Directory -Force -Path "C:\dev\UnrealEngine6\UnrealEngine6\Engine\Plugins\Theatre\.crew\spikes\114\RUN1" | Out-Null
+Copy-Item -Force "T:\_theatre_sync_spike\RUN1\summary.json","T:\_theatre_sync_spike\RUN1\env-*.json" "C:\dev\UnrealEngine6\UnrealEngine6\Engine\Plugins\Theatre\.crew\spikes\114\RUN1\"
 # If E1 is the only INCONCLUSIVE reason, after the NAS admin confirms share CachingMode None and a single DFS folder target (and nas-settings.txt is pasted into the run dir):
 & "C:\Python\Python313\python.exe" -I "C:\theatre_sync_spike\smb_race.py" report --root "T:\_theatre_sync_spike" --run RUN1 --e1 pass --e1-note "CachingMode None, single DFS target, confirmed by <admin name> <date>"
 

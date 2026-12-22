@@ -1,6 +1,6 @@
 # choreoGRAPH agent tools, refusals (2026-10-13): a landmark MISS comes back structured (no location, candidates),
 # and a camera take is refused inside a proposal. Writes NOTHING (a refused op is never recorded).
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ba4_refusals.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ba4_refusals.py"
 import base64, json
 from scripts.theatre_dispatch import theatre_dispatch
 
@@ -12,7 +12,7 @@ def call(cmd, **kw):
 
 S = "C:/projects/cor/publish/sequences/sc_02/sc_02_scene.usda"
 import sys as _sys, importlib as _il  # noqa: E401
-_sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+_sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import test_target as _tt  # noqa: E402
 _il.reload(_tt)
 SH = _tt.SHOT  # the test shot: set it in test_target.py

@@ -1,6 +1,6 @@
 """Turn theatre_py's versioned previz layout on / off IN THIS EDITOR SESSION ONLY (no file is changed; a restart is off).
 
-Usage, in the editor console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/d2_previz_switch.py" on|off
+Usage, in the editor console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/d2_previz_switch.py" on|off
 For run sheet RUNSHEET-2026-11-20-previz.md. The shipped switch, stagelib/_wrapper_layers.PREVIZ_VERSIONED_LAYOUT_ON,
 stays False in the file.
 """

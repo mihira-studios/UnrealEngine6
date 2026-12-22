@@ -1,5 +1,5 @@
 # Captures the screen whenever the agent driver drops a request file (shots\<name>.req -> shots\<name>.png). Runs until Theatre exits.
-$sp = 'C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\scripts\unattended'
+$sp = 'C:\dev\UnrealEngine6\UnrealEngine6\Engine\Plugins\Theatre\.crew\scripts\unattended'
 $dir = Join-Path $sp 'shots'
 New-Item -ItemType Directory -Force $dir | Out-Null
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing

@@ -1,5 +1,5 @@
 # B3 neighbour-shot clip-window check (2026-10-12). UE console:
-#   py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/b3_clip_snapshot.py"
+#   py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/b3_clip_snapshot.py"
 # First run (BEFORE the extended-range bake): writes a snapshot. Second run (AFTER the bake + Exit Shot): compares and
 # prints PASS/FAIL per check. Delete the snapshot file to start over. Read-only on every USD file.
 import glob, hashlib, json, os

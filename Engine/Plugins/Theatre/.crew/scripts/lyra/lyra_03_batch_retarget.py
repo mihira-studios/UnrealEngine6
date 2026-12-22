@@ -1,5 +1,5 @@
 # Step 3 of 6 - batch retarget the Lyra rifle / action / hit-react / death clips and aim offsets onto SK_UEFN_Mannequin (doc 108 A).
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_03_batch_retarget.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_03_batch_retarget.py"
 #   Options (after the path, space separated):  force   = overwrite results that already exist (default: refuse a partial set)
 #                                               twins   = also retarget the 5 *_Additive twins (default: no - README says why)
 #
@@ -16,7 +16,7 @@
 # Not touched: the Lyra originals, anything outside the Lyra/ folder (+ the retargeter is only read).
 import sys
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra")
 import importlib  # noqa: E402
 
 import lyra_lib as L  # noqa: E402

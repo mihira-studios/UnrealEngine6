@@ -1,6 +1,6 @@
 """Slice D1 run sheet, IN THE EDITOR: what theatre_py's write guard says about the scratch copy.
 
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/sync_d1/d1_try_write.py"
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/sync_d1/d1_try_write.py"
 
 Prints sync_access's answer and the editor sequence C++ reported, then sends ONE write call through the AGENT entry
 (theatre_dispatch_agent, what /exec and MCP use): stagelib.save_root_layer on the copy's scene root. On a read-only

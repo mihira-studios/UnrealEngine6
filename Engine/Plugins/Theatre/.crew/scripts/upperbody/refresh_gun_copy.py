@@ -6,9 +6,9 @@ too. This copies ONLY the theatre:hold:* attributes from the kit item's root pri
 live layer (the stage picks it up at once), and saves that one layer. Geometry, materials and every other opinion stay frozen.
 
 Run in the editor console:
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/upperbody/refresh_gun_copy.py" <project_publish_root> <gun>
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/upperbody/refresh_gun_copy.py" <project_publish_root> <gun>
 e.g.
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/upperbody/refresh_gun_copy.py" C:/projects/cor/publish rifle
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/upperbody/refresh_gun_copy.py" C:/projects/cor/publish rifle
 Then Play / Record the holder again (the hold reads the new grip; its take reads out of date, as it should).
 """
 import sys
@@ -16,7 +16,7 @@ import sys
 import unreal
 from pxr import Sdf
 
-KIT = "C:/dev/UnrealEngine/Engine/Plugins/Theatre/Content/BlockoutKit"
+KIT = "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/Content/BlockoutKit"
 NAMES = ("theatre:hold:weapon", "theatre:hold:foregrip", "theatre:hold:gripLocation", "theatre:hold:gripForward",
          "theatre:hold:gripUp", "theatre:hold:foregripForward", "theatre:hold:foregripUp")
 

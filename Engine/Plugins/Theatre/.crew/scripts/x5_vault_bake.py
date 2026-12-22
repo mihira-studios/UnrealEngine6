@@ -1,12 +1,12 @@
 # X5 (doc 89a, slice X5): make (or reuse) a traversal take on paler_1 in cor sc_02 <test_target.SHOT> and START its Route bake with verify.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/x5_vault_bake.py" mantle
-#                py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/x5_vault_bake.py" vault
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/x5_vault_bake.py" mantle
+#                py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/x5_vault_bake.py" vault
 # mantle: START -> STOP (idle 1 s) in front of /world/sc_02/prp/dirtester_1 -> GOAL ON TOP of it, no event (automatic mantle / climb).
 # vault : START -> O on the box with a STORED pinned vault -> GOAL 300 cm past the box.
 # Writes the route file once (first run only); the bake writes the artifact, the records and the lay. One bake at a time.
 # Check it when "=== Route.Bake END" is in the log:  py ".../x5_vault_check.py" mantle|vault
 import sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, x5_lib  # noqa: E401
 importlib.reload(x5_lib)
 from x5_lib import *  # noqa: F401,F403

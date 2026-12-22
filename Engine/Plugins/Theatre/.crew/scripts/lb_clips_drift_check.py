@@ -1,7 +1,7 @@
 # Beat clip list -> Route take out of date (lead ruling 2026-10-13: editing Content/Direction/beat_clips.json makes Route takes
 # that baked a clip read out of date). Needs the build with the clip-list fingerprint AND a look-around take baked BY that build
 # (run lb_lookaround_bake.py + lb_lookaround_check.py first, on the test shot - test_target.SHOT; enter that shot).
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lb_clips_drift_check.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lb_clips_drift_check.py"
 # What it does: Theatre.Route.Take.Refresh + .List (the look-around take must NOT be out of date), then a TEMPORARY edit of
 # beat_clips.json (swaps the first two lookAround clips - the default clip changes, a real list change), Refresh + List (the take
 # must read SOLVER_DRIFT naming beat_clips.json, NOT "bake code changed"), then restores the file BYTE FOR BYTE (checked by md5)
@@ -13,7 +13,7 @@ import os
 import shutil
 import sys
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib  # noqa: E402
 
 import lb_lib  # noqa: E402
@@ -21,7 +21,7 @@ import lb_lib  # noqa: E402
 importlib.reload(lb_lib)
 from lb_lib import *  # noqa: E402,F401,F403
 
-BACKUP = "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/_beat_clips_backup.json"
+BACKUP = "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/_beat_clips_backup.json"
 
 
 def take_line(tp):

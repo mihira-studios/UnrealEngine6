@@ -1,10 +1,10 @@
 # Route bake test 2a (2026-10-12): make (or reuse) the beat-playback take on paler_1 and START its bake with verify.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/rb_playback_bake.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/rb_playback_bake.py"
 # The take: START at paler_1 -> STOP 500 cm along +X with [turn +90, idle 2 s, turn -90] -> GOAL 400 cm along +Y with a
 # face-direction turn to -X. Writes the route file once (first run only); the bake writes the artifact, the records and the lay.
 # Check it when "=== Route.Bake END" is in the log:  py ".../rb_playback_check.py"
 import sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, rb_lib
 importlib.reload(rb_lib)
 from rb_lib import *

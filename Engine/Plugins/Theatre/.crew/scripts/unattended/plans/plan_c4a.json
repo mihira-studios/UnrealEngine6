@@ -73,7 +73,7 @@
       "sleep_s": 5
     },
     {
-      "cmd": "py \"C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py\""
+      "cmd": "py \"C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py\""
     },
     {
       "cmd": "Theatre.Shot.Load sh003"
@@ -104,7 +104,7 @@
       ]
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/c4a_victim_bake.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/c4a_victim_bake.py"
     },
     {
       "wait_log": "=== Route\\.Bake (END|REFUSED)",
@@ -114,7 +114,7 @@
       "sleep_s": 8
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/c4a_victim_check.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/c4a_victim_check.py"
     },
     {
       "sleep_s": 10

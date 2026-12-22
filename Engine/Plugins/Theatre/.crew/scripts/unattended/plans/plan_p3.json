@@ -53,7 +53,7 @@
       ]
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/p3_setup.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/p3_setup.py"
     },
     {
       "wait_log": "P3 SETUP DONE",
@@ -79,7 +79,7 @@
       "sleep_s": 10
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/p3_verify.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/p3_verify.py"
     },
     {
       "wait_log": "P3 VERIFY DONE",

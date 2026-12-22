@@ -15,7 +15,7 @@ older-Theatre data it never imported) or "not refreshed": those saves exist only
 
 Pair it with `c1_enable_format3.py --revert` (theatre_py back to format 2), or the scene opens READ-ONLY as newer.
 
-    C:\\Python\\Python313\\python C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/c1_undo_format3_upgrade.py C:/projects/cor/publish/sequences/sc_02
+    C:\\Python\\Python313\\python C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/c1_undo_format3_upgrade.py C:/projects/cor/publish/sequences/sc_02
     ... same line + --apply
 """
 from __future__ import annotations

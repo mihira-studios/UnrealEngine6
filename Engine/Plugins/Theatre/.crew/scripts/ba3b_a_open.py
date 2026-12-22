@@ -1,6 +1,6 @@
 # BA3b test A (2026-10-12): open a Blocking proposal on cor sc_02 sh001 / paler_1 and propose a NEW character take with
 # 3 extra marks. Run in the UE editor with sc_02 sh001 ENTERED (Shot Design, shot open), Blocking mode open or not:
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ba3b_a_open.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ba3b_a_open.py"
 # Writes NOTHING to disk (a proposal is in-memory until the tray's Accept). Safe to re-run: replace=True restarts it.
 import base64, json
 from scripts.theatre_dispatch import theatre_dispatch

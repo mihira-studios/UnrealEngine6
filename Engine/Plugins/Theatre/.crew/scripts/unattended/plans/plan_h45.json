@@ -53,7 +53,7 @@
       ]
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/h45_setup.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/h45_setup.py"
     },
     {
       "wait_log": "H45 SETUP DONE",
@@ -79,7 +79,7 @@
       "sleep_s": 10
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/h45_edit.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/h45_edit.py"
     },
     {
       "wait_log": "H45 EDIT DONE",
@@ -99,7 +99,7 @@
       "sleep_s": 10
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/h45_verify.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/h45_verify.py"
     },
     {
       "wait_log": "H45 VERIFY DONE",

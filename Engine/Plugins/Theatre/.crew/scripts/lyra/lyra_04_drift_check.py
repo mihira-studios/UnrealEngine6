@@ -1,5 +1,5 @@
 # Step 4 of 6 - double-retarget drift check (doc 108 risk 1, stream A).
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_04_drift_check.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_04_drift_check.py"
 #   Options:  all          = every non-aim-offset clip from step 3 (slow: ~100 sample frames each, twice)
 #             <clip name>  = just that clip, e.g.  MM_Rifle_Reload   (several names allowed)
 #   Default clips: MM_Rifle_Fire and MM_Rifle_Idle_Hipfire.
@@ -21,7 +21,7 @@ import math
 import os
 import sys
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra")
 import importlib  # noqa: E402
 
 import lyra_lib as L  # noqa: E402
@@ -31,7 +31,7 @@ import unreal  # noqa: E402
 
 THRESHOLD_CM = 1.0
 HAND_L, HAND_R, HEAD = "hand_l", "hand_r", "head"
-RESULT_JSON = "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_drift_result.json"
+RESULT_JSON = "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_drift_result.json"
 
 
 def pose_at(seq, frame, opts):

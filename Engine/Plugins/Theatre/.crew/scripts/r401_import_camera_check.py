@@ -1,7 +1,7 @@
 # Theatre 4.0.1 fix 5, live check (2026-11-20): a camera brought in with animlib.import_camera_take (an agent's or a
 # script's DCC camera import) is REGISTERED at scene format 3 and shows on the open timeline at once. On the TEST SHOT
 # (test_target.py), on a cor sc_02 already upgraded to scene format 3. Enter that shot first, then:
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/r401_import_camera_check.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/r401_import_camera_check.py"
 #   ... add  keep  at the end to stop after step 2 and look at the new take on the timeline (remove it by hand after).
 #
 # 1. refuses unless the sequence is format 3 with scene data read from its sidecar and writable
@@ -16,7 +16,7 @@ import unreal
 from pxr import Gf, Sdf, Usd, UsdGeom
 from scripts.theatre_dispatch import theatre_dispatch
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import test_target  # noqa: E402
 importlib.reload(test_target)
 from theatre_py.python.utils import scene_data, scene_format, ue_bridge  # noqa: E402

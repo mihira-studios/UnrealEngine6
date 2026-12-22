@@ -1,9 +1,9 @@
 # Route bake test 4 (2026-10-12): cancelling a Route bake writes nothing. ONE paste, ~10 s:
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/rb_cancel.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/rb_cancel.py"
 # A: bake + cancel in the same call (before the proxy spawns). B: a new bake, cancelled ~6 s (wall) later from a Slate tick -
 # in the 5.5 s pre-roll or in run 0, the log line before the END says which. Uses the beat-playback take (made if missing).
 import sys, time
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, rb_lib
 importlib.reload(rb_lib)
 from rb_lib import *

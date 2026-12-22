@@ -1,5 +1,5 @@
 {
-  "script": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ghost_look_spike/ghost_look_spike.py",
+  "script": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ghost_look_spike/ghost_look_spike.py",
   "started_utc": "2026-11-30T07:32:16.581842+00:00",
   "checks": {
     "PRE": {

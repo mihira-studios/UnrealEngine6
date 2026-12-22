@@ -1,5 +1,5 @@
 # BA1 solve-preview test (2026-10-12). Run in the UE editor with cor sc_02 <test_target.SHOT> entered:
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ba1_preview_test.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ba1_preview_test.py"
 # Writes ONE real route file (a Route take on /world/sc_02/chr/paler_1); the previews themselves write nothing.
 import base64, importlib, json
 from scripts.theatre_dispatch import theatre_dispatch
@@ -14,7 +14,7 @@ def call(cmd, **kw):
 
 S = "C:/projects/cor/publish/sequences/sc_02/sc_02_scene.usda"
 import sys as _sys, importlib as _il  # noqa: E401
-_sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+_sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import test_target as _tt  # noqa: E402
 _il.reload(_tt)
 SH = _tt.SHOT  # the test shot: set it in test_target.py

@@ -1,9 +1,9 @@
 # Doc 95 C4a - check the VICTIM bake started by c4a_victim_bake.py (run after "=== Route.Bake END" is in the log).
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/c4a_victim_check.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/c4a_victim_check.py"
 # Doc 95 C4a test: "Guard at START, idle 3 s, takedown from behind. Clip starts at 3.000 s +- 1 step; root motion plays; record
 # fields present". Prints PASS / FAIL per line, from the bake's own log section and the take's record (get_route_take).
 import sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, rb_lib  # noqa: E401
 importlib.reload(rb_lib)
 from rb_lib import *  # noqa: F401,F403

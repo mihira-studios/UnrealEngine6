@@ -1,6 +1,6 @@
 # Main agent 2026-11-04: vehicle_1 (cor sc_05) was built by the g5h6 test script long along X; Theatre props face rig +Y (USD Z on this
 # Y-up stage), so faceTravel turned it broadside. Swap its box to the convoy boxes' layout: length along the rig forward.
-# Run in the open editor:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/fix_vehicle1_forward.py"
+# Run in the open editor:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/fix_vehicle1_forward.py"
 from pxr import Gf, Sdf
 
 MASTER = "C:/projects/cor/publish/sequences/sc_05/master/sc_05_master.usda"

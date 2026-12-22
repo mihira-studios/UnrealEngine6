@@ -1,5 +1,5 @@
 {
- "script": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/envproposal_spike.py",
+ "script": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/envproposal_spike.py",
  "started_utc": "2026-11-30T06:25:19.371409+00:00",
  "no_switch": true,
  "checks": {
@@ -328,7 +328,7 @@
  "snapshots": {},
  "new_asset_selection": {
   "item": "torus",
-  "usda": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/Content/BlockoutKit/props/torus/torus.usda",
+  "usda": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/Content/BlockoutKit/props/torus/torus.usda",
   "kit_items_in_use": {
    "cube": [
     "C:/projects/cor/publish/props/dprims/cube/cube.usda -> luk/cube_luk.usda",
@@ -424,7 +424,7 @@
   },
   "actor_count": 296
  },
- "spike_layer_text": "#usda 1.0\n(\n    customLayerData = {\n        string \"theatre:envProposalSpike\" = \"doc 137 S0 spike - safe to delete\"\n    }\n    metersPerUnit = 1.0\n    upAxis = \"Y\"\n)\n\nover \"world\"\n{\n    over \"sc_02\"\n    {\n        over \"prp\"\n        {\n            def Xform \"envspike_kit\" (\n                prepend payload = @C:/dev/UnrealEngine/Engine/Plugins/Theatre/Content/BlockoutKit/props/cube/cube.usda@</cube>\n            )\n            {\n                custom string theatre:envProposal = \"doc137-S0-spike\"\n                double3 xformOp:translate = (0.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\"]\n            }\n            def Xform \"envspike_draft\" (\n                prepend payload = @./spike_draft_cube/cube.usda@</cube>\n            )\n            {\n                custom string theatre:envProposal = \"doc137-S0-spike\"\n                double3 xformOp:translate = (3.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\"]\n            }\n            def Xform \"envspike_newasset\" (\n                prepend payload = @C:/dev/UnrealEngine/Engine/Plugins/Theatre/Content/BlockoutKit/props/torus/torus.usda@</torus>\n            )\n            {\n                custom string theatre:envProposal = \"doc137-S0-spike\"\n                double3 xformOp:translate = (-3.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\"]\n            }\n        }\n    }\n}\n",
+ "spike_layer_text": "#usda 1.0\n(\n    customLayerData = {\n        string \"theatre:envProposalSpike\" = \"doc 137 S0 spike - safe to delete\"\n    }\n    metersPerUnit = 1.0\n    upAxis = \"Y\"\n)\n\nover \"world\"\n{\n    over \"sc_02\"\n    {\n        over \"prp\"\n        {\n            def Xform \"envspike_kit\" (\n                prepend payload = @C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/Content/BlockoutKit/props/cube/cube.usda@</cube>\n            )\n            {\n                custom string theatre:envProposal = \"doc137-S0-spike\"\n                double3 xformOp:translate = (0.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\"]\n            }\n            def Xform \"envspike_draft\" (\n                prepend payload = @./spike_draft_cube/cube.usda@</cube>\n            )\n            {\n                custom string theatre:envProposal = \"doc137-S0-spike\"\n                double3 xformOp:translate = (3.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\"]\n            }\n            def Xform \"envspike_newasset\" (\n                prepend payload = @C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/Content/BlockoutKit/props/torus/torus.usda@</torus>\n            )\n            {\n                custom string theatre:envProposal = \"doc137-S0-spike\"\n                double3 xformOp:translate = (-3.0, 0.0, 0.0)\n                uniform token[] xformOpOrder = [\"xformOp:translate\"]\n            }\n        }\n    }\n}\n",
  "generated_seconds": 22.72,
  "payloads_needed_explicit_load": [],
  "check3_original_vs_revised": {

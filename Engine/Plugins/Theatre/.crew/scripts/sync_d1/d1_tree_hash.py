@@ -1,8 +1,8 @@
 """Slice D1 run sheet, block 9: does VIEWING a read-only scene write any file into its tree?
 
 Run from the editor console (Theatre's Python) or any Python 3:
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/sync_d1/d1_tree_hash.py" snapshot
-    py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/sync_d1/d1_tree_hash.py" compare
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/sync_d1/d1_tree_hash.py" snapshot
+    py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/sync_d1/d1_tree_hash.py" compare
 and, editor CLOSED, from PowerShell:
     C:\\Python\\Python313\\python .../d1_tree_hash.py stamp-newer     master stamped scene format 99 (newer than any build)
     C:\\Python\\Python313\\python .../d1_tree_hash.py stamp-restore   master put back byte for byte

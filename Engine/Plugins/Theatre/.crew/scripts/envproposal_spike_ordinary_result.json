@@ -1,5 +1,5 @@
 {
- "script": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/envproposal_spike.py",
+ "script": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/envproposal_spike.py",
  "started_utc": "2026-11-30T06:21:37.261035+00:00",
  "no_switch": true,
  "checks": {
@@ -88,7 +88,7 @@
  "snapshots": {},
  "new_asset_selection": {
   "item": "torus",
-  "usda": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/Content/BlockoutKit/props/torus/torus.usda",
+  "usda": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/Content/BlockoutKit/props/torus/torus.usda",
   "kit_items_in_use": {
    "cube": [
     "C:/projects/cor/publish/props/dprims/cube/cube.usda -> luk/cube_luk.usda",
@@ -189,7 +189,7 @@
   "scope": "sc_02",
   "new_item": "torus",
   "prim_path": "/world/sc_02/prp/envspike_newasset",
-  "asset": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/Content/BlockoutKit/props/torus/torus.usda",
+  "asset": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/Content/BlockoutKit/props/torus/torus.usda",
   "layer": "master (in memory, never saved)",
   "baseline_dirty_content": 0,
   "baseline_dirty_maps": [

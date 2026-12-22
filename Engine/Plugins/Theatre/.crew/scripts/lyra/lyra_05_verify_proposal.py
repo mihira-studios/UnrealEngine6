@@ -1,5 +1,5 @@
 # Step 5 of 6 - check the proposed beat_clips.json additions against the real retargeted clips (doc 108 stream A, deliverable 5).
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_05_verify_proposal.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_05_verify_proposal.py"
 #
 # For every clip the proposal lists (and all the other top-level clips) it loads the step-3 result and MEASURES: additive or full
 # pose, length, and how far the root travels (the Route bake refuses a perform / lookAround clip whose root moves > 2 cm). Then it
@@ -10,7 +10,7 @@ import json
 import os
 import sys
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra")
 import importlib  # noqa: E402
 
 import lyra_lib as L  # noqa: E402

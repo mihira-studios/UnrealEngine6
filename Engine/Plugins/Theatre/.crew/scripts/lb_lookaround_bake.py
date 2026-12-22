@@ -1,13 +1,13 @@
 # Look-around Route bake (doc 84, 2026-10-13): make (or reuse) the paler_1 take START -> STOP [lookAround] -> GOAL, set which clip
 # the look-around plays, and START its bake with verify. Check it when "=== Route.Bake END" is in the log: lb_lookaround_check.py.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lb_lookaround_bake.py"          (default clip)
-#                py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lb_lookaround_bake.py" variant  (variant override)
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lb_lookaround_bake.py"          (default clip)
+#                py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lb_lookaround_bake.py" variant  (variant override)
 # default: clears the beat's variant -> the bake must play the FIRST lookAround clip of Content/Direction/beat_clips.json.
 # variant: sets the beat's variant to the asset name of another listed clip (the first one that resolves, probed READ-ONLY through
 #          the preview first) -> the bake must play THAT clip. Writes the route file (the variant) and, through the bake, the artifact,
 #          the records and the lay.
 import sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, lb_lib
 importlib.reload(lb_lib)
 from lb_lib import *

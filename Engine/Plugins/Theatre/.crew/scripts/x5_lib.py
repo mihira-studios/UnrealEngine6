@@ -6,7 +6,7 @@
 #            (doc 89 lead ruling "CLIMB IS AUTOMATIC" - nothing stored; the bake records the decision).
 #   VAULT  : START -> a pass-through mark O on the box with a STORED, pinned vault ("Pass by: vault") -> the GOAL 300 cm past the box.
 import sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, rb_lib  # noqa: E401
 importlib.reload(rb_lib)
 from rb_lib import *  # noqa: F401,F403  (call, console, log_lines, bake_section, verdict, S, SH, P, FRAME)

@@ -1,5 +1,5 @@
 # Step 6 of 6 - remove the temporary staged Lyra copy and the drift scratch (doc 108 stream A). Run LAST, once steps 3-5 are happy.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_06_cleanup_stage.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_06_cleanup_stage.py"
 #   Option:  force   = skip the two safety refusals below (you accept dangling references / an unrun drift check)
 #
 # Deletes ONLY: the 88 assets lyra_01 staged (listed by name, not "everything under Characters/Heroes/Mannequin") and everything in
@@ -10,7 +10,7 @@
 import os
 import sys
 
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra")
 import importlib  # noqa: E402
 
 import lyra_lib as L  # noqa: E402
@@ -18,7 +18,7 @@ import lyra_lib as L  # noqa: E402
 importlib.reload(L)
 import unreal  # noqa: E402
 
-DRIFT_JSON = "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_drift_result.json"
+DRIFT_JSON = "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lyra/lyra_drift_result.json"
 
 
 def staged_object_paths():

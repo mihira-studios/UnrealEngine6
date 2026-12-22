@@ -1,5 +1,5 @@
 # BA3b test check (2026-10-12): read-only. Prints paler_1's Route take marks and whether a proposal is open.
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ba3b_check.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ba3b_check.py"
 import base64, json
 from scripts.theatre_dispatch import theatre_dispatch
 

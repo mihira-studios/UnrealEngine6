@@ -1,5 +1,5 @@
 # Stop-creep fix, GenAnim gate regression guard (2026-10-13). Read-only. Run AFTER the gate bake (RUNSHEET block 1 + LegacyRange 1).
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/creep_gate_diff.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/creep_gate_diff.py"
 #
 # Compares the newest per-step bake CSV (Saved/TheatreGenAnim/bake/bake-*.csv) with the pre-fix gate CSV (md5 5ec6733d, bake of
 # 2026-10-12 16:54, scaler_1 genAnim_9d16accf) and reads the gate bake's lines from the editor log.
@@ -18,7 +18,7 @@ TAKE = "/world/sc_02/takes/scaler_1/genAnim_9d16accf"
 REF_MD5 = "5ec6733d"
 REFS = [
     r"C:\Users\MUKUND~2.MVL\AppData\Local\Temp\claude\C--dev-UnrealEngine-Engine-Plugins-Theatre\cfe50343-28cd-4380-a2dd-675e2edcb4ef\scratchpad\creep_base\gate_reference.csv",
-    "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/creep_gate_reference.csv",
+    "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/creep_gate_reference.csv",
 ]
 FIRST_EXPECTED, FIRST_MIN, FIRST_MAX = 704, 704, 894
 PASS_ARRIVE = {"m002": 4.361, "m003": 9.569}

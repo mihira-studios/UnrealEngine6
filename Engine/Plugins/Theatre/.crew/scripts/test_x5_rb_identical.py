@@ -1,6 +1,6 @@
 """pytest for x5_rb_identical.py - the pure half (log -> take attribution, row comparison). No Unreal.
 
-Run:  python -m pytest -q "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/test_x5_rb_identical.py"
+Run:  python -m pytest -q "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/test_x5_rb_identical.py"
 """
 from __future__ import annotations
 
@@ -70,7 +70,7 @@ def test_no_common_step_fails():
     assert not res["ok"] and res["why"] == "no step in common"
 
 
-_BAKE = "C:/dev/UnrealEngine/Engine/Source/Programs/TheatreEditor/Saved/TheatreGenAnim/bake"
+_BAKE = "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Source/Programs/TheatreEditor/Saved/TheatreGenAnim/bake"
 
 
 @pytest.mark.skipif(not (os.path.exists(f"{_BAKE}/bake-20261013-130739.csv") and os.path.exists(f"{_BAKE}/bake-20261013-204557.csv")),

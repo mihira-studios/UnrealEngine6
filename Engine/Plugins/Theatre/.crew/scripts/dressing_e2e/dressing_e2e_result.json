@@ -1,5 +1,5 @@
 {
-  "script": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/dressing_e2e.py",
+  "script": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/dressing_e2e.py",
   "started_utc": "2026-11-30T10:43:12.721437+00:00",
   "checks": {
     "a_hash_before": {
@@ -854,17 +854,17 @@
   "shots": [
     {
       "name": "e2e_1_lookB_overview",
-      "path": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/e2e_1_lookB_overview.png",
+      "path": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/e2e_1_lookB_overview.png",
       "result": "OK 3732x2324 frame 174 look 2 hovered ''"
     },
     {
       "name": "e2e_2_lookB_hover_label",
-      "path": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/e2e_2_lookB_hover_label.png",
+      "path": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/e2e_2_lookB_hover_label.png",
       "result": "OK 3732x2324 frame 218 look 2 hovered 'cot-1'"
     },
     {
       "name": "e2e_3_matteview_with_ghosts",
-      "path": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/e2e_3_matteview_with_ghosts.png",
+      "path": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/dressing_e2e/e2e_3_matteview_with_ghosts.png",
       "result": "OK 3732x2324 frame 479 look 2 hovered ''"
     }
   ],

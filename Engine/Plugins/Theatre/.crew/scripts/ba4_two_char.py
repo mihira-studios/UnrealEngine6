@@ -1,7 +1,7 @@
 # choreoGRAPH agent tools, test 1 (2026-10-13): drive a TWO-character proposal through the agent's own tool calls, in
 # the order the agent prompt (.crew/design/83-blocking-agent-prompt.md) makes them - no LLM involved.
 # Run with cor sc_02 <test_target.SHOT> ENTERED:
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ba4_two_char.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ba4_two_char.py"
 # Writes NOTHING to disk (proposal only; replace=True restarts it). Then enter choreoGRAPH and look at the tray.
 import base64, json, math
 from scripts.theatre_dispatch import theatre_dispatch
@@ -14,7 +14,7 @@ def call(cmd, **kw):
 
 S = "C:/projects/cor/publish/sequences/sc_02/sc_02_scene.usda"
 import sys as _sys, importlib as _il  # noqa: E401
-_sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+_sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import test_target as _tt  # noqa: E402
 _il.reload(_tt)
 SH = _tt.SHOT  # the test shot: set it in test_target.py

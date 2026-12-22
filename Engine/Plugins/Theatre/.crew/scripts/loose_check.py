@@ -35,7 +35,7 @@ except ImportError:
 try:
     HERE = os.path.dirname(os.path.abspath(__file__))
 except NameError:  # exec'd without __file__
-    HERE = "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts"
+    HERE = "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts"
 OUT_DIR = os.path.join(HERE, "out")
 
 N_CHARACTERS = 4

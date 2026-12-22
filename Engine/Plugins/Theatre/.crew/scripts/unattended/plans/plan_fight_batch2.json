@@ -73,7 +73,7 @@
       "sleep_s": 5
     },
     {
-      "cmd": "py \"C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py\""
+      "cmd": "py \"C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py\""
     },
     {
       "cmd": "Theatre.Shot.Load sh003"
@@ -104,7 +104,7 @@
       ]
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/fight_batch_prep.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/fight_batch_prep.py"
     },
     {
       "sleep_s": 5
@@ -126,7 +126,7 @@
       "sleep_s": 12
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/fight_batch_check.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/fight_batch_check.py"
     },
     {
       "cmd": "Theatre.Blocking.Record"
@@ -139,7 +139,7 @@
       "sleep_s": 12
     },
     {
-      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/fight_batch_check.py"
+      "py": "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/fight_batch_check.py"
     },
     {
       "sleep_s": 5

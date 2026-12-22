@@ -5,7 +5,7 @@ Doc 108 section 2 (lead 2026-11-06: "go with control rig"). Stream B. Script: `b
 ## Run
 
 ```
-py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/upperbody/build_cr_theatre_upperbody.py"
+py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/upperbody/build_cr_theatre_upperbody.py"
 ```
 
 Last line printed: `CR_Theatre_UpperBody: PASS (...)` or `CR_Theatre_UpperBody: FAIL (<reason>)`.

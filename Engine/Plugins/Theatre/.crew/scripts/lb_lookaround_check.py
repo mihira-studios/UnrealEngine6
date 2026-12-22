@@ -1,11 +1,11 @@
 # Look-around Route bake check (doc 84, 2026-10-13): checks the bake lb_lookaround_bake.py started. READ-ONLY (the preview it runs
 # writes nothing).
-#   UE console:  py "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/lb_lookaround_check.py"
+#   UE console:  py "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts/lb_lookaround_check.py"
 # Checks: the record names the clip the resolver must pick (default = first listed, or the beat's variant); the preview timed the
 # same clip; the beat's baked begin / length are within one frame of the preview's; the montage really played (log); root
 # determinism 0; READBACK PASS; END OK.
 import sys
-sys.path.insert(0, "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts")
+sys.path.insert(0, "C:/dev/UnrealEngine6/UnrealEngine6/Engine/Plugins/Theatre/.crew/scripts")
 import importlib, lb_lib
 importlib.reload(lb_lib)
 from lb_lib import *
