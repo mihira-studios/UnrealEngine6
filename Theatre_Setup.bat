@@ -129,7 +129,15 @@ REM ============================================================================
 
 set "PLUGIN_ROOT=%UE_ROOT%\Engine\Plugins\Theatre"
 set "PLUGIN_PY_SITE=%PLUGIN_ROOT%\Content\Python\Lib\site-packages"
+REM UE 5.9 moved the bundled Python under a version folder (Python3\3.13\Win64);
+REM 5.8 and earlier had Python3\Win64. Take the old layout if present, else the
+REM newest versioned one, so this file survives the next Python bump too.
 set "UE_PYTHON_EXE=%UE_ROOT%\Engine\Binaries\ThirdParty\Python3\Win64\python.exe"
+if not exist "%UE_PYTHON_EXE%" (
+  for /f "delims=" %%D in ('dir /b /ad /on "%UE_ROOT%\Engine\Binaries\ThirdParty\Python3" 2^>nul') do (
+    if exist "%UE_ROOT%\Engine\Binaries\ThirdParty\Python3\%%D\Win64\python.exe" set "UE_PYTHON_EXE=%UE_ROOT%\Engine\Binaries\ThirdParty\Python3\%%D\Win64\python.exe"
+  )
+)
 
 if not exist "%UE_PYTHON_EXE%" (
   echo [Python] ERROR: UE Python not found: "%UE_PYTHON_EXE%"
