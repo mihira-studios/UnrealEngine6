@@ -1,0 +1,72 @@
+{
+  "timeout_s": 5400,
+  "quit": true,
+  "steps": [
+    {
+      "settle_s": 45,
+      "timeout_s": 900,
+      "wait_stage": true
+    },
+    {
+      "wait_log_ever": "mounted mode switch overlay",
+      "timeout_s": 600
+    },
+    {
+      "sleep_s": 3
+    },
+    {
+      "cmd": "Theatre.Shell.ShotDesign"
+    },
+    {
+      "wait_log_ever": "docked bottom drawer via bus",
+      "timeout_s": 60
+    },
+    {
+      "sleep_s": 5
+    },
+    {
+      "cmd": "Automation RunTests Theatre.PlaybackBounds+Theatre.Fight+Theatre.Route+Theatre.Blocking+Theatre.GenAnim.Solver+Theatre.ShotSim.CompareFingerprints"
+    },
+    {
+      "timeout_s": 1800,
+      "wait_log": "Automation Test Queue Empty"
+    },
+    {
+      "cmd": "Theatre.Shot.Load sh003"
+    },
+    {
+      "settle_s": 30,
+      "wait_shot": "sh003",
+      "timeout_s": 900
+    },
+    {
+      "cmd": "Theatre.Blocking.Enter"
+    },
+    {
+      "sleep_s": 15
+    },
+    {
+      "cmds": [
+        "Theatre.Route.Take.List",
+        "Theatre.Route.Observe.Set /world/sc_02/chr/scaler_1 /world/sc_02/chr/paler_1 /world/sc_02/chr/Bro_1 /world/sc_02/chr/trailer_1"
+      ]
+    },
+    {
+      "timeout_s": 300,
+      "wait_log": "together: preview round"
+    },
+    {
+      "sleep_s": 3
+    },
+    {
+      "cmds": [
+        "Theatre.Route.Observe.Dump",
+        "Theatre.Route.Observe.Clear",
+        "Theatre.Blocking.Exit"
+      ]
+    },
+    {
+      "sleep_s": 8
+    }
+  ]
+}

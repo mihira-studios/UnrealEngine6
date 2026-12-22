@@ -1,0 +1,90 @@
+{
+  "timeout_s": 7200,
+  "quit": true,
+  "steps": [
+    {
+      "settle_s": 45,
+      "timeout_s": 900,
+      "wait_stage": true
+    },
+    {
+      "wait_log_ever": "mounted mode switch overlay",
+      "timeout_s": 600
+    },
+    {
+      "sleep_s": 3
+    },
+    {
+      "cmd": "Theatre.Shell.ShotDesign"
+    },
+    {
+      "wait_log_ever": "docked bottom drawer via bus",
+      "timeout_s": 60
+    },
+    {
+      "sleep_s": 5
+    },
+    {
+      "cmd": "Automation RunTests Theatre.PlaybackBounds"
+    },
+    {
+      "timeout_s": 1500,
+      "wait_log": "Automation Test Queue Empty"
+    },
+    {
+      "cmd": "Theatre.Shot.Load sh003"
+    },
+    {
+      "settle_s": 30,
+      "wait_shot": "sh003",
+      "timeout_s": 900
+    },
+    {
+      "cmds": [
+        "Theatre.Stage.ApplyComplexAsSimple",
+        "Theatre.GenAnim.Settings.Reapply",
+        "Theatre.Nav.GroundProbeDiag 0",
+        "Theatre.Nav.DriverSpeedCmS -1",
+        "Theatre.Nav.DriverAccelCmS2 -1",
+        "Theatre.Nav.Group.MarkApproachDecelCmS2 -1",
+        "Theatre.Nav.AgentRadiusCm 34",
+        "Theatre.Nav.AgentHeightCm 180",
+        "Theatre.GenAnim.Bake.StopHeightDiagOffsetCm 0",
+        "Theatre.GenAnim.Bake.LegacyRange 0",
+        "Theatre.GenAnim.Bake.VerifyRootDeterminism 0",
+        "a.ParallelAnimUpdate 1",
+        "DDCVar.ThreadSafeAnimationUpdate.Enable 1",
+        "a.MotionWarping.Disable 0",
+        "a.animnode.offsetrootbone.enable 1",
+        "a.ParallelBlendPhysics 1"
+      ]
+    },
+    {
+      "cmds": [
+        "Theatre.PlaybackBounds 0",
+        "Theatre.Route.Bake /world/sc_02/takes/paler_1_77fc2c32/rt_c6002f2e verify"
+      ]
+    },
+    {
+      "wait_log": "=== Route\\.Bake (END|REFUSED)",
+      "timeout_s": 900
+    },
+    {
+      "sleep_s": 5
+    },
+    {
+      "cmds": [
+        "Theatre.PlaybackBounds 1",
+        "log LogTheatrePlaybackBounds Verbose",
+        "Theatre.Route.Bake /world/sc_02/takes/paler_1_77fc2c32/rt_c6002f2e verify"
+      ]
+    },
+    {
+      "wait_log": "=== Route\\.Bake (END|REFUSED)",
+      "timeout_s": 900
+    },
+    {
+      "sleep_s": 5
+    }
+  ]
+}

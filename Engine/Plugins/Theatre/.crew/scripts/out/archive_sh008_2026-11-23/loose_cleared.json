@@ -1,0 +1,247 @@
+{
+ "snapshot": {
+  "phase": "snapshot",
+  "label": "cleared",
+  "written": "2026-11-23 14:18:10",
+  "pass": 0,
+  "fail": 0,
+  "rows": [
+   {
+    "check": "5 cleared: not clear yet",
+    "status": "INFO",
+    "detail": "press `Theatre.Blocking.Group.Loosen less` 1 more time(s), then `snapshot cleared` again (by take: {'paler_1': 1, 'Bro_1': 1}). Values left: {'paler_1': (None, {'m010': 0.22}), 'Bro_1': (-1.7, {'m001': 0.22})}"
+   }
+  ],
+  "data": {
+   "members": [
+    {
+     "name": "scaler_1",
+     "prim_path": "/world/sc_02/chr/scaler_1",
+     "take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+     "start": [
+      224.973,
+      450.197,
+      15.0
+     ],
+     "take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c"
+    },
+    {
+     "name": "paler_1",
+     "prim_path": "/world/sc_02/chr/paler_1",
+     "take_path": "/world/sc_02/takes/paler_1_77fc2c32/rt_feed0367",
+     "start": [
+      224.973,
+      550.197,
+      15.0
+     ],
+     "take_id": "feed0367-a1e3-4d54-9381-ba21cc20bce3"
+    },
+    {
+     "name": "Bro_1",
+     "prim_path": "/world/sc_02/chr/Bro_1",
+     "take_path": "/world/sc_02/takes/Bro_1_8eb7fba8/rt_93e702ae",
+     "start": [
+      224.973,
+      650.197,
+      15.0
+     ],
+     "take_id": "93e702ae-2455-41b6-9f2e-7fe5a2e5b2e8"
+    },
+    {
+     "name": "trailer_1",
+     "prim_path": "/world/sc_02/chr/trailer_1",
+     "take_path": "/world/sc_02/takes/trailer_1_f81dfc7c/rt_fc238bb2",
+     "start": [
+      224.973,
+      750.197,
+      15.0
+     ],
+     "take_id": "fc238bb2-98b8-44ae-953e-0cb03f1f022c"
+    }
+   ],
+   "snapshots": {
+    "scaler_1": {
+     "take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+     "state": "FRESH",
+     "is_active": true,
+     "input_hash": "sha256:f050edb6e943a8c94fc2d65f10f5f03126499150a87609ca5b30b6b0d3a0b682",
+     "pace_percent": null,
+     "cap_seconds": null,
+     "depart_delays": {},
+     "marks": {
+      "m001": {
+       "kind": "START",
+       "depart_delay_seconds": null,
+       "sync": null
+      },
+      "m009": {
+       "kind": "STOP",
+       "depart_delay_seconds": null,
+       "sync": null
+      },
+      "m011": {
+       "kind": "GOAL",
+       "depart_delay_seconds": null,
+       "sync": null
+      }
+     }
+    },
+    "paler_1": {
+     "take_id": "feed0367-a1e3-4d54-9381-ba21cc20bce3",
+     "state": "STALE",
+     "is_active": true,
+     "input_hash": "sha256:3de028d0a319b551a9d25b4449425a3c900ffe10d52c1025d31703dc2aba56a7",
+     "pace_percent": null,
+     "cap_seconds": 0.22,
+     "depart_delays": {
+      "m010": 0.22
+     },
+     "marks": {
+      "m001": {
+       "kind": "START",
+       "depart_delay_seconds": null,
+       "sync": null
+      },
+      "m010": {
+       "kind": "STOP",
+       "depart_delay_seconds": 0.22,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m009",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "FRESH",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": 9.333333333333332,
+        "problems": []
+       }
+      },
+      "m012": {
+       "kind": "GOAL",
+       "depart_delay_seconds": null,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m011",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "FRESH",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": 20.666666666666664,
+        "problems": []
+       }
+      }
+     }
+    },
+    "Bro_1": {
+     "take_id": "93e702ae-2455-41b6-9f2e-7fe5a2e5b2e8",
+     "state": "STALE",
+     "is_active": true,
+     "input_hash": "sha256:5db804758f5e8520b04604f8164e90887252694dc5261d914651fe07a83a5cf6",
+     "pace_percent": -1.7,
+     "cap_seconds": 0.39,
+     "depart_delays": {
+      "m001": 0.22
+     },
+     "marks": {
+      "m001": {
+       "kind": "START",
+       "depart_delay_seconds": 0.22,
+       "sync": null
+      },
+      "m009": {
+       "kind": "STOP",
+       "depart_delay_seconds": null,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m009",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "FRESH",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": 9.333333333333332,
+        "problems": []
+       }
+      },
+      "m011": {
+       "kind": "GOAL",
+       "depart_delay_seconds": null,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m011",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "FRESH",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": 20.666666666666664,
+        "problems": []
+       }
+      }
+     }
+    },
+    "trailer_1": {
+     "take_id": "fc238bb2-98b8-44ae-953e-0cb03f1f022c",
+     "state": "STALE",
+     "is_active": true,
+     "input_hash": "sha256:18fdf1d5eb407658652ca32414c892f35c20b0ae8332b5635912d80b52bcec26",
+     "pace_percent": null,
+     "cap_seconds": null,
+     "depart_delays": {},
+     "marks": {
+      "m001": {
+       "kind": "START",
+       "depart_delay_seconds": null,
+       "sync": null
+      },
+      "m005": {
+       "kind": "STOP",
+       "depart_delay_seconds": null,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m009",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "FRESH",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": 9.333333333333332,
+        "problems": []
+       }
+      },
+      "m007": {
+       "kind": "GOAL",
+       "depart_delay_seconds": null,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m011",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "FRESH",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": 20.666666666666664,
+        "problems": []
+       }
+      }
+     }
+    }
+   },
+   "leader": "scaler_1"
+  }
+ }
+}

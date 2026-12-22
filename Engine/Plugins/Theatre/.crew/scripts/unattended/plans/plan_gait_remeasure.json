@@ -1,0 +1,28 @@
+{
+  "timeout_s": 1800,
+  "quit": true,
+  "steps": [
+    {
+      "settle_s": 45,
+      "timeout_s": 900,
+      "wait_stage": true
+    },
+    {
+      "wait_log_ever": "mounted mode switch overlay",
+      "timeout_s": 600
+    },
+    {
+      "sleep_s": 3
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/Content/Python/scripts/tools/measure_gait_profile_remeasure.py"
+    },
+    {
+      "wait_log_ever": "\\[GaitRemeasure\\] DONE (ok|FAILED)",
+      "timeout_s": 300
+    },
+    {
+      "sleep_s": 2
+    }
+  ]
+}

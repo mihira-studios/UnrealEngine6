@@ -1,0 +1,4 @@
+maleB exit 0
+maleD exit 0
+femaleA exit 0
+femaleB exit 0

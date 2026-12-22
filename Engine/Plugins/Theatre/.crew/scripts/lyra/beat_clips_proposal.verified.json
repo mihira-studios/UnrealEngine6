@@ -1,0 +1,207 @@
+{
+  "_proposal": {
+    "status": "PROPOSAL - not merged. Content/Direction/beat_clips.json is untouched; merge `beats.perform` and `upper` by hand.",
+    "basis": "measured by lyra_05 on the retargeted clips",
+    "decisions_for_streams_C_D": [
+      "perform.clips[0] is the default clip (list order matters, as for lookAround). It is a NON-additive clip on purpose.",
+      "ADDITIVE clips (13 hit reacts in perform.additiveClips, upper.fire): Lyra authored them as deltas on a base pose. The retarget keeps that (flag + retargeted base pose). A bake that plays them must play them ADDITIVELY on the pose entering the slot; if the dynamic-montage path cannot, drop them from perform.clips and the fire list - a full-pose player would show garbage.",
+      "Fidget / Scan are rifle-holding idles: without a rifle prop in hand the arms mime a rifle (perform has no rifle precondition today).",
+      "Deaths end on the ground and move the root: not perform clips (doc 108 F2). Listed only as perform.laterRootMotion.",
+      "2026-11-06 (stream C, lead: 'build for all three weapon types'): `upper` is PER WEAPON - upper.<rifle|pistol|shotgun>.<action> = {clips, additive} and upper.<weapon>.stance.<hip|ads|crouch> = {clips} (the first clip loops while that stance is on; carry has no pose). The weapon comes from the HELD PROP's theatre:hold:weapon. 'additive' is informational (the asset's own flag decides how it plays; a mismatch is a take warning). A slot node plays an additive montage additively by itself (FAnimInstanceProxy::SlotEvaluatePose), so additive clips need no separate slot. '_' keys are notes at every level.",
+      "MM_Pistol_IdleBreak_Scan is a perform clip (an idle break like the rifle's Fidget / Scan), not a stance pose."
+    ]
+  },
+  "beats": {
+    "perform": {
+      "clips": [
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_IdleBreak_Fidget.MM_Rifle_IdleBreak_Fidget",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_IdleBreak_Scan.MM_Rifle_IdleBreak_Scan",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_IdleBreak_Scan.MM_Pistol_IdleBreak_Scan",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Back_Lgt_01.MM_HitReact_Back_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Back_Med_01.MM_HitReact_Back_Med_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Hvy_01.MM_HitReact_Front_Hvy_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_01.MM_HitReact_Front_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_02.MM_HitReact_Front_Lgt_02",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_03.MM_HitReact_Front_Lgt_03",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_04.MM_HitReact_Front_Lgt_04",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Med_01.MM_HitReact_Front_Med_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Med_02.MM_HitReact_Front_Med_02",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Left_Lgt_01.MM_HitReact_Left_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Left_Med_01.MM_HitReact_Left_Med_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Right_Lgt_01.MM_HitReact_Right_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Right_Med_01.MM_HitReact_Right_Med_01"
+      ],
+      "additiveClips": [
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Back_Lgt_01.MM_HitReact_Back_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Back_Med_01.MM_HitReact_Back_Med_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Hvy_01.MM_HitReact_Front_Hvy_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_01.MM_HitReact_Front_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_02.MM_HitReact_Front_Lgt_02",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_03.MM_HitReact_Front_Lgt_03",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Lgt_04.MM_HitReact_Front_Lgt_04",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Med_01.MM_HitReact_Front_Med_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Front_Med_02.MM_HitReact_Front_Med_02",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Left_Lgt_01.MM_HitReact_Left_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Left_Med_01.MM_HitReact_Left_Med_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Right_Lgt_01.MM_HitReact_Right_Lgt_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_HitReact_Right_Med_01.MM_HitReact_Right_Med_01"
+      ],
+      "laterRootMotion": [
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Death_Back_01.MM_Death_Back_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Death_Front_01.MM_Death_Front_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Death_Front_02.MM_Death_Front_02",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Death_Front_03.MM_Death_Front_03",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Death_Left_01.MM_Death_Left_01",
+        "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Death_Right_01.MM_Death_Right_01"
+      ]
+    }
+  },
+  "upper": {
+    "rifle": {
+      "fire": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Fire.MM_Rifle_Fire"
+        ],
+        "additive": true
+      },
+      "reload": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Reload.MM_Rifle_Reload"
+        ],
+        "additive": false
+      },
+      "dryFire": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_DryFire.MM_Rifle_DryFire"
+        ],
+        "additive": false
+      },
+      "equip": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Equip.MM_Rifle_Equip"
+        ],
+        "additive": false
+      },
+      "toss": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_GrenadeToss.MM_Rifle_GrenadeToss"
+        ],
+        "additive": false
+      },
+      "melee": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Melee.MM_Rifle_Melee"
+        ],
+        "additive": false
+      },
+      "stance": {
+        "hip": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Idle_Hipfire.MM_Rifle_Idle_Hipfire",
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Hipfire_OverridePose.MM_Rifle_Hipfire_OverridePose"
+          ]
+        },
+        "ads": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Idle_ADS.MM_Rifle_Idle_ADS"
+          ]
+        },
+        "crouch": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Crouch_Idle.MM_Rifle_Crouch_Idle",
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Rifle_Crouch_OverridePose.MM_Rifle_Crouch_OverridePose"
+          ]
+        }
+      }
+    },
+    "pistol": {
+      "fire": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Fire.MM_Pistol_Fire"
+        ],
+        "additive": true
+      },
+      "reload": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Reload.MM_Pistol_Reload"
+        ],
+        "additive": false
+      },
+      "dryFire": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_DryFire.MM_Pistol_DryFire"
+        ],
+        "additive": false
+      },
+      "equip": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Equip.MM_Pistol_Equip"
+        ],
+        "additive": false
+      },
+      "melee": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Melee.MM_Pistol_Melee"
+        ],
+        "additive": false
+      },
+      "stance": {
+        "hip": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Idle_Hipfire.MM_Pistol_Idle_Hipfire"
+          ]
+        },
+        "ads": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Idle_ADS.MM_Pistol_Idle_ADS"
+          ]
+        },
+        "crouch": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Crouch_Idle.MM_Pistol_Crouch_Idle",
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Pistol_Crouch_OverridePose.MM_Pistol_Crouch_OverridePose"
+          ]
+        }
+      }
+    },
+    "shotgun": {
+      "fire": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Shotgun_Fire.MM_Shotgun_Fire"
+        ],
+        "additive": true
+      },
+      "reload": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Shotgun_Reload.MM_Shotgun_Reload"
+        ],
+        "additive": false
+      },
+      "melee": {
+        "clips": [
+          "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Shotgun_Melee.MM_Shotgun_Melee"
+        ],
+        "additive": false
+      },
+      "stance": {
+        "hip": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Shotgun_Idle_Hipfire.MM_Shotgun_Idle_Hipfire"
+          ]
+        },
+        "ads": {
+          "clips": [
+            "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/MM_Shotgun_Idle_ADS.MM_Shotgun_Idle_ADS"
+          ]
+        }
+      }
+    },
+    "_aim_offsets": {
+      "_note": "ABP Blend Poses by Int (GetAimOffsetIndex): 1 rifle hip, 2 rifle ADS, 3 rifle crouch, 4 pistol ADS",
+      "1": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/AO_MM_Rifle_Idle_Hipfire.AO_MM_Rifle_Idle_Hipfire",
+      "2": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/AO_MM_Rifle_Idle_ADS.AO_MM_Rifle_Idle_ADS",
+      "3": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/AO_MM_Rifle_Crouch_Idle.AO_MM_Rifle_Crouch_Idle",
+      "4": "/TheatreLocomotion/Characters/UEFN_Mannequin/Animations/Lyra/AO_MM_Pistol_Idle_ADS.AO_MM_Pistol_Idle_ADS"
+    }
+  }
+}

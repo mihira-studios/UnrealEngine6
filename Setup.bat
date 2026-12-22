@@ -35,6 +35,22 @@ if not exist .\Engine\Binaries\Win64\UnrealVersionSelector-Win64-Shipping.exe go
 .\Engine\Binaries\Win64\UnrealVersionSelector-Win64-Shipping.exe /register
 :no_unreal_version_selector
 
+rem ---------------------------------------------------------------------------
+rem STUDIO HOOK - keep this to ONE line.
+rem
+rem Everything studio-specific (TheatreBranding apply, the proxy-animation
+rem payload fetch, Theatre's Python deps) lives in Theatre_Setup.bat, NOT here.
+rem This file is Epic-owned: an upstream merge can conflict on it or silently
+rem take Epic's side, and when that happens any studio logic living here
+rem disappears with no build error. That has already happened once in this fork.
+rem
+rem Losing this single line costs one line and is obvious. Losing sixty lines of
+rem inlined setup is not. If it does go missing, Theatre_Setup.bat still runs
+rem standalone - just execute it directly.
+rem ---------------------------------------------------------------------------
+if exist "%~dp0Theatre_Setup.bat" call "%~dp0Theatre_Setup.bat" %*
+if %ERRORLEVEL% NEQ 0 goto error
+
 rem Done!
 goto :end
 

@@ -1,0 +1,73 @@
+{
+ "phase": "group",
+ "label": null,
+ "written": "2026-11-23 14:09:53",
+ "pass": 0,
+ "fail": 0,
+ "rows": [
+  {
+   "check": "group commands issued",
+   "status": "INFO",
+   "detail": "leader scaler_1; followers ['paler_1', 'Bro_1', 'trailer_1']. The script cannot read the console result: if Theatre.Blocking.Enter was not pressed first the group is not formed - then Enter and run `group` again."
+  }
+ ],
+ "data": {
+  "names": [
+   "scaler_1",
+   "paler_1",
+   "Bro_1",
+   "trailer_1"
+  ],
+  "leader": "scaler_1",
+  "members": [
+   {
+    "name": "scaler_1",
+    "prim_path": "/world/sc_02/chr/scaler_1",
+    "take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+    "start": [
+     224.973,
+     450.197,
+     15.0
+    ],
+    "take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c"
+   },
+   {
+    "name": "paler_1",
+    "prim_path": "/world/sc_02/chr/paler_1",
+    "take_path": "/world/sc_02/takes/paler_1_77fc2c32/rt_feed0367",
+    "start": [
+     224.973,
+     550.197,
+     15.0
+    ],
+    "take_id": "feed0367-a1e3-4d54-9381-ba21cc20bce3"
+   },
+   {
+    "name": "Bro_1",
+    "prim_path": "/world/sc_02/chr/Bro_1",
+    "take_path": "/world/sc_02/takes/Bro_1_8eb7fba8/rt_93e702ae",
+    "start": [
+     224.973,
+     650.197,
+     15.0
+    ],
+    "take_id": "93e702ae-2455-41b6-9f2e-7fe5a2e5b2e8"
+   },
+   {
+    "name": "trailer_1",
+    "prim_path": "/world/sc_02/chr/trailer_1",
+    "take_path": "/world/sc_02/takes/trailer_1_f81dfc7c/rt_fc238bb2",
+    "start": [
+     224.973,
+     750.197,
+     15.0
+    ],
+    "take_id": "fc238bb2-98b8-44ae-953e-0cb03f1f022c"
+   }
+  ],
+  "console": [
+   "Theatre.Blocking.Group.Set scaler_1 paler_1 Bro_1 trailer_1",
+   "Theatre.Blocking.Group.Sync stops"
+  ]
+ }
+}

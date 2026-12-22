@@ -1,0 +1,1 @@
+- [Theatre review patterns](project_review_patterns.md) — unity-blob helper collisions, Transient-but-transactional props, uncalled lifecycle hooks, gatekeeper bypasses

@@ -257,6 +257,19 @@ Saved/
 
 # Ignore Rider directories
 /Engine/Plugins/Developer/RiderLink
+/Engine/Plugins/Marketplace/Developer/RiderLink
+# MetaHuman Animator Markerless Motion Capture (Fab). Not committed: a pinned, .uplugin-patched copy is kept on the NAS
+# and copied in before the engine build (Solve Mocap, TTR-670).
+/Engine/Plugins/Marketplace/MetaHumanBodyTracker*/
+
+# Extras
+/Engine/Extras/Flutter
+/Engine/Platforms/VisionOS
+/Engine/Plugins/Media/PixelStreaming/Resources
+/Engine/Plugins/Media/PixelStreaming/Resources/**
+/Engine/Plugins/Media/PixelStreaming2/Resources
+/Engine/Plugins/Media/PixelStreaming2/Resources/**
+/Engine/Plugins/Performance/AutomatedPerfTesting/Build
 
 # Annoying windows files
 [Dd]esktop.ini
@@ -273,3 +286,29 @@ Engine/Extras/ThirdPartyNotUE/SDKs/HostLinux/**
 # Ignore large FB data files
 /Engine/Source/ThirdParty/Facebook/IOS/**/*.yml
 /Engine/Source/ThirdParty/Facebook/IOS/**/*.json
+
+!/Engine/Plugins/Theatre/Resources/icons/*.svg
+# Blockout kit (~600 KB of USD + thumbnails): versioned with the plugin.
+# `Content/` above prunes the whole tree, and git cannot re-include a file
+# whose parent directory is excluded -- so un-ignore each ancestor dir, then
+# re-ignore Content's other children to keep the blanket rule's effect.
+!/Engine/Plugins/Theatre/Content/
+/Engine/Plugins/Theatre/Content/*
+#!/Engine/Plugins/Theatre/Content/BlockoutKit/
+#!/Engine/Plugins/Theatre/Content/BlockoutKit/**
+#!/Engine/Plugins/Theatre/Content/Direction/
+#!/Engine/Plugins/Theatre/Content/Direction/**
+#!/Engine/Plugins/Theatre/Content/Modifiers/
+#!/Engine/Plugins/Theatre/Content/Modifiers/**
+#!/Engine/Plugins/Theatre/Content/Slate/
+#!/Engine/Plugins/Theatre/Content/Slate/**
+#!/Engine/Plugins/Theatre/Content/Resources/
+#!/Engine/Plugins/Theatre/Content/Resources/**
+## Plugin-owned materials the C++ loads by path (M_WaypointGhost). Loaded with
+## LOAD_NoWarn|LOAD_Quiet, so a missing one falls back silently to an engine material -
+## it has to travel with the source that references it.
+#!/Engine/Plugins/Theatre/Content/Materials/
+#!/Engine/Plugins/Theatre/Content/Materials/**
+# Locomotion payload: deployed from the studio share by Theatre_Tools/apply_locomotion.ps1.
+# 4.5 GB of uassets that must never enter this fork's history.
+/Engine/Plugins/TheatreLocomotion/

@@ -1,0 +1,16 @@
+{
+  "name": "lumiere",
+  "llm": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "api_key_source": "file:.theatre_api_key",
+    "temperature": 0.0,
+    "max_tokens": 4096
+  },
+  "allow": [
+    "querylib.get_bounds_centroid",
+    "primlib.add_light"
+  ],
+  "can_ask_user": false,
+  "confidence_threshold": 0.5
+}

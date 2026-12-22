@@ -1,0 +1,167 @@
+{
+  "timeout_s": 4800,
+  "quit": true,
+  "steps": [
+    {
+      "settle_s": 45,
+      "timeout_s": 900,
+      "wait_stage": true
+    },
+    {
+      "wait_log_ever": "mounted mode switch overlay",
+      "timeout_s": 600
+    },
+    {
+      "sleep_s": 3
+    },
+    {
+      "cmd": "Theatre.Shell.ShotDesign"
+    },
+    {
+      "wait_log_ever": "docked bottom drawer via bus",
+      "timeout_s": 60
+    },
+    {
+      "sleep_s": 5
+    },
+    {
+      "cmd": "Theatre.Shot.Load sh001"
+    },
+    {
+      "settle_s": 30,
+      "wait_shot": "sh001",
+      "timeout_s": 900
+    },
+    {
+      "cmds": [
+        "Theatre.Stage.ApplyComplexAsSimple",
+        "Theatre.GenAnim.Settings.Reapply",
+        "Theatre.Nav.GroundProbeDiag 0",
+        "Theatre.Nav.DriverSpeedCmS -1",
+        "Theatre.Nav.DriverAccelCmS2 -1",
+        "Theatre.Nav.Group.MarkApproachDecelCmS2 -1",
+        "Theatre.Nav.AgentRadiusCm 34",
+        "Theatre.Nav.AgentHeightCm 180",
+        "Theatre.GenAnim.Bake.StopHeightDiagOffsetCm 0",
+        "Theatre.GenAnim.Bake.LegacyRange 0",
+        "Theatre.GenAnim.Bake.VerifyRootDeterminism 0",
+        "a.ParallelAnimUpdate 1",
+        "DDCVar.ThreadSafeAnimationUpdate.Enable 1",
+        "a.MotionWarping.Disable 0",
+        "a.animnode.offsetrootbone.enable 1",
+        "a.ParallelBlendPhysics 1"
+      ]
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/g5h6_setup.py"
+    },
+    {
+      "wait_log": "G5H6 SETUP DONE",
+      "timeout_s": 180
+    },
+    {
+      "sleep_s": 5
+    },
+    {
+      "cmd": "Theatre.Blocking.Enter"
+    },
+    {
+      "sleep_s": 25
+    },
+    {
+      "cmd": "Theatre.Blocking.Cast.Dump"
+    },
+    {
+      "cmd": "Theatre.Blocking.Cast.Add /world/sc_05/prp/vehicle_1"
+    },
+    {
+      "wait_log": "cast add /world/sc_05/prp/vehicle_1",
+      "timeout_s": 30
+    },
+    {
+      "sleep_s": 2
+    },
+    {
+      "cmd": "Theatre.Blocking.Tab vehicle_1"
+    },
+    {
+      "wait_log": "\\[blocking\\] tab vehicle_1|tab: 'vehicle_1' is not in the cast",
+      "timeout_s": 30
+    },
+    {
+      "sleep_s": 8
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/g5h6_drive.py"
+    },
+    {
+      "wait_log": "G5H6 DRIVE DONE",
+      "timeout_s": 240
+    },
+    {
+      "sleep_s": 12
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+    },
+    {
+      "sleep_s": 4
+    },
+    {
+      "cmd": "Theatre.Blocking.Tab rifle_1"
+    },
+    {
+      "sleep_s": 8
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+    },
+    {
+      "sleep_s": 4
+    },
+    {
+      "cmd": "Theatre.Blocking.Tab hero_1"
+    },
+    {
+      "sleep_s": 8
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+    },
+    {
+      "sleep_s": 4
+    },
+    {
+      "cmd": "Theatre.Blocking.Tab vehicle_1"
+    },
+    {
+      "sleep_s": 5
+    },
+    {
+      "cmd": "Theatre.Blocking.Record"
+    },
+    {
+      "wait_log": "=== Route\\.Batch END|Record: nothing to record",
+      "timeout_s": 900
+    },
+    {
+      "sleep_s": 10
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/shot.py"
+    },
+    {
+      "sleep_s": 4
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/g5h6_verify.py"
+    },
+    {
+      "wait_log": "G5H6 VERIFY DONE",
+      "timeout_s": 300
+    },
+    {
+      "sleep_s": 2
+    }
+  ]
+}

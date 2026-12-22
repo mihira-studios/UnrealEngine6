@@ -1,0 +1,296 @@
+{
+  "created": "2026-09-25T15:46:30",
+  "master_repaired_d18": true,
+  "publish_root": "C:/projects/bb3/publish",
+  "shot_root": "C:/projects/bb3/publish/sequences/sq02/sh001/sq02_sh001.usda",
+  "lay": "C:/projects/bb3/publish/sequences/sq02/sh001/lay/layout/v001/sq02_sh001_lay_v001.usda",
+  "master": "C:/projects/bb3/publish/sequences/sq02/master/sq02_master.usda",
+  "lay_backup": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/spikes/53-root-motion-readback/state/backup/sq02_sh001_lay_v001.usda",
+  "cache": "C:/projects/bb3/publish/sequences/sq02/sh001/takes/hero1_1/genanim_readback/genanim_readback_v001/sq02_sh001_hero1_1_genanim_readback_v001.usda",
+  "takes_dir": "C:/projects/bb3/publish/sequences/sq02/sh001/takes",
+  "takes_dir_preexisted": false,
+  "slot": "/world/sq02/chr/hero1_1",
+  "rig": {
+    "stage_up_axis": "Y",
+    "meters_per_unit": 1.0,
+    "tcps": 24.0,
+    "shot_start": 1001.0,
+    "shot_end": 1121.0,
+    "skeleton_path": "/world/sq02/chr/hero1_1/manny/root",
+    "skel_root_path": "/world/sq02/chr/hero1_1/manny",
+    "bound_anim_path": "/world/sq02/chr/hero1_1/manny/root/Animation",
+    "master_leaf_path": "/world/sq02/chr/hero1_1/manny/root/Animation",
+    "skel_root_suffix": "/manny/root",
+    "joint_source": "C:/projects/bb3/publish/characters/dprims/manny/arg/manny_arg.usd",
+    "master_joints_equal": true,
+    "rest_is_identity_at_root": true,
+    "skel_forward": [
+      1.8992555254437907e-06,
+      -0.9999999999981964,
+      1.1903428362938314e-16
+    ],
+    "skel_up": [
+      2.220446049250312e-16,
+      2.220446049250328e-16,
+      0.9999999999999999
+    ],
+    "skel_l2w": [
+      2.331468299600449e-17,
+      2.2204459996194725e-18,
+      -0.009999999776482575,
+      0.0,
+      -0.009999999776482577,
+      2.2204459996194863e-18,
+      -2.3314682996004492e-17,
+      0.0,
+      2.2204459996194848e-18,
+      0.009999999776482584,
+      2.2204459996194786e-18,
+      0.0,
+      41.097679138183594,
+      -0.005000122822816593,
+      2.299348068237305,
+      1.0
+    ],
+    "slot_l2w": [
+      2.3314683517128276e-15,
+      2.2204460492503091e-16,
+      -0.9999999999999993,
+      0.0,
+      4.440892098500632e-16,
+      1.0,
+      2.22044604925032e-16,
+      0.0,
+      0.9999999999999993,
+      -4.440892098500635e-16,
+      2.3314683517128276e-15,
+      0.0,
+      41.097679138183594,
+      -0.005000122822816593,
+      2.299348068237305,
+      1.0
+    ]
+  },
+  "joint_count": 161,
+  "first_joint": "root",
+  "last_joint": "root/center_of_mass",
+  "character_forward_ue": [
+    1.0,
+    -2e-06,
+    -0.0
+  ],
+  "motion": {
+    "hold_frames": 12,
+    "move_end_frame": 96,
+    "walk_m": 20.0,
+    "yaw_deg": 90.0,
+    "yaw_frames": [
+      48,
+      52
+    ]
+  },
+  "expected": {
+    "literal": {
+      "payload_drives_skeleton": true,
+      "bound_anim": "/world/sq02/chr/hero1_1/manny/root/Animation",
+      "joint_time_samples": [
+        1001.0,
+        1097.0,
+        97
+      ],
+      "rows": [
+        {
+          "offset": 0,
+          "frame": 1001.0,
+          "root_ue_cm": [
+            4109.768,
+            229.935,
+            -0.5
+          ],
+          "pelvis_ue_cm": [
+            4112.049,
+            229.935,
+            95.397
+          ],
+          "facing_yaw_ue_deg": -0.0
+        },
+        {
+          "offset": 12,
+          "frame": 1013.0,
+          "root_ue_cm": [
+            4109.768,
+            229.935,
+            -0.5
+          ],
+          "pelvis_ue_cm": [
+            4112.049,
+            229.935,
+            95.397
+          ],
+          "facing_yaw_ue_deg": -0.0
+        },
+        {
+          "offset": 24,
+          "frame": 1025.0,
+          "root_ue_cm": [
+            4395.482,
+            229.934,
+            -0.5
+          ],
+          "pelvis_ue_cm": [
+            4397.763,
+            229.934,
+            95.397
+          ],
+          "facing_yaw_ue_deg": -0.0
+        },
+        {
+          "offset": 48,
+          "frame": 1049.0,
+          "root_ue_cm": [
+            4966.911,
+            229.933,
+            -0.5
+          ],
+          "pelvis_ue_cm": [
+            4969.192,
+            229.933,
+            95.397
+          ],
+          "facing_yaw_ue_deg": -0.0
+        },
+        {
+          "offset": 72,
+          "frame": 1073.0,
+          "root_ue_cm": [
+            5538.339,
+            229.932,
+            -0.5
+          ],
+          "pelvis_ue_cm": [
+            5538.339,
+            227.651,
+            95.397
+          ],
+          "facing_yaw_ue_deg": -90.0
+        },
+        {
+          "offset": 96,
+          "frame": 1097.0,
+          "root_ue_cm": [
+            6109.768,
+            229.931,
+            -0.5
+          ],
+          "pelvis_ue_cm": [
+            6109.768,
+            227.65,
+            95.397
+          ],
+          "facing_yaw_ue_deg": -90.0
+        }
+      ]
+    },
+    "bound": {
+      "payload_drives_skeleton": true,
+      "bound_anim": "/world/sq02/chr/hero1_1/manny/root/Animation",
+      "joint_time_samples": [
+        1001.0,
+        1097.0,
+        97
+      ],
+      "rows": [
+        {
+          "offset": 0,
+          "frame": 1001.0,
+          "root_ue_cm": [
+            4109.768,
+            229.935,
+            -0.5
+          ],
+          "pelvis_ue_cm": [
+            4112.049,
+            229.935,
+            95.397
+          ],
+          "facing_yaw_ue_deg": -0.0
+        },
+        {
+          "offset": 12,
+          "frame": 1013.0,
+          "root_ue_cm": [
+            4109.768,
+            229.935,
+            -0.5
+          ],
+          "pelvis_ue_cm": [
+            4112.049,
+            229.935,
+            95.397
+          ],
+          "facing_yaw_ue_deg": -0.0
+        },
+        {
+          "offset": 24,
+          "frame": 1025.0,
+          "root_ue_cm": [
+            4395.482,
+            229.934,
+            -0.5
+          ],
+          "pelvis_ue_cm": [
+            4397.763,
+            229.934,
+            95.397
+          ],
+          "facing_yaw_ue_deg": -0.0
+        },
+        {
+          "offset": 48,
+          "frame": 1049.0,
+          "root_ue_cm": [
+            4966.911,
+            229.933,
+            -0.5
+          ],
+          "pelvis_ue_cm": [
+            4969.192,
+            229.933,
+            95.397
+          ],
+          "facing_yaw_ue_deg": -0.0
+        },
+        {
+          "offset": 72,
+          "frame": 1073.0,
+          "root_ue_cm": [
+            5538.339,
+            229.932,
+            -0.5
+          ],
+          "pelvis_ue_cm": [
+            5538.339,
+            227.651,
+            95.397
+          ],
+          "facing_yaw_ue_deg": -90.0
+        },
+        {
+          "offset": 96,
+          "frame": 1097.0,
+          "root_ue_cm": [
+            6109.768,
+            229.931,
+            -0.5
+          ],
+          "pelvis_ue_cm": [
+            6109.768,
+            227.65,
+            95.397
+          ],
+          "facing_yaw_ue_deg": -90.0
+        }
+      ]
+    }
+  }
+}

@@ -15,7 +15,7 @@ namespace ScrubConstants
 	const int32 MinPixelsPerDisplayTick = 5;
 
 	/**The smallest number of units between between major tick marks */
-	const float MinDisplayTickSpacing = 0.001f;
+	const float MinDisplayTickSpacing = 0.0001f;
 }
 
 void SSimpleTimeSlider::Construct( const SSimpleTimeSlider::FArguments& InArgs )

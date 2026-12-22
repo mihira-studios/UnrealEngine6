@@ -1,0 +1,2374 @@
+{
+ "input": "P:\\gen63a\\work\\sandbox\\Dune\\Rig\\maleD_arg_v002.mb",
+ "asset": "maleD",
+ "imported_references": [],
+ "rig_ui_unit": "cm",
+ "time_unit": "film",
+ "up_axis": "y",
+ "render_meshes": [
+  "|root|Geometry|maleD|render|eye_grp|c_carancule_geo|c_carancule_geoShape",
+  "|root|Geometry|maleD|render|groom_grp|c_eyelashes_geo|c_eyelashes_geoShape",
+  "|root|Geometry|maleD|render|groom_grp|c_hairs_geo|c_hairs_geoShape",
+  "|root|Geometry|maleD|render|innermouth_grp|c_lowergums_geo|c_lowergums_geoShape",
+  "|root|Geometry|maleD|render|innermouth_grp|c_lowerteeth_geo|c_lowerteeth_geoShape",
+  "|root|Geometry|maleD|render|c_male04_body_geo|c_male04_body_geoShape",
+  "|root|Geometry|maleD|render|eye_grp|c_meniscus_geo|c_meniscus_geoShape",
+  "|root|Geometry|maleD|render|groom_grp|c_mustache_geo|c_mustache_geoShape",
+  "|root|Geometry|maleD|render|outfit_grp|c_pant_geo|c_pant_geoShape",
+  "|root|Geometry|maleD|render|outfit_grp|c_shirt_geo|c_shirt_geoShape",
+  "|root|Geometry|maleD|render|innermouth_grp|c_tongue_geo|c_tongue_geoShape",
+  "|root|Geometry|maleD|render|innermouth_grp|c_uppergums_geo|c_uppergums_geoShape",
+  "|root|Geometry|maleD|render|innermouth_grp|c_upperteeth_geo|c_upperteeth_geoShape",
+  "|root|Geometry|maleD|render|eye_grp|l_iris_geo|l_iris_geoShape",
+  "|root|Geometry|maleD|render|outfit_grp|sandal_grp|l_sandals_02_geo|l_sandals_02_geoShape",
+  "|root|Geometry|maleD|render|eye_grp|l_sclera_geo|l_sclera_geoShape",
+  "|root|Geometry|maleD|render|eye_grp|r_iris_geo|r_iris_geoShape",
+  "|root|Geometry|maleD|render|outfit_grp|sandal_grp|r_sandals_01_geo|r_sandals_01_geoShape",
+  "|root|Geometry|maleD|render|eye_grp|r_sclera_geo|r_sclera_geoShape"
+ ],
+ "dropped_meshes": [
+  "|root|Geometry|maleD|proxy|outfit_dmy_grp|c_button_dmy_geo|c_button_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|eye_dmy_grp|c_carancule_dmy_geo|c_carancule_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|groom_dmy_grp|c_eyelashes_dmy_geo|c_eyelashes_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|groom_dmy_grp|c_hairs_dmy_geo|c_hairs_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|innermouth_dmy_grp|c_lowergums_dmy_geo|c_lowergums_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|innermouth_dmy_grp|c_lowerteeth_dmy_geo|c_lowerteeth_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|c_male04_body_dmy_geo|c_male04_body_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|eye_dmy_grp|c_meniscus_dmy_geo|c_meniscus_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|groom_dmy_grp|c_mustache_dmy_geo|c_mustache_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|outfit_dmy_grp|c_pant_dmy_geo|c_pant_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|outfit_dmy_grp|c_shirt_dmy_geo|c_shirt_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|innermouth_dmy_grp|c_tongue_dmy_geo|c_tongue_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|innermouth_dmy_grp|c_uppergums_dmy_geo|c_uppergums_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|innermouth_dmy_grp|c_upperteeth_dmy_geo|c_upperteeth_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|eye_dmy_grp|l_iris_dmy_geo|l_iris_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|outfit_dmy_grp|sandal_dmy_grp|l_sandals_02_dmy_geo|l_sandals_02_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|eye_dmy_grp|l_sclera_dmy_geo|l_sclera_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|eye_dmy_grp|r_iris_dmy_geo|r_iris_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|outfit_dmy_grp|sandal_dmy_grp|r_sandals_01_dmy_geo|r_sandals_01_dmy_geoShape (hidden by proxy)",
+  "|root|Geometry|maleD|proxy|eye_dmy_grp|r_sclera_dmy_geo|r_sclera_dmy_geoShape (hidden by proxy)"
+ ],
+ "influence_count": 78,
+ "stripped_prefix": "",
+ "skinning_methods": [
+  0
+ ],
+ "mesh_blendshapes": {},
+ "all_blendshape_nodes": {},
+ "unhandled_deformers": {},
+ "joint_count": 95,
+ "rig_zero_vs_bind_cm": 1.5e-05,
+ "skin_input_to_world_scale": [
+  1.08
+ ],
+ "max_rest_shear": 0.0,
+ "orphans": [
+  "Root_M"
+ ],
+ "original_joint_world_scales": [
+  1.08
+ ],
+ "bake_fit": {
+  "c_male04_body_geo": {
+   "vertices_solved": 16066,
+   "seconds": 3.1,
+   "max_infl": 8
+  },
+  "c_pant_geo": {
+   "vertices_solved": 3994,
+   "seconds": 0.9,
+   "max_infl": 8
+  },
+  "c_shirt_geo": {
+   "vertices_solved": 16417,
+   "seconds": 4.1,
+   "max_infl": 8
+  },
+  "_sampling_seconds": 2.5,
+  "_samples": 96
+ },
+ "face_pose_joint_motion": {},
+ "choice": {
+  "c_carancule_geo": {
+   "chosen": "linear",
+   "score_linear": 0.0
+  },
+  "c_eyelashes_geo": {
+   "chosen": "linear",
+   "score_linear": 0.0
+  },
+  "c_hairs_geo": {
+   "chosen": "linear",
+   "score_linear": 7e-05
+  },
+  "c_lowergums_geo": {
+   "chosen": "linear",
+   "score_linear": 6e-05
+  },
+  "c_lowerteeth_geo": {
+   "chosen": "linear",
+   "score_linear": 5e-05
+  },
+  "c_male04_body_geo": {
+   "chosen": "baked",
+   "score_linear": 0.05653,
+   "score_baked": 0.0373,
+   "score_teacher": 1e-05
+  },
+  "c_meniscus_geo": {
+   "chosen": "linear",
+   "score_linear": 0.0
+  },
+  "c_mustache_geo": {
+   "chosen": "linear",
+   "score_linear": 0.0
+  },
+  "c_pant_geo": {
+   "chosen": "baked",
+   "score_linear": 0.17004,
+   "score_baked": 0.12306,
+   "score_teacher": 0.0
+  },
+  "c_shirt_geo": {
+   "chosen": "baked",
+   "score_linear": 0.04872,
+   "score_baked": 0.03907,
+   "score_teacher": 1e-05
+  },
+  "c_tongue_geo": {
+   "chosen": "linear",
+   "score_linear": 7e-05
+  },
+  "c_uppergums_geo": {
+   "chosen": "linear",
+   "score_linear": 7e-05
+  },
+  "c_upperteeth_geo": {
+   "chosen": "linear",
+   "score_linear": 9e-05
+  },
+  "l_iris_geo": {
+   "chosen": "linear",
+   "score_linear": 0.0
+  },
+  "l_sandals_02_geo": {
+   "chosen": "linear",
+   "score_linear": 0.0
+  },
+  "l_sclera_geo": {
+   "chosen": "linear",
+   "score_linear": 0.0
+  },
+  "r_iris_geo": {
+   "chosen": "linear",
+   "score_linear": 0.0
+  },
+  "r_sandals_01_geo": {
+   "chosen": "linear",
+   "score_linear": 0.0
+  },
+  "r_sclera_geo": {
+   "chosen": "linear",
+   "score_linear": 0.0
+  }
+ },
+ "validation": {
+  "bind": {
+   "c_carancule_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 3,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_eyelashes_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 1132,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_hairs_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 5220,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_lowergums_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 209,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_lowerteeth_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 934,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_male04_body_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 11475,
+     "worst_joint": "IndexFinger3_R"
+    },
+    "teacher": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 11475,
+     "worst_joint": "IndexFinger3_R"
+    },
+    "baked": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 11475,
+     "worst_joint": "IndexFinger3_R"
+    }
+   },
+   "c_meniscus_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 535,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_mustache_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 1017,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_pant_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    },
+    "teacher": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    },
+    "baked": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    }
+   },
+   "c_shirt_geo": {
+    "linear": {
+     "max_cm": 0.0007,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 15833,
+     "worst_joint": "Root_M"
+    },
+    "teacher": {
+     "max_cm": 0.0007,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 15833,
+     "worst_joint": "Root_M"
+    },
+    "baked": {
+     "max_cm": 0.0007,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 15833,
+     "worst_joint": "Root_M"
+    }
+   },
+   "c_tongue_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 768,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_uppergums_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 9429,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_upperteeth_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 5642,
+     "worst_joint": "Head_M"
+    }
+   },
+   "l_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 733,
+     "worst_joint": "Head_M"
+    }
+   },
+   "l_sandals_02_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 721,
+     "worst_joint": "Ankle_L"
+    }
+   },
+   "l_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 733,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 301,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_sandals_01_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 125,
+     "worst_joint": "Ankle_R"
+    }
+   },
+   "r_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 301,
+     "worst_joint": "Head_M"
+    }
+   }
+  },
+  "arms_raised": {
+   "c_carancule_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 3,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_eyelashes_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 1132,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_hairs_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 5220,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_lowergums_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 209,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_lowerteeth_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 934,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_male04_body_geo": {
+    "linear": {
+     "max_cm": 4.171,
+     "mean_cm": 0.04824,
+     "p99_cm": 1.1598,
+     "worst_vertex": 68,
+     "worst_joint": "Shoulder_L"
+    },
+    "teacher": {
+     "max_cm": 0.0001,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 11814,
+     "worst_joint": "RingFinger3_R"
+    },
+    "baked": {
+     "max_cm": 2.1393,
+     "mean_cm": 0.03959,
+     "p99_cm": 0.8449,
+     "worst_vertex": 7821,
+     "worst_joint": "Shoulder_R"
+    }
+   },
+   "c_meniscus_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 535,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_mustache_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 1017,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_pant_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    },
+    "teacher": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    },
+    "baked": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    }
+   },
+   "c_shirt_geo": {
+    "linear": {
+     "max_cm": 4.7575,
+     "mean_cm": 0.04829,
+     "p99_cm": 1.4079,
+     "worst_vertex": 744,
+     "worst_joint": "Shoulder_R"
+    },
+    "teacher": {
+     "max_cm": 0.0007,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 15833,
+     "worst_joint": "Root_M"
+    },
+    "baked": {
+     "max_cm": 2.4931,
+     "mean_cm": 0.04711,
+     "p99_cm": 1.2003,
+     "worst_vertex": 4527,
+     "worst_joint": "Shoulder_R"
+    }
+   },
+   "c_tongue_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 768,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_uppergums_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 9429,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_upperteeth_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 5642,
+     "worst_joint": "Head_M"
+    }
+   },
+   "l_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 733,
+     "worst_joint": "Head_M"
+    }
+   },
+   "l_sandals_02_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 17657,
+     "worst_joint": "Ankle_L"
+    }
+   },
+   "l_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 733,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 301,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_sandals_01_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 403,
+     "worst_joint": "Toes_R"
+    }
+   },
+   "r_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 301,
+     "worst_joint": "Head_M"
+    }
+   }
+  },
+  "knee_bend": {
+   "c_carancule_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 3,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_eyelashes_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 1132,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_hairs_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 5220,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_lowergums_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 209,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_lowerteeth_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 934,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_male04_body_geo": {
+    "linear": {
+     "max_cm": 8.92,
+     "mean_cm": 0.09309,
+     "p99_cm": 2.4553,
+     "worst_vertex": 7698,
+     "worst_joint": "Hip_R"
+    },
+    "teacher": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 1150,
+     "worst_joint": "Hip_L"
+    },
+    "baked": {
+     "max_cm": 2.8099,
+     "mean_cm": 0.05488,
+     "p99_cm": 1.3002,
+     "worst_vertex": 1150,
+     "worst_joint": "Hip_L"
+    }
+   },
+   "c_meniscus_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 535,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_mustache_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 1017,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_pant_geo": {
+    "linear": {
+     "max_cm": 7.4675,
+     "mean_cm": 0.57899,
+     "p99_cm": 4.3538,
+     "worst_vertex": 1423,
+     "worst_joint": "Hip_R"
+    },
+    "teacher": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 7,
+     "worst_joint": "Root_M"
+    },
+    "baked": {
+     "max_cm": 3.3367,
+     "mean_cm": 0.41667,
+     "p99_cm": 2.3934,
+     "worst_vertex": 2276,
+     "worst_joint": "Hip_R"
+    }
+   },
+   "c_shirt_geo": {
+    "linear": {
+     "max_cm": 4.7264,
+     "mean_cm": 0.0787,
+     "p99_cm": 1.6816,
+     "worst_vertex": 1234,
+     "worst_joint": "Hip_L"
+    },
+    "teacher": {
+     "max_cm": 0.0025,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0001,
+     "worst_vertex": 15711,
+     "worst_joint": "Root_M"
+    },
+    "baked": {
+     "max_cm": 2.2482,
+     "mean_cm": 0.05555,
+     "p99_cm": 1.2569,
+     "worst_vertex": 458,
+     "worst_joint": "Hip_L"
+    }
+   },
+   "c_tongue_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 768,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_uppergums_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 9429,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_upperteeth_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 5642,
+     "worst_joint": "Head_M"
+    }
+   },
+   "l_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 733,
+     "worst_joint": "Head_M"
+    }
+   },
+   "l_sandals_02_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 2262,
+     "worst_joint": "Ankle_L"
+    }
+   },
+   "l_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 733,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 301,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_sandals_01_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 12829,
+     "worst_joint": "Ankle_R"
+    }
+   },
+   "r_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 301,
+     "worst_joint": "Head_M"
+    }
+   }
+  },
+  "wrist_twist": {
+   "c_carancule_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 3,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_eyelashes_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 1132,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_hairs_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 5220,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_lowergums_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 209,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_lowerteeth_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 934,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_male04_body_geo": {
+    "linear": {
+     "max_cm": 0.5692,
+     "mean_cm": 0.0124,
+     "p99_cm": 0.3071,
+     "worst_vertex": 4563,
+     "worst_joint": "ElbowPart2_L"
+    },
+    "teacher": {
+     "max_cm": 0.0001,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 4854,
+     "worst_joint": "MiddleFinger3_L"
+    },
+    "baked": {
+     "max_cm": 0.621,
+     "mean_cm": 0.0122,
+     "p99_cm": 0.3088,
+     "worst_vertex": 9833,
+     "worst_joint": "ElbowPart1_R"
+    }
+   },
+   "c_meniscus_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 535,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_mustache_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 1017,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_pant_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    },
+    "teacher": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    },
+    "baked": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    }
+   },
+   "c_shirt_geo": {
+    "linear": {
+     "max_cm": 0.0007,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 15833,
+     "worst_joint": "Root_M"
+    },
+    "teacher": {
+     "max_cm": 0.0007,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 15833,
+     "worst_joint": "Root_M"
+    },
+    "baked": {
+     "max_cm": 0.0007,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 15833,
+     "worst_joint": "Root_M"
+    }
+   },
+   "c_tongue_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 768,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_uppergums_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 9429,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_upperteeth_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 5642,
+     "worst_joint": "Head_M"
+    }
+   },
+   "l_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 733,
+     "worst_joint": "Head_M"
+    }
+   },
+   "l_sandals_02_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 17657,
+     "worst_joint": "Ankle_L"
+    }
+   },
+   "l_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 733,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 301,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_sandals_01_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 403,
+     "worst_joint": "Toes_R"
+    }
+   },
+   "r_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 301,
+     "worst_joint": "Head_M"
+    }
+   }
+  },
+  "spine_bend": {
+   "c_carancule_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 105,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_eyelashes_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 1254,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_hairs_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 4358,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_lowergums_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 1157,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_lowerteeth_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 1008,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_male04_body_geo": {
+    "linear": {
+     "max_cm": 1.8853,
+     "mean_cm": 0.02752,
+     "p99_cm": 0.6576,
+     "worst_vertex": 80,
+     "worst_joint": "Scapula_L"
+    },
+    "teacher": {
+     "max_cm": 0.0001,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 16138,
+     "worst_joint": "Head_M"
+    },
+    "baked": {
+     "max_cm": 0.8707,
+     "mean_cm": 0.02404,
+     "p99_cm": 0.478,
+     "worst_vertex": 176,
+     "worst_joint": "Spine1Part2_M"
+    }
+   },
+   "c_meniscus_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 135,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_mustache_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 1340,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_pant_geo": {
+    "linear": {
+     "max_cm": 0.6741,
+     "mean_cm": 0.02054,
+     "p99_cm": 0.2796,
+     "worst_vertex": 435,
+     "worst_joint": "Root_M"
+    },
+    "teacher": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 249,
+     "worst_joint": "Hip_R"
+    },
+    "baked": {
+     "max_cm": 0.2755,
+     "mean_cm": 0.01976,
+     "p99_cm": 0.1685,
+     "worst_vertex": 267,
+     "worst_joint": "Root_M"
+    }
+   },
+   "c_shirt_geo": {
+    "linear": {
+     "max_cm": 1.7815,
+     "mean_cm": 0.04371,
+     "p99_cm": 0.6441,
+     "worst_vertex": 799,
+     "worst_joint": "Shoulder_L"
+    },
+    "teacher": {
+     "max_cm": 0.0107,
+     "mean_cm": 2e-05,
+     "p99_cm": 0.0002,
+     "worst_vertex": 8387,
+     "worst_joint": "Chest_M"
+    },
+    "baked": {
+     "max_cm": 1.1169,
+     "mean_cm": 0.04626,
+     "p99_cm": 0.5807,
+     "worst_vertex": 799,
+     "worst_joint": "Shoulder_L"
+    }
+   },
+   "c_tongue_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 1037,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_uppergums_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 9510,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_upperteeth_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 5611,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "l_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 1030,
+     "worst_joint": "Head_M"
+    }
+   },
+   "l_sandals_02_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 17657,
+     "worst_joint": "Ankle_L"
+    }
+   },
+   "l_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 291,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 340,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_sandals_01_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 403,
+     "worst_joint": "Toes_R"
+    }
+   },
+   "r_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 771,
+     "worst_joint": "Head_M"
+    }
+   }
+  },
+  "head_turn": {
+   "c_carancule_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 305,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_eyelashes_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 1273,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_hairs_geo": {
+    "linear": {
+     "max_cm": 0.0179,
+     "mean_cm": 0.00027,
+     "p99_cm": 0.0089,
+     "worst_vertex": 4918,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_lowergums_geo": {
+    "linear": {
+     "max_cm": 0.0085,
+     "mean_cm": 0.00022,
+     "p99_cm": 0.0054,
+     "worst_vertex": 11023,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_lowerteeth_geo": {
+    "linear": {
+     "max_cm": 0.0062,
+     "mean_cm": 0.00022,
+     "p99_cm": 0.0045,
+     "worst_vertex": 2208,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_male04_body_geo": {
+    "linear": {
+     "max_cm": 2.5664,
+     "mean_cm": 0.0238,
+     "p99_cm": 0.6326,
+     "worst_vertex": 15434,
+     "worst_joint": "NeckPart2_M"
+    },
+    "teacher": {
+     "max_cm": 0.0001,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 16987,
+     "worst_joint": "Head_M"
+    },
+    "baked": {
+     "max_cm": 0.5234,
+     "mean_cm": 0.00642,
+     "p99_cm": 0.1434,
+     "worst_vertex": 17562,
+     "worst_joint": "NeckPart2_M"
+    }
+   },
+   "c_meniscus_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 486,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_mustache_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 297,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_pant_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    },
+    "teacher": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    },
+    "baked": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    }
+   },
+   "c_shirt_geo": {
+    "linear": {
+     "max_cm": 2.0269,
+     "mean_cm": 0.00746,
+     "p99_cm": 0.2219,
+     "worst_vertex": 1990,
+     "worst_joint": "NeckPart1_M"
+    },
+    "teacher": {
+     "max_cm": 0.0007,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0001,
+     "worst_vertex": 15833,
+     "worst_joint": "Root_M"
+    },
+    "baked": {
+     "max_cm": 0.6186,
+     "mean_cm": 0.00301,
+     "p99_cm": 0.1014,
+     "worst_vertex": 1990,
+     "worst_joint": "NeckPart1_M"
+    }
+   },
+   "c_tongue_geo": {
+    "linear": {
+     "max_cm": 0.0079,
+     "mean_cm": 0.00028,
+     "p99_cm": 0.0059,
+     "worst_vertex": 329,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_uppergums_geo": {
+    "linear": {
+     "max_cm": 0.005,
+     "mean_cm": 0.00027,
+     "p99_cm": 0.0035,
+     "worst_vertex": 1282,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_upperteeth_geo": {
+    "linear": {
+     "max_cm": 0.0054,
+     "mean_cm": 0.00034,
+     "p99_cm": 0.0042,
+     "worst_vertex": 4285,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "l_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 323,
+     "worst_joint": "Head_M"
+    }
+   },
+   "l_sandals_02_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 17657,
+     "worst_joint": "Ankle_L"
+    }
+   },
+   "l_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 781,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 180,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_sandals_01_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 403,
+     "worst_joint": "Toes_R"
+    }
+   },
+   "r_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 498,
+     "worst_joint": "Head_M"
+    }
+   }
+  },
+  "face": {
+   "c_carancule_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 3,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_eyelashes_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 1132,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_hairs_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 5220,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_lowergums_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 209,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_lowerteeth_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 934,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_male04_body_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 11475,
+     "worst_joint": "IndexFinger3_R"
+    },
+    "teacher": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 11475,
+     "worst_joint": "IndexFinger3_R"
+    },
+    "baked": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 11475,
+     "worst_joint": "IndexFinger3_R"
+    }
+   },
+   "c_meniscus_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 535,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_mustache_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 1017,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_pant_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    },
+    "teacher": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    },
+    "baked": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 253,
+     "worst_joint": "Root_M"
+    }
+   },
+   "c_shirt_geo": {
+    "linear": {
+     "max_cm": 0.0007,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 15833,
+     "worst_joint": "Root_M"
+    },
+    "teacher": {
+     "max_cm": 0.0007,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 15833,
+     "worst_joint": "Root_M"
+    },
+    "baked": {
+     "max_cm": 0.0007,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 15833,
+     "worst_joint": "Root_M"
+    }
+   },
+   "c_tongue_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 768,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_uppergums_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 9429,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_upperteeth_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 5642,
+     "worst_joint": "Head_M"
+    }
+   },
+   "l_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 733,
+     "worst_joint": "Head_M"
+    }
+   },
+   "l_sandals_02_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 17657,
+     "worst_joint": "Ankle_L"
+    }
+   },
+   "l_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 733,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 301,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_sandals_01_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 403,
+     "worst_joint": "Toes_R"
+    }
+   },
+   "r_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 301,
+     "worst_joint": "Head_M"
+    }
+   }
+  },
+  "combo": {
+   "c_carancule_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 40,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_eyelashes_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 1615,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_hairs_geo": {
+    "linear": {
+     "max_cm": 0.0155,
+     "mean_cm": 0.0002,
+     "p99_cm": 0.0058,
+     "worst_vertex": 4918,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_lowergums_geo": {
+    "linear": {
+     "max_cm": 0.0084,
+     "mean_cm": 0.00016,
+     "p99_cm": 0.0043,
+     "worst_vertex": 11023,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_lowerteeth_geo": {
+    "linear": {
+     "max_cm": 0.0065,
+     "mean_cm": 0.00015,
+     "p99_cm": 0.0039,
+     "worst_vertex": 2208,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_male04_body_geo": {
+    "linear": {
+     "max_cm": 9.5981,
+     "mean_cm": 0.19067,
+     "p99_cm": 2.6307,
+     "worst_vertex": 7698,
+     "worst_joint": "Hip_R"
+    },
+    "teacher": {
+     "max_cm": 0.0001,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 1081,
+     "worst_joint": "Hip_R"
+    },
+    "baked": {
+     "max_cm": 2.8744,
+     "mean_cm": 0.12397,
+     "p99_cm": 1.3338,
+     "worst_vertex": 1150,
+     "worst_joint": "Hip_L"
+    }
+   },
+   "c_meniscus_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 1012,
+     "worst_joint": "Head_M"
+    }
+   },
+   "c_mustache_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 1384,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_pant_geo": {
+    "linear": {
+     "max_cm": 8.0181,
+     "mean_cm": 0.59072,
+     "p99_cm": 4.5921,
+     "worst_vertex": 1423,
+     "worst_joint": "Hip_R"
+    },
+    "teacher": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 2333,
+     "worst_joint": "Hip_R"
+    },
+    "baked": {
+     "max_cm": 3.4057,
+     "mean_cm": 0.425,
+     "p99_cm": 2.4194,
+     "worst_vertex": 2276,
+     "worst_joint": "Hip_R"
+    }
+   },
+   "c_shirt_geo": {
+    "linear": {
+     "max_cm": 5.0768,
+     "mean_cm": 0.16291,
+     "p99_cm": 1.9589,
+     "worst_vertex": 1234,
+     "worst_joint": "Hip_L"
+    },
+    "teacher": {
+     "max_cm": 0.0107,
+     "mean_cm": 2e-05,
+     "p99_cm": 0.0002,
+     "worst_vertex": 8387,
+     "worst_joint": "Chest_M"
+    },
+    "baked": {
+     "max_cm": 2.3871,
+     "mean_cm": 0.12156,
+     "p99_cm": 1.3773,
+     "worst_vertex": 458,
+     "worst_joint": "Hip_L"
+    }
+   },
+   "c_tongue_geo": {
+    "linear": {
+     "max_cm": 0.0068,
+     "mean_cm": 0.00021,
+     "p99_cm": 0.0042,
+     "worst_vertex": 329,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_uppergums_geo": {
+    "linear": {
+     "max_cm": 0.0056,
+     "mean_cm": 0.00021,
+     "p99_cm": 0.0036,
+     "worst_vertex": 1282,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "c_upperteeth_geo": {
+    "linear": {
+     "max_cm": 0.006,
+     "mean_cm": 0.00025,
+     "p99_cm": 0.0043,
+     "worst_vertex": 4285,
+     "worst_joint": "Jaw_M"
+    }
+   },
+   "l_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 783,
+     "worst_joint": "Head_M"
+    }
+   },
+   "l_sandals_02_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 2262,
+     "worst_joint": "Ankle_L"
+    }
+   },
+   "l_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 233,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_iris_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 748,
+     "worst_joint": "Head_M"
+    }
+   },
+   "r_sandals_01_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 0.0,
+     "p99_cm": 0.0,
+     "worst_vertex": 12829,
+     "worst_joint": "Ankle_R"
+    }
+   },
+   "r_sclera_geo": {
+    "linear": {
+     "max_cm": 0.0,
+     "mean_cm": 1e-05,
+     "p99_cm": 0.0,
+     "worst_vertex": 538,
+     "worst_joint": "Head_M"
+    }
+   }
+  }
+ },
+ "summary": {
+  "c_carancule_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0,
+   "pose_max_at": "arms_raised",
+   "pose_max_joint": "Head_M",
+   "pose_mean_cm": 0.0
+  },
+  "c_eyelashes_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0,
+   "pose_max_at": "arms_raised",
+   "pose_max_joint": "Head_M",
+   "pose_mean_cm": 0.0
+  },
+  "c_hairs_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0179,
+   "pose_max_at": "head_turn",
+   "pose_max_joint": "Head_M",
+   "pose_mean_cm": 7e-05
+  },
+  "c_lowergums_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0085,
+   "pose_max_at": "head_turn",
+   "pose_max_joint": "Jaw_M",
+   "pose_mean_cm": 6e-05
+  },
+  "c_lowerteeth_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0065,
+   "pose_max_at": "combo",
+   "pose_max_joint": "Jaw_M",
+   "pose_mean_cm": 5e-05
+  },
+  "c_male04_body_geo": {
+   "variant": "baked",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 2.8744,
+   "pose_max_at": "combo",
+   "pose_max_joint": "Hip_L",
+   "pose_mean_cm": 0.0373
+  },
+  "c_meniscus_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0,
+   "pose_max_at": "arms_raised",
+   "pose_max_joint": "Head_M",
+   "pose_mean_cm": 0.0
+  },
+  "c_mustache_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0,
+   "pose_max_at": "arms_raised",
+   "pose_max_joint": "Jaw_M",
+   "pose_mean_cm": 0.0
+  },
+  "c_pant_geo": {
+   "variant": "baked",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 3.4057,
+   "pose_max_at": "combo",
+   "pose_max_joint": "Hip_R",
+   "pose_mean_cm": 0.12306
+  },
+  "c_shirt_geo": {
+   "variant": "baked",
+   "bind_max_cm": 0.0007,
+   "pose_max_cm": 2.4931,
+   "pose_max_at": "arms_raised",
+   "pose_max_joint": "Shoulder_R",
+   "pose_mean_cm": 0.03907
+  },
+  "c_tongue_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0079,
+   "pose_max_at": "head_turn",
+   "pose_max_joint": "Jaw_M",
+   "pose_mean_cm": 7e-05
+  },
+  "c_uppergums_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0056,
+   "pose_max_at": "combo",
+   "pose_max_joint": "Jaw_M",
+   "pose_mean_cm": 7e-05
+  },
+  "c_upperteeth_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.006,
+   "pose_max_at": "combo",
+   "pose_max_joint": "Jaw_M",
+   "pose_mean_cm": 9e-05
+  },
+  "l_iris_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0,
+   "pose_max_at": "arms_raised",
+   "pose_max_joint": "Head_M",
+   "pose_mean_cm": 0.0
+  },
+  "l_sandals_02_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0,
+   "pose_max_at": "arms_raised",
+   "pose_max_joint": "Ankle_L",
+   "pose_mean_cm": 0.0
+  },
+  "l_sclera_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0,
+   "pose_max_at": "arms_raised",
+   "pose_max_joint": "Head_M",
+   "pose_mean_cm": 0.0
+  },
+  "r_iris_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0,
+   "pose_max_at": "arms_raised",
+   "pose_max_joint": "Head_M",
+   "pose_mean_cm": 0.0
+  },
+  "r_sandals_01_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0,
+   "pose_max_at": "arms_raised",
+   "pose_max_joint": "Toes_R",
+   "pose_mean_cm": 0.0
+  },
+  "r_sclera_geo": {
+   "variant": "linear",
+   "bind_max_cm": 0.0,
+   "pose_max_cm": 0.0,
+   "pose_max_at": "arms_raised",
+   "pose_max_joint": "Head_M",
+   "pose_mean_cm": 0.0
+  }
+ },
+ "final_influences": {
+  "c_carancule_geo": {
+   "max_per_vertex": 1,
+   "joints_used": 1
+  },
+  "c_eyelashes_geo": {
+   "max_per_vertex": 1,
+   "joints_used": 1
+  },
+  "c_hairs_geo": {
+   "max_per_vertex": 5,
+   "joints_used": 5
+  },
+  "c_lowergums_geo": {
+   "max_per_vertex": 4,
+   "joints_used": 4
+  },
+  "c_lowerteeth_geo": {
+   "max_per_vertex": 4,
+   "joints_used": 4
+  },
+  "c_male04_body_geo": {
+   "max_per_vertex": 8,
+   "joints_used": 76
+  },
+  "c_meniscus_geo": {
+   "max_per_vertex": 1,
+   "joints_used": 1
+  },
+  "c_mustache_geo": {
+   "max_per_vertex": 2,
+   "joints_used": 2
+  },
+  "c_pant_geo": {
+   "max_per_vertex": 8,
+   "joints_used": 19
+  },
+  "c_shirt_geo": {
+   "max_per_vertex": 8,
+   "joints_used": 25
+  },
+  "c_tongue_geo": {
+   "max_per_vertex": 4,
+   "joints_used": 4
+  },
+  "c_uppergums_geo": {
+   "max_per_vertex": 4,
+   "joints_used": 4
+  },
+  "c_upperteeth_geo": {
+   "max_per_vertex": 4,
+   "joints_used": 4
+  },
+  "l_iris_geo": {
+   "max_per_vertex": 1,
+   "joints_used": 1
+  },
+  "l_sandals_02_geo": {
+   "max_per_vertex": 2,
+   "joints_used": 2
+  },
+  "l_sclera_geo": {
+   "max_per_vertex": 2,
+   "joints_used": 2
+  },
+  "r_iris_geo": {
+   "max_per_vertex": 2,
+   "joints_used": 2
+  },
+  "r_sandals_01_geo": {
+   "max_per_vertex": 2,
+   "joints_used": 2
+  },
+  "r_sclera_geo": {
+   "max_per_vertex": 2,
+   "joints_used": 2
+  }
+ },
+ "output_node_types": {
+  "time": 1,
+  "sequenceManager": 1,
+  "hardwareRenderingGlobals": 1,
+  "partition": 2,
+  "renderGlobalsList": 1,
+  "defaultLightList": 1,
+  "defaultShaderList": 1,
+  "postProcessList": 1,
+  "defaultRenderUtilityList": 1,
+  "defaultRenderingList": 1,
+  "lightList": 1,
+  "defaultTextureList": 1,
+  "lambert": 1,
+  "standardSurface": 1,
+  "openPBRSurface": 1,
+  "particleCloud": 1,
+  "shadingEngine": 2,
+  "materialInfo": 1,
+  "shaderGlow": 1,
+  "dof": 1,
+  "renderGlobals": 1,
+  "renderQuality": 1,
+  "resolution": 1,
+  "objectSet": 2,
+  "viewColorManager": 1,
+  "colorManagementGlobals": 1,
+  "hardwareRenderGlobals": 1,
+  "hwRenderGlobals": 1,
+  "hyperGraphInfo": 1,
+  "hyperLayout": 1,
+  "globalCacheControl": 1,
+  "strokeGlobals": 1,
+  "ikSystem": 1,
+  "dynController": 1,
+  "transform": 25,
+  "camera": 4,
+  "displayLayerManager": 1,
+  "lightLinker": 1,
+  "shapeEditorManager": 1,
+  "poseInterpolatorManager": 1,
+  "displayLayer": 1,
+  "renderLayerManager": 1,
+  "renderLayer": 1,
+  "script": 2,
+  "joint": 95,
+  "mesh": 38,
+  "skinCluster": 19,
+  "dagPose": 1
+ },
+ "output_dag_types": {
+  "transform": 25,
+  "camera": 4,
+  "mesh": 38,
+  "joint": 95
+ },
+ "joints_with_input_connections": [],
+ "usd": {
+  "skel_roots_raw": [
+   "/maleD"
+  ],
+  "skeletons_raw": [
+   "/maleD/root"
+  ],
+  "skeleton_path": "/maleD/root",
+  "joint_count": 95,
+  "duplicate_leaf_names": [],
+  "bad_identifier_names": [],
+  "rest_transforms_authored": true,
+  "bind_transforms_fixed_unskinned_joints": [
+   "ToesEnd_L",
+   "ToesEnd_R",
+   "EyeEnd_L",
+   "EyeEnd_R",
+   "HeadEnd_M",
+   "JawEnd_M",
+   "PinkyFinger4_L",
+   "RingFinger4_L",
+   "IndexFinger4_L",
+   "MiddleFinger4_L",
+   "ThumbFinger4_L",
+   "PinkyFinger4_R",
+   "RingFinger4_R",
+   "IndexFinger4_R",
+   "MiddleFinger4_R",
+   "ThumbFinger4_R"
+  ],
+  "bind_vs_rest_max_cm_skinned_joints": 0.0,
+  "meshes": {
+   "c_carancule_geo": {
+    "path": "/maleD/geo/c_carancule_geo",
+    "influences_per_vertex": 1,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "c_eyelashes_geo": {
+    "path": "/maleD/geo/c_eyelashes_geo",
+    "influences_per_vertex": 1,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "c_hairs_geo": {
+    "path": "/maleD/geo/c_hairs_geo",
+    "influences_per_vertex": 5,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "c_lowergums_geo": {
+    "path": "/maleD/geo/c_lowergums_geo",
+    "influences_per_vertex": 4,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "c_lowerteeth_geo": {
+    "path": "/maleD/geo/c_lowerteeth_geo",
+    "influences_per_vertex": 4,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "c_meniscus_geo": {
+    "path": "/maleD/geo/c_meniscus_geo",
+    "influences_per_vertex": 1,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "c_mustache_geo": {
+    "path": "/maleD/geo/c_mustache_geo",
+    "influences_per_vertex": 2,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "c_tongue_geo": {
+    "path": "/maleD/geo/c_tongue_geo",
+    "influences_per_vertex": 4,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "c_uppergums_geo": {
+    "path": "/maleD/geo/c_uppergums_geo",
+    "influences_per_vertex": 4,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "c_upperteeth_geo": {
+    "path": "/maleD/geo/c_upperteeth_geo",
+    "influences_per_vertex": 4,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "l_iris_geo": {
+    "path": "/maleD/geo/l_iris_geo",
+    "influences_per_vertex": 1,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "l_sandals_02_geo": {
+    "path": "/maleD/geo/l_sandals_02_geo",
+    "influences_per_vertex": 2,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "l_sclera_geo": {
+    "path": "/maleD/geo/l_sclera_geo",
+    "influences_per_vertex": 2,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "r_iris_geo": {
+    "path": "/maleD/geo/r_iris_geo",
+    "influences_per_vertex": 2,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "r_sandals_01_geo": {
+    "path": "/maleD/geo/r_sandals_01_geo",
+    "influences_per_vertex": 2,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "r_sclera_geo": {
+    "path": "/maleD/geo/r_sclera_geo",
+    "influences_per_vertex": 2,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "c_male04_body_geo": {
+    "path": "/maleD/geo/c_male04_body_geo",
+    "influences_per_vertex": 8,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "c_pant_geo": {
+    "path": "/maleD/geo/c_pant_geo",
+    "influences_per_vertex": 8,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   },
+   "c_shirt_geo": {
+    "path": "/maleD/geo/c_shirt_geo",
+    "influences_per_vertex": 8,
+    "skel_rel": [
+     "/maleD/root"
+    ],
+    "blendshapes": false
+   }
+  },
+  "usd_rest_skinning_max_err_cm": 3e-05
+ },
+ "seconds": 28.5
+}

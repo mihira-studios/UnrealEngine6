@@ -1,0 +1,12 @@
+[2026.11.03-16.19.16:476][ 32]LogPython: [e2e] WA A at [-598.9, 467.8, 15.0] facing [-0.217, 0.976]; B start [-583.7, 399.4, 15.0] side [-681.9, 449.3, 15.0] front [-620.6, 565.4, 15.0]
+[2026.11.03-16.19.16:562][ 32]LogPython: [e2e] WS preview ok=True failed_stage= message= start=-0.5 total=1.336205303929489 refusals=None
+[2026.11.03-16.19.16:562][ 32]LogPython: [e2e] WS   mark m001 arrive=-0.5 leave=-0.5
+[2026.11.03-16.19.16:562][ 32]LogPython: [e2e] WS   mark m002 arrive=0.17257644203863376 leave=0.17257644203863376
+[2026.11.03-16.19.16:562][ 32]LogPython: [e2e] WS   mark m003 arrive=0.853285614566011 leave=1.336205303929489
+[2026.11.03-16.19.16:562][ 32]LogPython: [e2e] WS     beat b001 turn dur=0.48291968936347796 lead=0.6807091725273773 leadDeg=-81.68510070328527 reason=turns -81.7 deg of -139.6 while arriving (the last 0.681 s of the walk in), 0.483 s standing after
+[2026.11.03-16.19.17:366][ 32]LogPython: [e2e] WS take /world/sc_02/takes/trailer_1_f81dfc7c/rt_ad777de2 state NEVER_BAKED reason None bakeable True
+[2026.11.03-16.19.18:079][ 32]LogPython: [e2e] WS BAKE STARTED /world/sc_02/takes/trailer_1_f81dfc7c/rt_ad777de2
+[2026.11.03-16.19.41:734][152]LogTheatreGenAnimBake: === Route.Bake END OK /world/sc_02/takes/trailer_1_f81dfc7c/rt_ad777de2 | outcome complete | 361 frames 881..1241 (shot 1001..1121; pre-shot frames stored) | artifact C:/projects/cor/publish/sequences/sc_02/sh003/takes/trailer_1_f81dfc7c/route_ad777de2/route_ad777de2_v001/sc_02_sh003_trailer_1_f81dfc7c_route_ad777de2_v001.usdc | record FRESH (island bake 5019b701-f3ed-4a23-8641-a4b0f692b18c) | ACTIVE | determinism not run | verify not requeste
+[2026.11.03-16.19.53:550][443]LogPython: [e2e] WS at shot+1.375s (frame 1034.0): B [-629.9, 548.0, 15.0], 19.71 cm from the GOAL, facing error 0.0 deg; closest to A 54.1 cm (frame 999); moving 5.98 cm/frame at the shot's first frame; outcome complete
+[2026.11.03-16.19.53:550][443]LogPython: [e2e] WS VERDICT FAIL goal 19.71<=10 cm, face 0.0<=10 deg, clearance 54.1>=60 cm
+[2026.11.03-16.19.56:576][625]LogPython: [agent-driver] 21:49:56 AGENT DRIVER DONE ok

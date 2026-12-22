@@ -1,0 +1,10 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "",
+	"Category": "",
+	"Description": "Theatre - standalone USD viewer/composer shell (additive, owns its own top-level UI).",
+	"TargetPlatforms": [
+		"Windows"
+	],
+	"DisableEnginePluginsByDefault": true
+}

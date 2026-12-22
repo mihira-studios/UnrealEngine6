@@ -1,0 +1,34 @@
+{
+  "timeout_s": 3600,
+  "quit": true,
+  "steps": [
+    {"wait_stage": true, "settle_s": 15, "timeout_s": 900},
+    {"cmd": "Theatre.Shell.ShotDesign"},
+    {"sleep_s": 20},
+    {"cmd": "Automation RunTests Theatre.Route.Sync+Theatre.Fight+Theatre.ShotSim.CompareFingerprints"},
+    {"wait_log": "Automation Test Queue Empty", "timeout_s": 900},
+    {"cmd": "Theatre.Shot.Load sh003"},
+    {"wait_shot": "sh003", "settle_s": 30, "timeout_s": 900},
+    {"cmds": [
+      "Theatre.Stage.ApplyComplexAsSimple",
+      "Theatre.Fight.Probe.Cancel",
+      "Theatre.GenAnim.RagdollSpike.Cancel",
+      "Theatre.GenAnim.MontageSpike.Cancel",
+      "Theatre.GenAnim.Settings.Reapply",
+      "Theatre.Nav.GroundProbeDiag 0",
+      "Theatre.Nav.DriverSpeedCmS -1",
+      "Theatre.Nav.DriverAccelCmS2 -1",
+      "Theatre.Nav.Group.MarkApproachDecelCmS2 -1",
+      "Theatre.Nav.AgentRadiusCm 34",
+      "Theatre.Nav.AgentHeightCm 180",
+      "a.ParallelAnimUpdate 1",
+      "DDCVar.ThreadSafeAnimationUpdate.Enable 1",
+      "a.MotionWarping.Disable 0",
+      "a.animnode.offsetrootbone.enable 1",
+      "a.ParallelBlendPhysics 1",
+      "Theatre.Fight.Probe 266.4 541.2 15 yaw=0 model=gasp after=1.5"
+    ]},
+    {"wait_log": "=== Theatre\\.Fight\\.Probe END", "timeout_s": 900},
+    {"sleep_s": 5}
+  ]
+}

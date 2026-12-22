@@ -1,0 +1,253 @@
+asset femaleB refs imported [] ui unit cm time film up y
+meshes 29 dropped (no skin) 1 influences 78 prefix '' unhandled deformers {}
+joints 95 rig-zero vs bind (cm @2m probe) 0.0024663252214441552 skin input->world scale [108.0] orphans ['Root_M'] max shear 0.0
+mesh c_bracelate_1 verts 9605 orig max infl 4 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_bracelate_2 verts 29003 orig max infl 3 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_carancule verts 542 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_dupata verts 2258 orig max infl 9 verts>8 143 zero-weight verts 0 deltaMush True
+mesh c_hairs verts 7315 orig max infl 14 verts>8 4354 zero-weight verts 0 deltaMush True
+mesh c_lower_cloth verts 2808 orig max infl 9 verts>8 102 zero-weight verts 0 deltaMush True
+mesh c_lowergums verts 12351 orig max infl 4 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_lowerteeth verts 3518 orig max infl 4 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_male01_body_geo verts 20875 orig max infl 9 verts>8 763 zero-weight verts 0 deltaMush True
+mesh c_meniscus verts 1128 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_nose_ring verts 400 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_payel_1 verts 9490 orig max infl 2 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_payel_2 verts 9490 orig max infl 3 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_tongue verts 1079 orig max infl 4 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_upper_cloth verts 6510 orig max infl 16 verts>8 3066 zero-weight verts 0 deltaMush True
+mesh c_uppergums verts 13821 orig max infl 4 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_upperteeth verts 6070 orig max infl 4 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_watch_padel_pt_1 verts 1714 orig max infl 3 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_watch_padel_pt_2 verts 162 orig max infl 3 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_watch_pt_1 verts 670 orig max infl 4 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_watch_pt_2 verts 290 orig max infl 4 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_watch_pt_3 verts 1274 orig max infl 4 verts>8 0 zero-weight verts 0 deltaMush True
+mesh c_watch_pt_4 verts 576 orig max infl 3 verts>8 0 zero-weight verts 0 deltaMush True
+mesh l_flops verts 2480 orig max infl 2 verts>8 0 zero-weight verts 0 deltaMush True
+mesh l_iris verts 1218 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh l_sclera verts 1026 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh r_flops verts 2480 orig max infl 2 verts>8 0 zero-weight verts 0 deltaMush True
+mesh r_iris verts 1218 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+mesh r_sclera verts 1026 orig max infl 1 verts>8 0 zero-weight verts 0 deltaMush True
+baked c_bracelate_1 {'vertices_solved': 6929, 'seconds': 2.0, 'max_infl': 3}
+baked c_bracelate_2 {'vertices_solved': 29003, 'seconds': 5.2, 'max_infl': 3}
+baked c_carancule {'vertices_solved': 0, 'seconds': 0.0, 'max_infl': 1}
+baked c_dupata {'vertices_solved': 2258, 'seconds': 0.9, 'max_infl': 8}
+baked c_hairs {'vertices_solved': 7060, 'seconds': 5.1, 'max_infl': 8}
+baked c_lower_cloth {'vertices_solved': 2808, 'seconds': 0.9, 'max_infl': 8}
+baked c_lowergums {'vertices_solved': 12351, 'seconds': 3.0, 'max_infl': 4}
+baked c_lowerteeth {'vertices_solved': 3518, 'seconds': 0.7, 'max_infl': 4}
+baked c_male01_body_geo {'vertices_solved': 16068, 'seconds': 4.4, 'max_infl': 8}
+baked c_meniscus {'vertices_solved': 0, 'seconds': 0.1, 'max_infl': 1}
+baked c_nose_ring {'vertices_solved': 0, 'seconds': 0.0, 'max_infl': 1}
+baked c_payel_1 {'vertices_solved': 8956, 'seconds': 1.5, 'max_infl': 3}
+baked c_payel_2 {'vertices_solved': 9490, 'seconds': 1.7, 'max_infl': 3}
+baked c_tongue {'vertices_solved': 1079, 'seconds': 0.3, 'max_infl': 4}
+baked c_upper_cloth {'vertices_solved': 6510, 'seconds': 4.4, 'max_infl': 8}
+baked c_uppergums {'vertices_solved': 13821, 'seconds': 2.5, 'max_infl': 4}
+baked c_upperteeth {'vertices_solved': 6070, 'seconds': 1.1, 'max_infl': 4}
+baked c_watch_padel_pt_1 {'vertices_solved': 1714, 'seconds': 0.4, 'max_infl': 3}
+baked c_watch_padel_pt_2 {'vertices_solved': 162, 'seconds': 0.1, 'max_infl': 3}
+baked c_watch_pt_1 {'vertices_solved': 670, 'seconds': 0.2, 'max_infl': 4}
+baked c_watch_pt_2 {'vertices_solved': 290, 'seconds': 0.1, 'max_infl': 2}
+baked c_watch_pt_3 {'vertices_solved': 757, 'seconds': 0.2, 'max_infl': 4}
+baked c_watch_pt_4 {'vertices_solved': 576, 'seconds': 0.1, 'max_infl': 3}
+baked l_flops {'vertices_solved': 1309, 'seconds': 0.3, 'max_infl': 2}
+baked l_iris {'vertices_solved': 0, 'seconds': 0.1, 'max_infl': 1}
+baked l_sclera {'vertices_solved': 0, 'seconds': 0.0, 'max_infl': 1}
+baked r_flops {'vertices_solved': 1364, 'seconds': 0.3, 'max_infl': 2}
+baked r_iris {'vertices_solved': 0, 'seconds': 0.1, 'max_infl': 1}
+baked r_sclera {'vertices_solved': 0, 'seconds': 0.1, 'max_infl': 1}
+bake total s 45.3
+pose arms_raised done
+pose knee_bend done
+pose wrist_twist done
+pose spine_bend done
+pose head_turn done
+pose face done
+pose combo done
+SUMMARY c_bracelate_1 {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.008, 'pose_max_at': 'combo', 'pose_max_joint': 'ElbowPart2_R', 'pose_mean_cm': 0.00012}
+SUMMARY c_bracelate_2 {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.1636, 'pose_max_at': 'wrist_twist', 'pose_max_joint': 'ElbowPart2_R', 'pose_mean_cm': 0.00357}
+SUMMARY c_carancule {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 0.0}
+SUMMARY c_dupata {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 2.4134, 'pose_max_at': 'combo', 'pose_max_joint': 'Root_M', 'pose_mean_cm': 0.05529}
+SUMMARY c_hairs {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.8389, 'pose_max_at': 'head_turn', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 0.01463}
+SUMMARY c_lower_cloth {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 2.1498, 'pose_max_at': 'combo', 'pose_max_joint': 'Root_M', 'pose_mean_cm': 0.07688}
+SUMMARY c_lowergums {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0787, 'pose_max_at': 'combo', 'pose_max_joint': 'NeckPart2_M', 'pose_mean_cm': 0.00029}
+SUMMARY c_lowerteeth {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0124, 'pose_max_at': 'head_turn', 'pose_max_joint': 'Jaw_M', 'pose_mean_cm': 0.00012}
+SUMMARY c_male01_body_geo {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 1.7935, 'pose_max_at': 'combo', 'pose_max_joint': 'Root_M', 'pose_mean_cm': 0.01954}
+SUMMARY c_meniscus {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0001, 'pose_max_at': 'head_turn', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 0.0}
+SUMMARY c_nose_ring {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0001, 'pose_max_at': 'spine_bend', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 1e-05}
+SUMMARY c_payel_1 {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0339, 'pose_max_at': 'knee_bend', 'pose_max_joint': 'Ankle_L', 'pose_mean_cm': 0.00028}
+SUMMARY c_payel_2 {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0253, 'pose_max_at': 'knee_bend', 'pose_max_joint': 'Ankle_R', 'pose_mean_cm': 0.00023}
+SUMMARY c_tongue {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.1485, 'pose_max_at': 'combo', 'pose_max_joint': 'Jaw_M', 'pose_mean_cm': 0.00223}
+SUMMARY c_upper_cloth {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 1.3902, 'pose_max_at': 'knee_bend', 'pose_max_joint': 'Knee_L', 'pose_mean_cm': 0.06717}
+SUMMARY c_uppergums {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0065, 'pose_max_at': 'combo', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 5e-05}
+SUMMARY c_upperteeth {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0087, 'pose_max_at': 'head_turn', 'pose_max_joint': 'Jaw_M', 'pose_mean_cm': 0.0001}
+SUMMARY c_watch_padel_pt_1 {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0492, 'pose_max_at': 'wrist_twist', 'pose_max_joint': 'ElbowPart2_L', 'pose_mean_cm': 0.00078}
+SUMMARY c_watch_padel_pt_2 {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0344, 'pose_max_at': 'wrist_twist', 'pose_max_joint': 'ElbowPart2_L', 'pose_mean_cm': 0.0032}
+SUMMARY c_watch_pt_1 {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0917, 'pose_max_at': 'wrist_twist', 'pose_max_joint': 'ElbowPart2_L', 'pose_mean_cm': 0.00382}
+SUMMARY c_watch_pt_2 {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0148, 'pose_max_at': 'wrist_twist', 'pose_max_joint': 'ElbowPart2_L', 'pose_mean_cm': 0.00048}
+SUMMARY c_watch_pt_3 {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0194, 'pose_max_at': 'wrist_twist', 'pose_max_joint': 'ElbowPart2_L', 'pose_mean_cm': 0.00027}
+SUMMARY c_watch_pt_4 {'variant': 'baked', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0447, 'pose_max_at': 'wrist_twist', 'pose_max_joint': 'ElbowPart2_L', 'pose_mean_cm': 0.00157}
+SUMMARY l_flops {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Toes_L', 'pose_mean_cm': 0.0}
+SUMMARY l_iris {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 0.0}
+SUMMARY l_sclera {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 0.0}
+SUMMARY r_flops {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Toes_R', 'pose_mean_cm': 0.0}
+SUMMARY r_iris {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 0.0}
+SUMMARY r_sclera {'variant': 'linear', 'bind_max_cm': 0.0, 'pose_max_cm': 0.0, 'pose_max_at': 'arms_raised', 'pose_max_joint': 'Head_M', 'pose_mean_cm': 0.0}
+removed leftover nodes ['aiImagerDenoiserOidn', 'aiOptions', 'distanceBetweenDL', 'ikRPsolver', 'ikSCsolver', 'ikSplineSolver']
+saved C:\dev\UnrealEngine\Engine\Plugins\Theatre\.crew\staging\rig_rebuild\femaleB\femaleB_clean.ma
+usd {
+ "skel_roots_raw": [
+  "/femaleB"
+ ],
+ "skeletons_raw": [
+  "/femaleB/root"
+ ],
+ "skeleton_path": "/femaleB/root",
+ "joint_count": 95,
+ "duplicate_leaf_names": [],
+ "bad_identifier_names": [],
+ "rest_transforms_authored": true,
+ "bind_transforms_fixed_unskinned_joints": [
+  "ToesEnd_L",
+  "ToesEnd_R",
+  "EyeEnd_L",
+  "EyeEnd_R",
+  "HeadEnd_M",
+  "JawEnd_M",
+  "PinkyFinger4_L",
+  "RingFinger4_L",
+  "IndexFinger4_L",
+  "MiddleFinger4_L",
+  "ThumbFinger4_L",
+  "PinkyFinger4_R",
+  "RingFinger4_R",
+  "IndexFinger4_R",
+  "MiddleFinger4_R",
+  "ThumbFinger4_R"
+ ],
+ "bind_vs_rest_max_cm_skinned_joints": 0.0,
+ "meshes": {
+  "c_carancule": {
+   "path": "/femaleB/geo/c_carancule",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "c_meniscus": {
+   "path": "/femaleB/geo/c_meniscus",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "c_nose_ring": {
+   "path": "/femaleB/geo/c_nose_ring",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "l_flops": {
+   "path": "/femaleB/geo/l_flops",
+   "influences_per_vertex": 2,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "l_iris": {
+   "path": "/femaleB/geo/l_iris",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "l_sclera": {
+   "path": "/femaleB/geo/l_sclera",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "r_flops": {
+   "path": "/femaleB/geo/r_flops",
+   "influences_per_vertex": 2,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "r_iris": {
+   "path": "/femaleB/geo/r_iris",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "r_sclera": {
+   "path": "/femaleB/geo/r_sclera",
+   "influences_per_vertex": 1,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "c_bracelate_1": {
+   "path": "/femaleB/geo/c_bracelate_1",
+   "influences_per_vertex": 3,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "c_bracelate_2": {
+   "path": "/femaleB/geo/c_bracelate_2",
+   "influences_per_vertex": 3,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "c_dupata": {
+   "path": "/femaleB/geo/c_dupata",
+   "influences_per_vertex": 8,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "c_hairs": {
+   "path": "/femaleB/geo/c_hairs",
+   "influences_per_vertex": 8,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "c_lower_cloth": {
+   "path": "/femaleB/geo/c_lower_cloth",
+   "influences_per_vertex": 8,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "c_lowergums": {
+   "path": "/femaleB/geo/c_lowergums",
+   "influences_per_vertex": 4,
+   "skel_rel": [
+    "/femaleB/root"
+   ],
+   "blendshapes": false
+  },
+  "c_lowerteeth

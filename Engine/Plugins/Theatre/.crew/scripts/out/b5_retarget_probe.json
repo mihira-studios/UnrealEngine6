@@ -1,0 +1,6166 @@
+{
+ "notes": [],
+ "warnings": [],
+ "prim": "/world/sc04/chr/Rudra",
+ "mesh": "/Engine/Transient.SK_root_9",
+ "crate": "C:\\projects\\gen63\\publish\\characters\\dcc\\Rudra\\8da20af5267dd73b\\geo\\v001\\Rudra_geo_v001.usdc",
+ "stock_target_pose": {
+  "name": "Default Pose",
+  "bone_offsets": 14,
+  "root_offset": [
+   0.0,
+   0.0,
+   0.29996772680397044
+  ]
+ },
+ "stock_ops": [
+  {
+   "index": 0,
+   "kind": "IKRetargetPelvisMotionController",
+   "name": "Pelvis Motion",
+   "enabled": true,
+   "settings": "<Struct 'IKRetargetPelvisMotionOpSettings' (0x00000257966716C0) {enabled: True, lod_threshold: -1, blend_to_absolute_offset: {x: 0.000000, y: 0.000000, z: 0.000000}, floor_constraint_weight: 0.000000, source_crotch_offset: 0.000000, target_crotch_offset: 0.000000, use_ground_falloff: False, ground_falloff_height_percent: 0.900000, rotation_alpha: 1.000000, rotation_offset_local: {pitch: 0.000000, yaw: 0.000000, roll: 0.000000}, rotation_offset_global: {pitch: 0.000000, yaw: 0.000000, roll: 0.000000}, translation_alpha: 1.000000, translation_offset_local: {x: 0.000000, y: 0.000000, z: 0.000000}, translation_offset_global: {x: 0.000000, y: 0.000000, z: -1.000000}, blend_to_source_translation: 0.000000, blend_to_source_translation_weights: {x: 1.000000, y: 1.000000, z: 1.000000}, scale_horizontal: 1.000000, scale_vertical: 1.000000, affect_ik_horizontal: 1.000000, affect_ik_vertical: 1.000000, debug_draw_size: 5.000000, debug_draw_thickness: 5.000000}>"
+  },
+  {
+   "index": 1,
+   "kind": "IKRetargetFKChainsController",
+   "name": "Retarget FK Chains",
+   "enabled": true,
+   "settings": "<Struct 'IKRetargetFKChainsOpSettings' (0x0000025986711E00) {enabled: True, lod_threshold: -1, ik_rig_asset: \"/Script/IKRig.IKRigDefinition'/TheatreLocomotion/Characters/UE5_Mannequins/Rigs/IK_UE5_Mannequin_Retarget.IK_UE5_Mannequin_Retarget'\", chains_to_retarget: ((TargetChainName=\"Root\",TranslationMode=GloballyScaled),(TargetChainName=\"Spine\"),(TargetChainName=\"Neck\"),(TargetChainName=\"Head\"),(TargetChainName=\"LeftClavicle\",RotationMode=OneToOne),(TargetChainName=\"LeftArm\"),(TargetChainName=\"LeftIndexMetacarpal\"),(TargetChainName=\"LeftIndex\"),(TargetChainName=\"LeftMiddleMetacarpal\"),(TargetChainName=\"LeftMiddle\"),(TargetChainName=\"LeftThumb\"),(TargetChainName=\"LeftPinkyMetacarpal\"),(TargetChainName=\"LeftPinky\"),(TargetChainName=\"LeftRingMetacarpal\"),(TargetChainName=\"LeftRing\"),(TargetChainName=\"RightClavicle\",RotationMode=OneToOne),(TargetChainName=\"RightArm\"),(TargetChainName=\"RightPinkyMetacarpal\"),(TargetChainName=\"RightPinky\"),(TargetChainName=\"RightRingMetacarpal\"),(TargetChainName=\"RightRing\"),(TargetChainName=\"RightMiddleMetacarpal\"),(TargetChainName=\"RightMiddle\"),(TargetChainName=\"RightIndexMetacarpal\"),(TargetChainName=\"RightIndex\"),(TargetChainName=\"RightThumb\"),(TargetChainName=\"RightLeg\"),(TargetChainName=\"RightToe\"),(TargetChainName=\"LeftLeg\"),(TargetChainName=\"LeftToe\"))}>"
+  },
+  {
+   "index": 2,
+   "kind": "IKRetargetBlendToSourceController",
+   "name": "Blend to Source",
+   "enabled": true,
+   "settings": "<Struct 'IKRetargetBlendToSourceOpSettings' (0x0000025BD2752370) {enabled: True, lod_threshold: -1, chains: ((TargetChainName=\"LeftLeg\",BlendToSource=1.000000,ApplyPelvisOffset=1.000000),(TargetChainName=\"LeftArm\",ApplyPelvisOffset=1.000000),(TargetChainName=\"RightLeg\",BlendToSource=1.000000,ApplyPelvisOffset=1.000000),(TargetChainName=\"RightArm\",ApplyPelvisOffset=1.000000)), alpha: 1.000000}>"
+  },
+  {
+   "index": 3,
+   "kind": "IKRetargetOffsetGoalsController",
+   "name": "Offset Goals",
+   "enabled": true,
+   "settings": "<Struct 'IKRetargetOffsetGoalsOpSettings' (0x0000025BD27521B0) {enabled: True, lod_threshold: -1, chains: ((TargetChainName=\"LeftLeg\"),(TargetChainName=\"LeftArm\"),(TargetChainName=\"RightLeg\"),(TargetChainName=\"RightArm\")), alpha: 1.000000, translation_alpha: 1.000000, rotation_alpha: 1.000000}>"
+  },
+  {
+   "index": 4,
+   "kind": "IKRetargetSpeedPlantingController",
+   "name": "Speed Plant IK Goals",
+   "enabled": true,
+   "settings": "<Struct 'IKRetargetSpeedPlantingOpSettings' (0x0000025986711860) {enabled: True, lod_threshold: -1, chains_to_speed_plant: ((TargetChainName=\"LeftLeg\"),(TargetChainName=\"LeftArm\"),(TargetChainName=\"RightLeg\"),(TargetChainName=\"RightArm\")), alpha: 1.000000, speed_threshold: 15.000000, blend_method: Spring, max_blend_speed: 900.000000, time_to_max_speed: 0.200000, arrival_speed_gain: 10.000000, spring_strength: 2.516461, debug_draw_size: 5.000000}>"
+  },
+  {
+   "index": 5,
+   "kind": "IKRetargetRunIKRigController",
+   "name": "Run IK Rig",
+   "enabled": true,
+   "settings": "<Struct 'IKRetargetRunIKRigOpSettings' (0x000002599E207E80) {enabled: True, lod_threshold: -1, chains: ((TargetChainName=\"LeftLeg\"),(TargetChainName=\"LeftArm\"),(TargetChainName=\"RightLeg\"),(TargetChainName=\"RightArm\")), ik_rig_asset: \"/Script/IKRig.IKRigDefinition'/TheatreLocomotion/Characters/UE5_Mannequins/Rigs/IK_UE5_Mannequin_Retarget.IK_UE5_Mannequin_Retarget'\"}>"
+  },
+  {
+   "index": 6,
+   "kind": "IKRetargetAlignPoleVectorController",
+   "name": "Pole Vector Alignment",
+   "enabled": false,
+   "settings": "<Struct 'IKRetargetAlignPoleVectorOpSettings' (0x0000025BD2752220) {enabled: False, lod_threshold: -1, ik_rig_asset: \"/Script/IKRig.IKRigDefinition'/TheatreLocomotion/Characters/UE5_Mannequins/Rigs/IK_UE5_Mannequin_Retarget.IK_UE5_Mannequin_Retarget'\", chains_to_align: ((TargetChainName=\"RightLeg\",bEnabled=True),(TargetChainName=\"LeftLeg\",bEnabled=True),(TargetChainName=\"root\"),(TargetChainName=\"Spine\"),(TargetChainName=\"Neck\"),(TargetChainName=\"head\"),(TargetChainName=\"LeftClavicle\"),(TargetChainName=\"LeftArm\"),(TargetChainName=\"LeftThumb\"),(TargetChainName=\"LeftIndex\"),(TargetChainName=\"LeftMiddle\"),(TargetChainName=\"LeftRing\"),(TargetChainName=\"LeftPinky\"),(TargetChainName=\"LeftIndexMetacarpal\"),(TargetChainName=\"LeftMiddleMetacarpal\"),(TargetChainName=\"LeftRingMetacarpal\"),(TargetChainName=\"LeftPinkyMetacarpal\"),(TargetChainName=\"RightClavicle\"),(TargetChainName=\"RightArm\"),(TargetChainName=\"RightThumb\"),(TargetChainName=\"RightIndex\"),(TargetChainName=\"RightMiddle\"),(TargetChainName=\"RightRing\"),(TargetChainName=\"RightPinky\"),(TargetChainName=\"RightIndexMetacarpal\"),(TargetChainName=\"RightMiddleMetacarpal\"),(TargetChainName=\"RightRingMetacarpal\"),(TargetChainName=\"RightPinkyMetacarpal\"),(TargetChainName=\"LeftToe\"),(TargetChainName=\"RightToe\")), alpha: 1.000000}>"
+  },
+  {
+   "index": 7,
+   "kind": "IKRetargetCurveRemapController",
+   "name": "Remap Curves",
+   "enabled": true,
+   "settings": "<Struct 'IKRetargetCurveRemapOpSettings' (0x000002599E2D54C0) {enabled: True, lod_threshold: -1, copy_all_source_curves: True, remap_curves: True, curves_to_remap: }>"
+  }
+ ],
+ "rest_vs_skm": {
+  "rows": [
+   {
+    "joint": "pelvis",
+    "usd_rest_deg": 120.00000000314546,
+    "char_ref_deg": 130.93857204247354
+   },
+   {
+    "joint": "spine_01",
+    "usd_rest_deg": 20.418544814104074,
+    "char_ref_deg": 14.457321828304924
+   },
+   {
+    "joint": "spine_02",
+    "usd_rest_deg": 4.899126490838817,
+    "char_ref_deg": 8.164017526220421
+   },
+   {
+    "joint": "spine_03",
+    "usd_rest_deg": 15.468304400077615,
+    "char_ref_deg": 10.946079405533514
+   },
+   {
+    "joint": "spine_04",
+    "usd_rest_deg": 8.295354930908928,
+    "char_ref_deg": 10.644577312048819
+   },
+   {
+    "joint": "spine_05",
+    "usd_rest_deg": 0.9636272205956972,
+    "char_ref_deg": 1.2112019082816217
+   },
+   {
+    "joint": "neck_01",
+    "usd_rest_deg": 33.7159702284993,
+    "char_ref_deg": 29.759299338487303
+   },
+   {
+    "joint": "neck_02",
+    "usd_rest_deg": 2.7060752655826796,
+    "char_ref_deg": 2.3870554375020965
+   },
+   {
+    "joint": "head",
+    "usd_rest_deg": 16.786020143818465,
+    "char_ref_deg": 16.786020140200538
+   },
+   {
+    "joint": "clavicle_l",
+    "usd_rest_deg": 129.2001769163591,
+    "char_ref_deg": 147.5959235681719
+   },
+   {
+    "joint": "upperarm_l",
+    "usd_rest_deg": 64.41156668068358,
+    "char_ref_deg": 47.100245406873476
+   },
+   {
+    "joint": "lowerarm_l",
+    "usd_rest_deg": 54.58200128857413,
+    "char_ref_deg": 49.11470192455778
+   },
+   {
+    "joint": "lowerarm_twist_02_l",
+    "usd_rest_deg": 3.721848926931091,
+    "char_ref_deg": 3.721848898934616
+   },
+   {
+    "joint": "lowerarm_twist_01_l",
+    "usd_rest_deg": 3.721841993428562,
+    "char_ref_deg": 3.721841959789299
+   },
+   {
+    "joint": "lowerarm_correctiveRoot_l",
+    "usd_rest_deg": 2.4650544744218035,
+    "char_ref_deg": 2.465054579142618
+   },
+   {
+    "joint": "lowerarm_in_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "lowerarm_out_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "lowerarm_fwd_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 3.975322658382858e-05
+   },
+   {
+    "joint": "lowerarm_bck_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 3.975322658382858e-05
+   },
+   {
+    "joint": "hand_l",
+    "usd_rest_deg": 3.3431893007374023,
+    "char_ref_deg": 23.29417758333547
+   },
+   {
+    "joint": "wrist_inner_l",
+    "usd_rest_deg": 22.95981233676905,
+    "char_ref_deg": 22.959808844063126
+   },
+   {
+    "joint": "wrist_outer_l",
+    "usd_rest_deg": 22.959812336769115,
+    "char_ref_deg": 22.959821093403285
+   },
+   {
+    "joint": "index_metacarpal_l",
+    "usd_rest_deg": 10.391470833932775,
+    "char_ref_deg": 24.1423180604881
+   },
+   {
+    "joint": "index_01_l",
+    "usd_rest_deg": 32.93897926220258,
+    "char_ref_deg": 27.326672302093186
+   },
+   {
+    "joint": "index_02_l",
+    "usd_rest_deg": 21.031540471342616,
+    "char_ref_deg": 14.892566514714701
+   },
+   {
+    "joint": "index_03_l",
+    "usd_rest_deg": 17.683229112265927,
+    "char_ref_deg": 17.68318095862216
+   },
+   {
+    "joint": "middle_metacarpal_l",
+    "usd_rest_deg": 3.283795671214618,
+    "char_ref_deg": 32.564523678747655
+   },
+   {
+    "joint": "middle_01_l",
+    "usd_rest_deg": 44.36427540666124,
+    "char_ref_deg": 33.16439561784924
+   },
+   {
+    "joint": "middle_02_l",
+    "usd_rest_deg": 29.29122965319535,
+    "char_ref_deg": 20.76921674384572
+   },
+   {
+    "joint": "middle_03_l",
+    "usd_rest_deg": 14.133148731097895,
+    "char_ref_deg": 14.133127761351885
+   },
+   {
+    "joint": "thumb_01_l",
+    "usd_rest_deg": 61.53529729985008,
+    "char_ref_deg": 52.01328776321918
+   },
+   {
+    "joint": "thumb_02_l",
+    "usd_rest_deg": 32.867242878063124,
+    "char_ref_deg": 35.10822861530582
+   },
+   {
+    "joint": "thumb_03_l",
+    "usd_rest_deg": 14.133148731097895,
+    "char_ref_deg": 14.133152242616564
+   },
+   {
+    "joint": "pinky_metacarpal_l",
+    "usd_rest_deg": 32.02724724576823,
+    "char_ref_deg": 54.66986422690145
+   },
+   {
+    "joint": "pinky_01_l",
+    "usd_rest_deg": 20.965592977592923,
+    "char_ref_deg": 21.279963526228855
+   },
+   {
+    "joint": "pinky_02_l",
+    "usd_rest_deg": 30.01726760326116,
+    "char_ref_deg": 21.115837514547504
+   },
+   {
+    "joint": "pinky_03_l",
+    "usd_rest_deg": 6.952620903235781,
+    "char_ref_deg": 6.952623415152698
+   },
+   {
+    "joint": "ring_metacarpal_l",
+    "usd_rest_deg": 16.835103349613732,
+    "char_ref_deg": 44.56200203477324
+   },
+   {
+    "joint": "ring_01_l",
+    "usd_rest_deg": 41.36759795532931,
+    "char_ref_deg": 34.147517781405604
+   },
+   {
+    "joint": "ring_02_l",
+    "usd_rest_deg": 26.757641898167428,
+    "char_ref_deg": 18.96396984978812
+   },
+   {
+    "joint": "ring_03_l",
+    "usd_rest_deg": 12.958585894837508,
+    "char_ref_deg": 12.9585769221799
+   },
+   {
+    "joint": "weapon_l",
+    "usd_rest_deg": 25.26989371095812,
+    "char_ref_deg": 25.269895743923517
+   },
+   {
+    "joint": "upperarm_twist_01_l",
+    "usd_rest_deg": 3.0799912249122823,
+    "char_ref_deg": 3.079991243925487
+   },
+   {
+    "joint": "upperarm_twistCor_01_l",
+    "usd_rest_deg": 3.0799912249122823,
+    "char_ref_deg": 3.0799912868901824
+   },
+   {
+    "joint": "upperarm_twist_02_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "upperarm_tricep_l",
+    "usd_rest_deg": 1.3668687525213576,
+    "char_ref_deg": 1.3668777859547432
+   },
+   {
+    "joint": "upperarm_bicep_l",
+    "usd_rest_deg": 1.366868752521891,
+    "char_ref_deg": 1.366861103912908
+   },
+   {
+    "joint": "upperarm_twistCor_02_l",
+    "usd_rest_deg": 9.237746605324215,
+    "char_ref_deg": 9.23774676963317
+   },
+   {
+    "joint": "upperarm_correctiveRoot_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "upperarm_bck_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 1.0029569411827041e-05
+   },
+   {
+    "joint": "upperarm_fwd_l",
+    "usd_rest_deg": 17.00386456923507,
+    "char_ref_deg": 17.003849915892108
+   },
+   {
+    "joint": "upperarm_in_l",
+    "usd_rest_deg": 67.12063117805266,
+    "char_ref_deg": 67.12063206870216
+   },
+   {
+    "joint": "upperarm_out_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "clavicle_out_l",
+    "usd_rest_deg": 7.49177880512134,
+    "char_ref_deg": 7.491778797937865
+   },
+   {
+    "joint": "clavicle_scap_l",
+    "usd_rest_deg": 179.75518788335742,
+    "char_ref_deg": 179.75518788775224
+   },
+   {
+    "joint": "clavicle_r",
+    "usd_rest_deg": 110.35077419683284,
+    "char_ref_deg": 94.56396061812623
+   },
+   {
+    "joint": "upperarm_r",
+    "usd_rest_deg": 64.41156668068358,
+    "char_ref_deg": 47.101105380908585
+   },
+   {
+    "joint": "lowerarm_r",
+    "usd_rest_deg": 54.58200128857413,
+    "char_ref_deg": 49.11460133244246
+   },
+   {
+    "joint": "lowerarm_twist_02_r",
+    "usd_rest_deg": 3.721848926931091,
+    "char_ref_deg": 3.721848898934616
+   },
+   {
+    "joint": "lowerarm_twist_01_r",
+    "usd_rest_deg": 3.721841993428562,
+    "char_ref_deg": 3.721841959789299
+   },
+   {
+    "joint": "lowerarm_correctiveRoot_r",
+    "usd_rest_deg": 2.4650544744218035,
+    "char_ref_deg": 2.465054575646896
+   },
+   {
+    "joint": "lowerarm_out_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "lowerarm_in_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "lowerarm_fwd_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 3.927358772757409e-05
+   },
+   {
+    "joint": "lowerarm_bck_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 3.927358772757409e-05
+   },
+   {
+    "joint": "hand_r",
+    "usd_rest_deg": 3.3431893007374023,
+    "char_ref_deg": 23.30112317800955
+   },
+   {
+    "joint": "wrist_inner_r",
+    "usd_rest_deg": 22.95981233676905,
+    "char_ref_deg": 22.95980936176575
+   },
+   {
+    "joint": "wrist_outer_r",
+    "usd_rest_deg": 22.959812336769115,
+    "char_ref_deg": 22.95982141032541
+   },
+   {
+    "joint": "pinky_metacarpal_r",
+    "usd_rest_deg": 32.02724724576823,
+    "char_ref_deg": 54.67295791672649
+   },
+   {
+    "joint": "pinky_01_r",
+    "usd_rest_deg": 20.965592977592923,
+    "char_ref_deg": 21.27848984895804
+   },
+   {
+    "joint": "pinky_02_r",
+    "usd_rest_deg": 30.01726760326116,
+    "char_ref_deg": 21.114486711640804
+   },
+   {
+    "joint": "pinky_03_r",
+    "usd_rest_deg": 6.952620894197379,
+    "char_ref_deg": 6.952622223968554
+   },
+   {
+    "joint": "ring_metacarpal_r",
+    "usd_rest_deg": 16.835103349613732,
+    "char_ref_deg": 44.56872814925635
+   },
+   {
+    "joint": "ring_01_r",
+    "usd_rest_deg": 41.36759795532931,
+    "char_ref_deg": 34.14706759990327
+   },
+   {
+    "joint": "ring_02_r",
+    "usd_rest_deg": 26.757641898167428,
+    "char_ref_deg": 18.96396661234113
+   },
+   {
+    "joint": "ring_03_r",
+    "usd_rest_deg": 12.958585894837508,
+    "char_ref_deg": 12.958574943194026
+   },
+   {
+    "joint": "middle_metacarpal_r",
+    "usd_rest_deg": 3.283795671214618,
+    "char_ref_deg": 32.57158970984748
+   },
+   {
+    "joint": "middle_01_r",
+    "usd_rest_deg": 44.36427540666126,
+    "char_ref_deg": 33.16335009693708
+   },
+   {
+    "joint": "middle_02_r",
+    "usd_rest_deg": 29.29122965319535,
+    "char_ref_deg": 20.770425636541862
+   },
+   {
+    "joint": "middle_03_r",
+    "usd_rest_deg": 14.133148731097895,
+    "char_ref_deg": 14.133126089254558
+   },
+   {
+    "joint": "index_metacarpal_r",
+    "usd_rest_deg": 10.391470833932775,
+    "char_ref_deg": 24.15104025297933
+   },
+   {
+    "joint": "index_01_r",
+    "usd_rest_deg": 32.93897926220258,
+    "char_ref_deg": 27.32830173746115
+   },
+   {
+    "joint": "index_02_r",
+    "usd_rest_deg": 21.031540471342616,
+    "char_ref_deg": 14.892039421592486
+   },
+   {
+    "joint": "index_03_r",
+    "usd_rest_deg": 17.683229112265927,
+    "char_ref_deg": 17.683179160037053
+   },
+   {
+    "joint": "thumb_01_r",
+    "usd_rest_deg": 61.53529729985008,
+    "char_ref_deg": 52.009662904082255
+   },
+   {
+    "joint": "thumb_02_r",
+    "usd_rest_deg": 32.867242878063124,
+    "char_ref_deg": 35.107677707177885
+   },
+   {
+    "joint": "thumb_03_r",
+    "usd_rest_deg": 14.133148731097895,
+    "char_ref_deg": 14.133152270398517
+   },
+   {
+    "joint": "weapon_r",
+    "usd_rest_deg": 25.269894842843485,
+    "char_ref_deg": 25.2698968815722
+   },
+   {
+    "joint": "upperarm_twist_01_r",
+    "usd_rest_deg": 3.0799912249122823,
+    "char_ref_deg": 3.079991243925487
+   },
+   {
+    "joint": "upperarm_twistCor_01_r",
+    "usd_rest_deg": 3.0799912249122823,
+    "char_ref_deg": 3.0799912868904187
+   },
+   {
+    "joint": "upperarm_twist_02_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "upperarm_tricep_r",
+    "usd_rest_deg": 1.3668687525213576,
+    "char_ref_deg": 1.3668774837457784
+   },
+   {
+    "joint": "upperarm_bicep_r",
+    "usd_rest_deg": 1.366868752521891,
+    "char_ref_deg": 1.3668613933792584
+   },
+   {
+    "joint": "upperarm_twistCor_02_r",
+    "usd_rest_deg": 9.237746605324215,
+    "char_ref_deg": 9.237746769633247
+   },
+   {
+    "joint": "upperarm_correctiveRoot_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "upperarm_bck_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 9.956626120759437e-06
+   },
+   {
+    "joint": "upperarm_in_r",
+    "usd_rest_deg": 67.12063117549411,
+    "char_ref_deg": 67.12063206785518
+   },
+   {
+    "joint": "upperarm_fwd_r",
+    "usd_rest_deg": 17.00386456923507,
+    "char_ref_deg": 17.003850840250692
+   },
+   {
+    "joint": "upperarm_out_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "clavicle_out_r",
+    "usd_rest_deg": 7.49177880512134,
+    "char_ref_deg": 7.491778797937865
+   },
+   {
+    "joint": "clavicle_scap_r",
+    "usd_rest_deg": 179.75518788335742,
+    "char_ref_deg": 179.75518788775224
+   },
+   {
+    "joint": "clavicle_pec_r",
+    "usd_rest_deg": 116.42323444984328,
+    "char_ref_deg": 116.4232344710946
+   },
+   {
+    "joint": "spine_04_latissimus_l",
+    "usd_rest_deg": 129.6375134518652,
+    "char_ref_deg": 129.637513251009
+   },
+   {
+    "joint": "spine_04_latissimus_r",
+    "usd_rest_deg": 114.35335311437397,
+    "char_ref_deg": 114.35335312251465
+   },
+   {
+    "joint": "clavicle_pec_l",
+    "usd_rest_deg": 123.51010765785146,
+    "char_ref_deg": 123.51010764819372
+   },
+   {
+    "joint": "thigh_r",
+    "usd_rest_deg": 179.80436419013387,
+    "char_ref_deg": 178.99473498300733
+   },
+   {
+    "joint": "calf_r",
+    "usd_rest_deg": 7.076793544021151,
+    "char_ref_deg": 9.229520168589705
+   },
+   {
+    "joint": "foot_r",
+    "usd_rest_deg": 5.758632426260438,
+    "char_ref_deg": 5.98876958684656
+   },
+   {
+    "joint": "ball_r",
+    "usd_rest_deg": 120.00000000000001,
+    "char_ref_deg": 120.00000019255425
+   },
+   {
+    "joint": "ankle_fwd_r",
+    "usd_rest_deg": 8.161501647846384,
+    "char_ref_deg": 8.161501971508827
+   },
+   {
+    "joint": "ankle_bck_r",
+    "usd_rest_deg": 8.161501647846384,
+    "char_ref_deg": 8.161501396982697
+   },
+   {
+    "joint": "calf_twist_02_r",
+    "usd_rest_deg": 3.785399710978777,
+    "char_ref_deg": 3.78539971027117
+   },
+   {
+    "joint": "calf_twistCor_02_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "calf_twist_01_r",
+    "usd_rest_deg": 3.785399710978777,
+    "char_ref_deg": 3.78539971027117
+   },
+   {
+    "joint": "calf_correctiveRoot_r",
+    "usd_rest_deg": 0.21723779704048454,
+    "char_ref_deg": 0.21723780075497082
+   },
+   {
+    "joint": "calf_kneeBack_r",
+    "usd_rest_deg": 4.075669944267678,
+    "char_ref_deg": 4.075669831811522
+   },
+   {
+    "joint": "calf_knee_r",
+    "usd_rest_deg": 4.075669944267678,
+    "char_ref_deg": 4.075670036318916
+   },
+   {
+    "joint": "thigh_twist_01_r",
+    "usd_rest_deg": 1.8844908998453807,
+    "char_ref_deg": 1.884490897953566
+   },
+   {
+    "joint": "thigh_twistCor_01_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_twist_02_r",
+    "usd_rest_deg": 1.8844908998453807,
+    "char_ref_deg": 1.884490897953566
+   },
+   {
+    "joint": "thigh_twistCor_02_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_correctiveRoot_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_fwd_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_bck_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_out_r",
+    "usd_rest_deg": 1.2074182697257333e-06,
+    "char_ref_deg": 1.2074182697257333e-06
+   },
+   {
+    "joint": "thigh_in_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_bck_lwr_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_fwd_lwr_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_l",
+    "usd_rest_deg": 6.696952064724066,
+    "char_ref_deg": 14.004654945658675
+   },
+   {
+    "joint": "calf_l",
+    "usd_rest_deg": 7.076793544021151,
+    "char_ref_deg": 9.229520471350082
+   },
+   {
+    "joint": "foot_l",
+    "usd_rest_deg": 5.758632426260438,
+    "char_ref_deg": 5.988918687005731
+   },
+   {
+    "joint": "ball_l",
+    "usd_rest_deg": 120.00000000000001,
+    "char_ref_deg": 120.00000019255482
+   },
+   {
+    "joint": "ankle_bck_l",
+    "usd_rest_deg": 8.161350417986062,
+    "char_ref_deg": 8.161350082844722
+   },
+   {
+    "joint": "ankle_fwd_l",
+    "usd_rest_deg": 8.161350417986151,
+    "char_ref_deg": 8.161350759249881
+   },
+   {
+    "joint": "calf_twist_02_l",
+    "usd_rest_deg": 3.785399710978777,
+    "char_ref_deg": 3.78539971027117
+   },
+   {
+    "joint": "calf_twistCor_02_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "calf_twist_01_l",
+    "usd_rest_deg": 3.785399710978777,
+    "char_ref_deg": 3.78539971027117
+   },
+   {
+    "joint": "calf_correctiveRoot_l",
+    "usd_rest_deg": 0.21723779704048454,
+    "char_ref_deg": 0.21723780075497082
+   },
+   {
+    "joint": "calf_kneeBack_l",
+    "usd_rest_deg": 4.074758252372736,
+    "char_ref_deg": 4.074758167159774
+   },
+   {
+    "joint": "calf_knee_l",
+    "usd_rest_deg": 4.074758252372377,
+    "char_ref_deg": 4.0747583720070075
+   },
+   {
+    "joint": "thigh_twist_01_l",
+    "usd_rest_deg": 1.8844908998453807,
+    "char_ref_deg": 1.884490897953566
+   },
+   {
+    "joint": "thigh_twistCor_01_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_twist_02_l",
+    "usd_rest_deg": 1.8844908998453807,
+    "char_ref_deg": 1.884490897953566
+   },
+   {
+    "joint": "thigh_twistCor_02_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_correctiveRoot_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_bck_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_fwd_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_out_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_bck_lwr_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_in_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "thigh_fwd_lwr_l",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "ik_foot_root",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "ik_foot_l",
+    "usd_rest_deg": 119.69215086778485,
+    "char_ref_deg": 119.69215089724729
+   },
+   {
+    "joint": "ik_foot_r",
+    "usd_rest_deg": 119.69215086778485,
+    "char_ref_deg": 119.69215089724729
+   },
+   {
+    "joint": "ik_hand_root",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "ik_hand_gun",
+    "usd_rest_deg": 86.414333229715,
+    "char_ref_deg": 86.41433322558765
+   },
+   {
+    "joint": "ik_hand_l",
+    "usd_rest_deg": 155.80806296457914,
+    "char_ref_deg": 155.80806295306888
+   },
+   {
+    "joint": "ik_hand_r",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "interaction",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   },
+   {
+    "joint": "center_of_mass",
+    "usd_rest_deg": 0.0,
+    "char_ref_deg": 0.0
+   }
+  ],
+  "median_usd_rest_deg": 6.95262089871658
+ },
+ "stock_offsets_deg": {
+  "hand_r": 18.100075249450583,
+  "hand_l": 18.100074726725232,
+  "upperarm_l": 13.605296368996303,
+  "upperarm_r": 13.605293917462967,
+  "lowerarm_l": 11.931120360232605,
+  "lowerarm_r": 11.931119830520688,
+  "thigh_l": 9.076865016644547,
+  "thigh_r": 9.076865016644547,
+  "foot_l": 5.465578139979961,
+  "foot_r": 5.465578139979961,
+  "calf_l": 1.916594153025197,
+  "calf_r": 1.916594153025197,
+  "ball_l": 0.13414880103245738,
+  "ball_r": 0.13414880103245738
+ },
+ "frame_map": {
+  "K": [
+   [
+    1.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    1.0
+   ],
+   [
+    0.0,
+    1.0,
+    0.0
+   ]
+  ],
+  "bind_vs_ref_median_deg": 0.0,
+  "bind_vs_ref_max_deg": 8.514653369709733e-05
+ },
+ "bind_to_rest_gap_deg": {
+  "median": 6.037091348628667e-07,
+  "max": 33.56053891099761
+ },
+ "rest_global": {
+  "RTG_B5_glob_1to1": {
+   "pelvis": 0.0,
+   "spine_01": 0.0,
+   "spine_03": 0.0,
+   "spine_05": 0.0,
+   "neck_01": 0.0,
+   "head": 0.0,
+   "clavicle_l": 0.0,
+   "upperarm_l": 13.605296368996195,
+   "lowerarm_l": 18.165473225471334,
+   "hand_l": 19.14608859122699,
+   "clavicle_r": 0.0,
+   "upperarm_r": 13.605293917462806,
+   "lowerarm_r": 18.16547427163129,
+   "hand_r": 19.146092524647838,
+   "thigh_r": 9.076865016644064,
+   "calf_r": 8.408675132108627,
+   "foot_r": 3.541126535248786,
+   "ball_r": 3.579351828653686,
+   "thigh_l": 9.076865016644225,
+   "calf_l": 8.408675132108712,
+   "foot_l": 3.541126535249198,
+   "ball_l": 3.5793518286540933
+  }
+ },
+ "own_setup": {
+  "driven": 66,
+  "rebuilt": 197,
+  "pelvis_scale": 0.9926257708631925,
+  "swing_deg": {
+   "root": 2.69352520223685,
+   "pelvis": 20.503306934699093,
+   "spine_01": 1.2292377424790397,
+   "spine_02": 4.9473112949521205,
+   "spine_03": 1.7047032409057779,
+   "spine_04": 10.39341956976858,
+   "spine_05": 0.056075887821330855,
+   "neck_01": 4.508453698710553,
+   "neck_02": 7.208440938564023,
+   "clavicle_l": 34.519621220513386,
+   "upperarm_l": 23.290930800042556,
+   "lowerarm_l": 19.201133666454894,
+   "hand_l": 3.766946282175957,
+   "index_metacarpal_l": 16.602681182361195,
+   "index_01_l": 4.639130639039353,
+   "index_02_l": 35.28991958203915,
+   "middle_metacarpal_l": 16.00252271252525,
+   "middle_01_l": 12.054194352820486,
+   "middle_02_l": 42.25915776520191,
+   "thumb_01_l": 28.643488018933187,
+   "thumb_02_l": 3.360988074853073,
+   "pinky_metacarpal_l": 11.800956417730575,
+   "pinky_01_l": 16.022978129418114,
+   "pinky_02_l": 34.23593534926619,
+   "ring_metacarpal_l": 18.623021395146868,
+   "ring_01_l": 11.699140911928414,
+   "ring_02_l": 37.266155278503376,
+   "clavicle_r": 34.51966830789492,
+   "upperarm_r": 23.290942775532635,
+   "lowerarm_r": 19.20110992637543,
+   "hand_r": 3.768177097738764,
+   "pinky_metacarpal_r": 11.8006414781337,
+   "pinky_01_r": 16.02360717535047,
+   "pinky_02_r": 34.226982166108094,
+   "ring_metacarpal_r": 18.620901834390782,
+   "ring_01_r": 11.70035261976153,
+   "ring_02_r": 37.266067172517815,
+   "middle_metacarpal_r": 15.99969972544543,
+   "middle_01_r": 12.109394860756936,
+   "middle_02_r": 42.325189207788455,
+   "index_metacarpal_r": 16.600316348871594,
+   "index_01_r": 4.640294751246706,
+   "index_02_r": 35.29231198793385,
+   "thumb_01_r": 28.642081325470915,
+   "thumb_02_r": 3.3604632477097316,
+   "thigh_r": 21.025536506618888,
+   "calf_r": 3.5572548392722583,
+   "foot_r": 3.6220698840473413,
+   "thigh_l": 21.02553775748564,
+   "calf_l": 3.5572642729634527,
+   "foot_l": 3.6220409075833104
+  }
+ },
+ "character_units": 100.0,
+ "diag": {
+  "ref": {
+   "uefn": {
+    "root": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "pelvis": [
+     0.0,
+     -0.71,
+     93.12
+    ],
+    "head": [
+     0.0,
+     -1.69,
+     152.03
+    ],
+    "hand_l": [
+     51.97,
+     4.09,
+     102.69
+    ],
+    "ball_l": [
+     15.8,
+     9.35,
+     3.14
+    ]
+   },
+   "manny": {
+    "root": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "pelvis": [
+     -0.0,
+     2.28,
+     95.9
+    ],
+    "head": [
+     -0.0,
+     0.66,
+     162.58
+    ],
+    "hand_l": [
+     47.77,
+     15.7,
+     104.47
+    ],
+    "ball_l": [
+     15.78,
+     13.93,
+     0.75
+    ]
+   },
+   "character": {
+    "root": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "pelvis": [
+     0.0,
+     -505.23,
+     9243.25
+    ],
+    "head": [
+     0.0,
+     330.22,
+     16676.33
+    ],
+    "hand_l": [
+     5376.58,
+     -233.73,
+     10277.98
+    ],
+    "ball_l": [
+     1478.28,
+     854.86,
+     152.85
+    ]
+   }
+  },
+  "clip0": {
+   "source": {
+    "keys": 96,
+    "length": 3.1666667461395264,
+    "pos": {
+     "f0": {
+      "pelvis": [
+       2.34,
+       -226.6,
+       93.19
+      ],
+      "hand_l": [
+       29.4,
+       -214.36,
+       89.36
+      ],
+      "ball_l": [
+       6.84,
+       -218.06,
+       3.08
+      ]
+     },
+     "f48": {
+      "pelvis": [
+       -2.24,
+       190.11,
+       28.15
+      ],
+      "hand_l": [
+       56.75,
+       211.91,
+       59.17
+      ],
+      "ball_l": [
+       10.19,
+       239.01,
+       -37.21
+      ]
+     },
+     "f95": {
+      "pelvis": [
+       -1.46,
+       651.03,
+       -1412.43
+      ],
+      "hand_l": [
+       38.24,
+       682.38,
+       -1400.55
+      ],
+      "ball_l": [
+       17.55,
+       674.1,
+       -1490.33
+      ]
+     }
+    }
+   },
+   "manny": {
+    "keys": 96,
+    "length": 3.1666667461395264,
+    "skeleton": "/TheatreLocomotion/Characters/UE5_Mannequins/Meshes/SK_Mannequin.SK_Mannequin",
+    "pos": {
+     "f0": {
+      "pelvis": [
+       2.42,
+       -234.09,
+       95.28
+      ],
+      "hand_l": [
+       31.77,
+       -221.06,
+       92.87
+      ],
+      "ball_l": [
+       6.96,
+       -216.68,
+       1.07
+      ]
+     },
+     "f48": {
+      "pelvis": [
+       -2.31,
+       196.4,
+       28.08
+      ],
+      "hand_l": [
+       63.57,
+       222.06,
+       67.17
+      ],
+      "ball_l": [
+       10.35,
+       240.41,
+       -39.08
+      ]
+     },
+     "f95": {
+      "pelvis": [
+       -1.51,
+       672.55,
+       -1460.11
+      ],
+      "hand_l": [
+       41.94,
+       708.44,
+       -1442.89
+      ],
+      "ball_l": [
+       17.78,
+       675.07,
+       -1492.69
+      ]
+     }
+    }
+   },
+   "manny_fk": {
+    "keys": 96,
+    "length": 3.1666667461395264,
+    "skeleton": "/TheatreLocomotion/Characters/UE5_Mannequins/Meshes/SK_Mannequin.SK_Mannequin",
+    "pos": {
+     "f0": {
+      "pelvis": [
+       2.42,
+       -234.09,
+       95.28
+      ],
+      "hand_l": [
+       32.19,
+       -220.27,
+       93.02
+      ],
+      "ball_l": [
+       9.83,
+       -223.18,
+       0.52
+      ]
+     },
+     "f48": {
+      "pelvis": [
+       -2.31,
+       196.4,
+       28.08
+      ],
+      "hand_l": [
+       63.76,
+       222.92,
+       67.76
+      ],
+      "ball_l": [
+       13.44,
+       250.7,
+       -39.07
+      ]
+     },
+     "f95": {
+      "pelvis": [
+       -1.51,
+       672.55,
+       -1460.11
+      ],
+      "hand_l": [
+       42.01,
+       709.69,
+       -1442.73
+      ],
+      "ball_l": [
+       21.36,
+       699.73,
+       -1541.26
+      ]
+     }
+    }
+   },
+   "glob_1to1": {
+    "keys": 96,
+    "length": 3.1666667461395264,
+    "skeleton": "/Engine/Transient.SKEL_skel_9",
+    "pos": {
+     "f0": {
+      "pelvis": [
+       232.3,
+       -22493.36,
+       9250.07
+      ],
+      "hand_l": [
+       3299.05,
+       -20037.13,
+       9303.81
+      ],
+      "ball_l": [
+       1035.17,
+       -21437.11,
+       395.35
+      ]
+     },
+     "f48": {
+      "pelvis": [
+       -222.16,
+       18871.8,
+       2793.07
+      ],
+      "hand_l": [
+       6443.48,
+       22695.37,
+       6748.04
+      ],
+      "ball_l": [
+       1482.18,
+       24111.13,
+       -3343.68
+      ]
+     },
+     "f95": {
+      "pelvis": [
+       -145.36,
+       64624.97,
+       -140206.93
+      ],
+      "hand_l": [
+       4076.37,
+       69538.1,
+       -138479.94
+      ],
+      "ball_l": [
+       2202.1,
+       67240.22,
+       -147583.36
+      ]
+     }
+    }
+   }
+  }
+ },
+ "results": {
+  "M_Neutral_Traversal_Vault_1_0_walk_F_Rfoot": {
+   "manny": {
+    "hand_cm": {
+     "n": 0,
+     "median": null,
+     "max": null
+    },
+    "foot_cm": {
+     "n": 13,
+     "median": 4.488015481289198,
+     "max": 5.004029754475049
+    },
+    "arm_deg": {
+     "median": 3.102260062769982,
+     "max": 8.147535064105265
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.276524547464492,
+      1.2662856875405428
+     ],
+     "lowerarm_l>hand_l": [
+      3.2037672498849545,
+      1.138214302486944
+     ],
+     "upperarm_r>lowerarm_r": [
+      3.042762633324715,
+      0.9976523735431853
+     ],
+     "lowerarm_r>hand_r": [
+      3.0856448016798135,
+      0.8252778646074782
+     ]
+    },
+    "leg_deg": {
+     "median": 9.526717069769091,
+     "max": 83.2354416089482
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      9.296349486226053,
+      11.990085787100886
+     ],
+     "calf_l>foot_l": [
+      15.248562420842415,
+      20.090311286159306
+     ],
+     "thigh_r>calf_r": [
+      6.684076353028357,
+      14.872994819821846
+     ],
+     "calf_r>foot_r": [
+      14.099603229046672,
+      19.639890190676454
+     ]
+    },
+    "frame_rot_deg": 1.8251715053305326,
+    "noalign": {
+     "hand_cm": {
+      "n": 0,
+      "median": null,
+      "max": null
+     },
+     "foot_cm": {
+      "n": 13,
+      "median": 2.4598870531217543,
+      "max": 2.5976405701656216
+     },
+     "arm_deg": {
+      "median": 2.1969376040313993,
+      "max": 7.056256007565072
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       2.021801541205199,
+       1.0925019226252404
+      ],
+      "lowerarm_l>hand_l": [
+       2.467785204842416,
+       1.1392540808456002
+      ],
+      "upperarm_r>lowerarm_r": [
+       1.9360841205739205,
+       0.8800631718916113
+      ],
+      "lowerarm_r>hand_r": [
+       2.37879000384825,
+       1.001846963256238
+      ]
+     },
+     "leg_deg": {
+      "median": 8.721746311636892,
+      "max": 81.41283187045426
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       8.848947262469508,
+       12.595181942981633
+      ],
+      "calf_l>foot_l": [
+       13.45419701777702,
+       19.888372060776586
+      ],
+      "thigh_r>calf_r": [
+       5.344344803071224,
+       15.176342915468174
+      ],
+      "calf_r>foot_r": [
+       12.330836489511892,
+       19.039668376211758
+      ]
+     }
+    }
+   },
+   "manny_fk": {
+    "hand_cm": {
+     "n": 0,
+     "median": null,
+     "max": null
+    },
+    "foot_cm": {
+     "n": 13,
+     "median": 7.451840127803435,
+     "max": 7.947961672767786
+    },
+    "arm_deg": {
+     "median": 1.7612666657895728,
+     "max": 7.274530418370155
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      1.1889660279448448,
+      0.5084695969495676
+     ],
+     "lowerarm_l>hand_l": [
+      3.3074621841519667,
+      1.1836679156680856
+     ],
+     "upperarm_r>lowerarm_r": [
+      1.1504517095204907,
+      0.5310156258703079
+     ],
+     "lowerarm_r>hand_r": [
+      2.9775763615476194,
+      0.9576037318142752
+     ]
+    },
+    "leg_deg": {
+     "median": 1.821030064560972,
+     "max": 4.190397804305148
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      1.8112747836177552,
+      0.036484433517662
+     ],
+     "calf_l>foot_l": [
+      1.9928848391283074,
+      0.6895498490049298
+     ],
+     "thigh_r>calf_r": [
+      1.7793591195995289,
+      0.06126590241822847
+     ],
+     "calf_r>foot_r": [
+      2.053014200214001,
+      0.5111224122505507
+     ]
+    },
+    "frame_rot_deg": 1.8396394281852888,
+    "noalign": {
+     "hand_cm": {
+      "n": 0,
+      "median": null,
+      "max": null
+     },
+     "foot_cm": {
+      "n": 13,
+      "median": 6.787792381668227,
+      "max": 7.808322312753114
+     },
+     "arm_deg": {
+      "median": 0.6744374420208714,
+      "max": 6.191632244081088
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       3.176724347942878e-05,
+       2.7932744445571065e-05
+      ],
+      "lowerarm_l>hand_l": [
+       2.6061627764762925,
+       1.064465998786255
+      ],
+      "upperarm_r>lowerarm_r": [
+       3.022767181259985e-05,
+       2.180664041671792e-05
+      ],
+      "lowerarm_r>hand_r": [
+       2.3928670771734053,
+       0.9352868403873351
+      ]
+     },
+     "leg_deg": {
+      "median": 0.13657071530569043,
+      "max": 2.414267382855708
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       1.9119457687979087e-05,
+       1.6032594688101695e-05
+      ],
+      "calf_l>foot_l": [
+       0.9315781480291971,
+       0.4890810875012311
+      ],
+      "thigh_r>calf_r": [
+       2.1766939371667388e-05,
+       1.8686014437908643e-05
+      ],
+      "calf_r>foot_r": [
+       0.8613060982753116,
+       0.34929657636935113
+      ]
+     }
+    }
+   },
+   "glob_1to1": {
+    "hand_cm": {
+     "n": 0,
+     "median": null,
+     "max": null
+    },
+    "foot_cm": {
+     "n": 13,
+     "median": 28.265161542956918,
+     "max": 29.584231506763754
+    },
+    "arm_deg": {
+     "median": 5.714806442082271,
+     "max": 7.801935140053513
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      4.508466240390398,
+      1.9740493369525693
+     ],
+     "lowerarm_l>hand_l": [
+      6.003442547954405,
+      1.53484009797443
+     ],
+     "upperarm_r>lowerarm_r": [
+      4.487507025102494,
+      2.0451824325207486
+     ],
+     "lowerarm_r>hand_r": [
+      6.105194505948301,
+      1.6030156353420284
+     ]
+    },
+    "leg_deg": {
+     "median": 7.094845194690157,
+     "max": 7.475284825237984
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      6.99495691441653,
+      0.15400889760241995
+     ],
+     "calf_l>foot_l": [
+      7.260053605014566,
+      0.10558609471758294
+     ],
+     "thigh_r>calf_r": [
+      6.886390007951121,
+      0.22109034901727176
+     ],
+     "calf_r>foot_r": [
+      7.293411357090088,
+      0.09099809404994368
+     ]
+    },
+    "frame_rot_deg": 7.096145599343283,
+    "noalign": {
+     "hand_cm": {
+      "n": 0,
+      "median": null,
+      "max": null
+     },
+     "foot_cm": {
+      "n": 13,
+      "median": 4.844464251080217,
+      "max": 7.25899050579496
+     },
+     "arm_deg": {
+      "median": 0.8451529815086561,
+      "max": 1.6903472430313877
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       1.935637820268416e-05,
+       1.2283710467137433e-05
+      ],
+      "lowerarm_l>hand_l": [
+       1.6903071257139324,
+       1.6833135280560384e-05
+      ],
+      "upperarm_r>lowerarm_r": [
+       1.7382131764564392e-05,
+       1.3968958951673876e-05
+      ],
+      "lowerarm_r>hand_r": [
+       1.6903081540287603,
+       2.144792115449496e-05
+      ]
+     },
+     "leg_deg": {
+      "median": 0.29778339740522414,
+      "max": 0.5957650794457642
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       1.7150012120776696e-05,
+       5.983258933433003e-06
+      ],
+      "calf_l>foot_l": [
+       0.5956829646991322,
+       2.5193927432564507e-05
+      ],
+      "thigh_r>calf_r": [
+       1.6266557237189974e-05,
+       6.343662933863476e-06
+      ],
+      "calf_r>foot_r": [
+       0.5956869056909747,
+       1.9034006765684334e-05
+      ]
+     }
+    }
+   },
+   "own_fk": {
+    "hand_cm": {
+     "n": 0,
+     "median": null,
+     "max": null
+    },
+    "foot_cm": {
+     "n": 13,
+     "median": 25.231016800977113,
+     "max": 26.452088509367524
+    },
+    "arm_deg": {
+     "median": 5.368243706778662,
+     "max": 6.28333636334545
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.9719987951017064,
+      1.7510343746238073
+     ],
+     "lowerarm_l>hand_l": [
+      5.993002294914238,
+      1.4000366744487827
+     ],
+     "upperarm_r>lowerarm_r": [
+      4.006076672270979,
+      1.8105437565152231
+     ],
+     "lowerarm_r>hand_r": [
+      5.922771590143485,
+      1.3920219915055498
+     ]
+    },
+    "leg_deg": {
+     "median": 6.206720922444792,
+     "max": 6.283498865798694
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      6.189549557218136,
+      0.1428216921330252
+     ],
+     "calf_l>foot_l": [
+      6.251736586131111,
+      0.0859448347670656
+     ],
+     "thigh_r>calf_r": [
+      6.109019950376903,
+      0.18870177829949544
+     ],
+     "calf_r>foot_r": [
+      6.224651241530759,
+      0.08252164135547303
+     ]
+    },
+    "frame_rot_deg": 6.283498738091956,
+    "noalign": {
+     "hand_cm": {
+      "n": 0,
+      "median": null,
+      "max": null
+     },
+     "foot_cm": {
+      "n": 13,
+      "median": 3.98876760664835,
+      "max": 6.528702679923821
+     },
+     "arm_deg": {
+      "median": 3.769586546689477e-06,
+      "max": 4.573071791026155e-05
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       0.0,
+       3.915536465198958e-07
+      ],
+      "lowerarm_l>hand_l": [
+       0.0,
+       3.932092150324046e-07
+      ],
+      "upperarm_r>lowerarm_r": [
+       6.445849674396954e-06,
+       5.5077902497630156e-08
+      ],
+      "lowerarm_r>hand_r": [
+       4.5714775529470215e-05,
+       6.492357095657243e-09
+      ]
+     },
+     "leg_deg": {
+      "median": 2.2181690002066472e-06,
+      "max": 2.3505925099591037e-05
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.0,
+       4.852505360081863e-07
+      ],
+      "calf_l>foot_l": [
+       0.0,
+       5.114361694200722e-07
+      ],
+      "thigh_r>calf_r": [
+       3.1945284701301985e-06,
+       1.1845937352251189e-07
+      ],
+      "calf_r>foot_r": [
+       2.345936330062013e-05,
+       1.59997190563743e-08
+      ]
+     }
+    }
+   },
+   "own": {
+    "hand_cm": {
+     "n": 0,
+     "median": null,
+     "max": null
+    },
+    "foot_cm": {
+     "n": 13,
+     "median": 24.12278061689952,
+     "max": 25.294232047486364
+    },
+    "arm_deg": {
+     "median": 5.368243706778662,
+     "max": 6.28333636334545
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.9719987951017064,
+      1.7510343746238073
+     ],
+     "lowerarm_l>hand_l": [
+      5.993002294914238,
+      1.4000366744487827
+     ],
+     "upperarm_r>lowerarm_r": [
+      4.006076672270979,
+      1.8105437565152231
+     ],
+     "lowerarm_r>hand_r": [
+      5.922771590143485,
+      1.3920219915055498
+     ]
+    },
+    "leg_deg": {
+     "median": 6.1918126207626845,
+     "max": 19.25602779382385
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      6.185223816266333,
+      2.8131740534368053
+     ],
+     "calf_l>foot_l": [
+      6.247330772880687,
+      1.6496929549970207
+     ],
+     "thigh_r>calf_r": [
+      6.109019950376903,
+      1.8191684395015324
+     ],
+     "calf_r>foot_r": [
+      6.20978702230923,
+      0.712071256104235
+     ]
+    },
+    "frame_rot_deg": 6.283498738091956,
+    "noalign": {
+     "hand_cm": {
+      "n": 0,
+      "median": null,
+      "max": null
+     },
+     "foot_cm": {
+      "n": 13,
+      "median": 0.2558262197240509,
+      "max": 1.432590599575242
+     },
+     "arm_deg": {
+      "median": 3.769586546689477e-06,
+      "max": 4.573071791026155e-05
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       0.0,
+       3.915536465198958e-07
+      ],
+      "lowerarm_l>hand_l": [
+       0.0,
+       3.932092150324046e-07
+      ],
+      "upperarm_r>lowerarm_r": [
+       6.445849674396954e-06,
+       5.5077902497630156e-08
+      ],
+      "lowerarm_r>hand_r": [
+       4.5714775529470215e-05,
+       6.492357095657243e-09
+      ]
+     },
+     "leg_deg": {
+      "median": 3.1945284701301985e-06,
+      "max": 13.333273412684203
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.0,
+       2.824831859704511
+      ],
+      "calf_l>foot_l": [
+       8.537736462515939e-07,
+       2.7191498208660545
+      ],
+      "thigh_r>calf_r": [
+       3.1945284701301985e-06,
+       1.751699141018691
+      ],
+      "calf_r>foot_r": [
+       2.347489416183844e-05,
+       1.223994402395725
+      ]
+     }
+    }
+   },
+   "own_clip": {
+    "hand_cm": {
+     "n": 0,
+     "median": null,
+     "max": null
+    },
+    "foot_cm": {
+     "n": 13,
+     "median": 24.12280077833651,
+     "max": 25.294257914557534
+    },
+    "arm_deg": {
+     "median": 5.368230726685891,
+     "max": 6.283336556851799
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.9720018759858124,
+      1.7510344836228453
+     ],
+     "lowerarm_l>hand_l": [
+      5.993010181090449,
+      1.400041249832272
+     ],
+     "upperarm_r>lowerarm_r": [
+      4.006064834984165,
+      1.810548416749988
+     ],
+     "lowerarm_r>hand_r": [
+      5.922805538431344,
+      1.3920237195156648
+     ]
+    },
+    "leg_deg": {
+     "median": 6.191820926243144,
+     "max": 19.256036258268352
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      6.185234349058441,
+      2.8131727423563406
+     ],
+     "calf_l>foot_l": [
+      6.247335587911145,
+      1.649691775427401
+     ],
+     "thigh_r>calf_r": [
+      6.109041642841694,
+      1.8191679352861505
+     ],
+     "calf_r>foot_r": [
+      6.209793677778329,
+      0.7120701406000592
+     ]
+    },
+    "frame_rot_deg": 6.283504691645707,
+    "noalign": {
+     "hand_cm": {
+      "n": 0,
+      "median": null,
+      "max": null
+     },
+     "foot_cm": {
+      "n": 13,
+      "median": 0.2558278264206205,
+      "max": 1.4325896189243381
+     },
+     "arm_deg": {
+      "median": 2.0711694236468933e-05,
+      "max": 9.096596611872362e-05
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       1.5961192492016188e-05,
+       9.738548971275314e-06
+      ],
+      "lowerarm_l>hand_l": [
+       1.574280817616329e-05,
+       1.2567456267868507e-05
+      ],
+      "upperarm_r>lowerarm_r": [
+       1.6914547082382842e-05,
+       9.049473353179952e-06
+      ],
+      "lowerarm_r>hand_r": [
+       4.7270813950086476e-05,
+       1.6206171659444675e-05
+      ]
+     },
+     "leg_deg": {
+      "median": 1.9636785092370224e-05,
+      "max": 13.33327807689289
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       1.4750524016016715e-05,
+       2.8248292982930447
+      ],
+      "calf_l>foot_l": [
+       2.3349836331195713e-05,
+       2.719142492873639
+      ],
+      "thigh_r>calf_r": [
+       1.5367907333141993e-05,
+       1.7516971202539264
+      ],
+      "calf_r>foot_r": [
+       3.141022003933995e-05,
+       1.223993973878243
+      ]
+     }
+    },
+    "readback_max_cm": 9.207102399304955e-05
+   }
+  },
+  "M_Neutral_Traversal_Vault_1_0_run_F_Lfoot": {
+   "manny": {
+    "hand_cm": {
+     "n": 1,
+     "median": 10.561910611948521,
+     "max": 10.561910611948521
+    },
+    "foot_cm": {
+     "n": 1,
+     "median": 5.575871564845174,
+     "max": 5.575871564845174
+    },
+    "arm_deg": {
+     "median": 3.1597575173440293,
+     "max": 9.744117474782579
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.191915634632551,
+      1.8971964410869386
+     ],
+     "lowerarm_l>hand_l": [
+      3.2908583495616814,
+      1.9357147462635644
+     ],
+     "upperarm_r>lowerarm_r": [
+      2.983587994653766,
+      1.9650485976260594
+     ],
+     "lowerarm_r>hand_r": [
+      3.048090092933278,
+      1.8187510066073145
+     ]
+    },
+    "leg_deg": {
+     "median": 13.46080519969564,
+     "max": 82.8052768242605
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      9.40161467436117,
+      12.590119134923112
+     ],
+     "calf_l>foot_l": [
+      17.189218745112232,
+      19.11863965452002
+     ],
+     "thigh_r>calf_r": [
+      7.160761885044947,
+      14.904442883783164
+     ],
+     "calf_r>foot_r": [
+      15.50934526569645,
+      18.079579767364827
+     ]
+    },
+    "frame_rot_deg": 1.3968017841365699,
+    "noalign": {
+     "hand_cm": {
+      "n": 1,
+      "median": 9.844435287776573,
+      "max": 9.844435287776573
+     },
+     "foot_cm": {
+      "n": 1,
+      "median": 2.4223206895764915,
+      "max": 2.4223206895764915
+     },
+     "arm_deg": {
+      "median": 2.724474763703366,
+      "max": 8.78571291215551
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       2.5755996041357854,
+       1.6480467698254837
+      ],
+      "lowerarm_l>hand_l": [
+       3.0048378953991346,
+       1.7528617432372093
+      ],
+      "upperarm_r>lowerarm_r": [
+       2.542880391605328,
+       1.5023030569721942
+      ],
+      "lowerarm_r>hand_r": [
+       2.9862964625833808,
+       1.6280843467048882
+      ]
+     },
+     "leg_deg": {
+      "median": 13.021760238853354,
+      "max": 81.41284166928182
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       8.878337403555731,
+       13.076920438404933
+      ],
+      "calf_l>foot_l": [
+       16.585337858469977,
+       18.49534464854848
+      ],
+      "thigh_r>calf_r": [
+       7.407410004883399,
+       15.251944963722641
+      ],
+      "calf_r>foot_r": [
+       15.719275304610193,
+       17.611126144367187
+      ]
+     }
+    }
+   },
+   "manny_fk": {
+    "hand_cm": {
+     "n": 1,
+     "median": 10.442634846433931,
+     "max": 10.442634846433931
+    },
+    "foot_cm": {
+     "n": 1,
+     "median": 9.166287166931598,
+     "max": 9.166287166931598
+    },
+    "arm_deg": {
+     "median": 1.4034586909820173,
+     "max": 7.631452931658993
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      0.9440703656027813,
+      0.3657116049275448
+     ],
+     "lowerarm_l>hand_l": [
+      3.6151662110769056,
+      1.712874930191958
+     ],
+     "upperarm_r>lowerarm_r": [
+      0.7761451950973891,
+      0.39719162001703007
+     ],
+     "lowerarm_r>hand_r": [
+      3.1750875818044326,
+      1.6102231653250416
+     ]
+    },
+    "leg_deg": {
+     "median": 1.3909648733441018,
+     "max": 3.663156934340681
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      1.3675827785338357,
+      0.03468113530414846
+     ],
+     "calf_l>foot_l": [
+      1.8564011756259498,
+      0.7698709570485167
+     ],
+     "thigh_r>calf_r": [
+      1.360571502462142,
+      0.05215565193665955
+     ],
+     "calf_r>foot_r": [
+      1.6331651774245342,
+      0.5622752089555028
+     ]
+    },
+    "frame_rot_deg": 1.4054741578367609,
+    "noalign": {
+     "hand_cm": {
+      "n": 1,
+      "median": 9.922886817443699,
+      "max": 9.922886817443699
+     },
+     "foot_cm": {
+      "n": 1,
+      "median": 8.419752123763761,
+      "max": 8.419752123763761
+     },
+     "arm_deg": {
+      "median": 0.6744747202927329,
+      "max": 6.677794326885781
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       3.0581121058782875e-05,
+       3.24696327408748e-05
+      ],
+      "lowerarm_l>hand_l": [
+       3.153201130370351,
+       1.4515316730218806
+      ],
+      "upperarm_r>lowerarm_r": [
+       2.7814349217760183e-05,
+       2.2555568213749466e-05
+      ],
+      "lowerarm_r>hand_r": [
+       3.146721176399704,
+       1.3753073660729442
+      ]
+     },
+     "leg_deg": {
+      "median": 0.13655211745630993,
+      "max": 2.3351796210101066
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       2.1874767741271372e-05,
+       1.351863102758213e-05
+      ],
+      "calf_l>foot_l": [
+       1.0742995800226987,
+       0.5480788064873576
+      ],
+      "thigh_r>calf_r": [
+       2.1266104162579775e-05,
+       1.6576662799581395e-05
+      ],
+      "calf_r>foot_r": [
+       0.8345761151133849,
+       0.4583144347980367
+      ]
+     }
+    }
+   },
+   "glob_1to1": {
+    "hand_cm": {
+     "n": 1,
+     "median": 4.11818930091497,
+     "max": 4.11818930091497
+    },
+    "foot_cm": {
+     "n": 1,
+     "median": 30.36732805236577,
+     "max": 30.36732805236577
+    },
+    "arm_deg": {
+     "median": 4.197766747430962,
+     "max": 7.225669263828795
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.663607869151667,
+      1.494382039956905
+     ],
+     "lowerarm_l>hand_l": [
+      4.7153211953384115,
+      1.3271891589825613
+     ],
+     "upperarm_r>lowerarm_r": [
+      3.2369285060763078,
+      1.5512724361920123
+     ],
+     "lowerarm_r>hand_r": [
+      4.364858559621687,
+      1.3604321575532352
+     ]
+    },
+    "leg_deg": {
+     "median": 5.53995119282467,
+     "max": 6.140003785451311
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      5.398017417541778,
+      0.14214535819984284
+     ],
+     "calf_l>foot_l": [
+      5.712164547394099,
+      0.9739491654019765
+     ],
+     "thigh_r>calf_r": [
+      5.340406712708689,
+      0.19854508839522977
+     ],
+     "calf_r>foot_r": [
+      5.729005855784072,
+      0.7349406956283862
+     ]
+    },
+    "frame_rot_deg": 5.54537699283481,
+    "noalign": {
+     "hand_cm": {
+      "n": 1,
+      "median": 11.708041532860614,
+      "max": 11.708041532860614
+     },
+     "foot_cm": {
+      "n": 1,
+      "median": 6.598458804194906,
+      "max": 6.598458804194906
+     },
+     "arm_deg": {
+      "median": 0.845168725897101,
+      "max": 1.6903633301249443
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       1.9783037793542862e-05,
+       1.3391175313147384e-05
+      ],
+      "lowerarm_l>hand_l": [
+       1.6903061291103973,
+       1.8856828888618073e-05
+      ],
+      "upperarm_r>lowerarm_r": [
+       1.8597456838995546e-05,
+       1.4816784091277578e-05
+      ],
+      "lowerarm_r>hand_r": [
+       1.6903107032753302,
+       1.5444672550276968e-05
+      ]
+     },
+     "leg_deg": {
+      "median": 0.29778705061340827,
+      "max": 0.5957797500912666
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       1.67730899219535e-05,
+       8.027310183720385e-06
+      ],
+      "calf_l>foot_l": [
+       0.5956790939024679,
+       2.8723106174569166e-05
+      ],
+      "thigh_r>calf_r": [
+       1.555621390821288e-05,
+       7.130352094773045e-06
+      ],
+      "calf_r>foot_r": [
+       0.5956822309753933,
+       2.6283835663138327e-05
+      ]
+     }
+    }
+   },
+   "own_fk": {
+    "hand_cm": {
+     "n": 1,
+     "median": 3.355413540942444,
+     "max": 3.355413540942444
+    },
+    "foot_cm": {
+     "n": 1,
+     "median": 26.802888508015336,
+     "max": 26.802888508015336
+    },
+    "arm_deg": {
+     "median": 4.0156768603448505,
+     "max": 4.909375472034194
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.2119176833825573,
+      1.330832801898281
+     ],
+     "lowerarm_l>hand_l": [
+      4.461774597537687,
+      1.0634920846450304
+     ],
+     "upperarm_r>lowerarm_r": [
+      2.9125011495785964,
+      1.3668131768247267
+     ],
+     "lowerarm_r>hand_r": [
+      4.528955884260527,
+      1.1507049867929564
+     ]
+    },
+    "leg_deg": {
+     "median": 4.807705645050135,
+     "max": 4.9093791886026015
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      4.772155573195873,
+      0.1297421433968813
+     ],
+     "calf_l>foot_l": [
+      4.846360602982623,
+      0.7541087403870698
+     ],
+     "thigh_r>calf_r": [
+      4.727487327412237,
+      0.16818619197336654
+     ],
+     "calf_r>foot_r": [
+      4.819704463517347,
+      0.5691855292081961
+     ]
+    },
+    "frame_rot_deg": 4.90936675268676,
+    "noalign": {
+     "hand_cm": {
+      "n": 1,
+      "median": 11.472343810788677,
+      "max": 11.472343810788677
+     },
+     "foot_cm": {
+      "n": 1,
+      "median": 4.713906037946199,
+      "max": 4.713906037946199
+     },
+     "arm_deg": {
+      "median": 1.2074182697257333e-06,
+      "max": 4.573071791026155e-05
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       0.0,
+       4.1257237069200857e-07
+      ],
+      "lowerarm_l>hand_l": [
+       0.0,
+       4.3126125810058153e-07
+      ],
+      "upperarm_r>lowerarm_r": [
+       6.445849674396954e-06,
+       6.704682615335154e-07
+      ],
+      "lowerarm_r>hand_r": [
+       4.5714775529470215e-05,
+       7.42820080883796e-09
+      ]
+     },
+     "leg_deg": {
+      "median": 2.828713997662056e-06,
+      "max": 6.640800483491904e-05
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       1.9090959104164224e-06,
+       2.15715438713666e-07
+      ],
+      "calf_l>foot_l": [
+       2.4148365394514667e-06,
+       1.1983517181182277e-07
+      ],
+      "thigh_r>calf_r": [
+       3.1945284701301985e-06,
+       1.1447337668721404e-07
+      ],
+      "calf_r>foot_r": [
+       2.353691512636377e-05,
+       6.177993497985002e-06
+      ]
+     }
+    }
+   },
+   "own": {
+    "hand_cm": {
+     "n": 1,
+     "median": 8.864871273450412,
+     "max": 8.864871273450412
+    },
+    "foot_cm": {
+     "n": 1,
+     "median": 26.291810893327078,
+     "max": 26.291810893327078
+    },
+    "arm_deg": {
+     "median": 3.9531432805796536,
+     "max": 19.210617697569813
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.2119176833825573,
+      1.330832801898281
+     ],
+     "lowerarm_l>hand_l": [
+      4.461774597537687,
+      1.0634920846450304
+     ],
+     "upperarm_r>lowerarm_r": [
+      2.8262150215883413,
+      1.8016525056086599
+     ],
+     "lowerarm_r>hand_r": [
+      4.528955884260527,
+      2.7209520289379334
+     ]
+    },
+    "leg_deg": {
+     "median": 4.8029659974309,
+     "max": 9.182874884857823
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      4.772155573195873,
+      0.1297421433968813
+     ],
+     "calf_l>foot_l": [
+      4.846360602982623,
+      0.7541087403870698
+     ],
+     "thigh_r>calf_r": [
+      4.725963539580993,
+      0.744549128126212
+     ],
+     "calf_r>foot_r": [
+      4.815391475537073,
+      0.7817114837009024
+     ]
+    },
+    "frame_rot_deg": 4.90936675268676,
+    "noalign": {
+     "hand_cm": {
+      "n": 1,
+      "median": 1.468009238823594,
+      "max": 1.468009238823594
+     },
+     "foot_cm": {
+      "n": 1,
+      "median": 5.617333549722722e-15,
+      "max": 5.617333549722722e-15
+     },
+     "arm_deg": {
+      "median": 3.769586546689477e-06,
+      "max": 23.834906338841183
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       0.0,
+       4.1257237069200857e-07
+      ],
+      "lowerarm_l>hand_l": [
+       0.0,
+       4.3126125810058153e-07
+      ],
+      "upperarm_r>lowerarm_r": [
+       6.445849674396954e-06,
+       1.4350462527642425
+      ],
+      "lowerarm_r>hand_r": [
+       4.5714775529470215e-05,
+       4.30093716845721
+      ]
+     },
+     "leg_deg": {
+      "median": 2.828713997662056e-06,
+      "max": 4.32270483710235
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       1.9090959104164224e-06,
+       2.15715438713666e-07
+      ],
+      "calf_l>foot_l": [
+       2.4148365394514667e-06,
+       1.1983517181182277e-07
+      ],
+      "thigh_r>calf_r": [
+       3.1945284701301985e-06,
+       0.6889482330230923
+      ],
+      "calf_r>foot_r": [
+       2.353691512636377e-05,
+       0.8386094472168943
+      ]
+     }
+    }
+   },
+   "own_clip": {
+    "hand_cm": {
+     "n": 1,
+     "median": 8.864922978832055,
+     "max": 8.864922978832055
+    },
+    "foot_cm": {
+     "n": 1,
+     "median": 26.29183800989162,
+     "max": 26.29183800989162
+    },
+    "arm_deg": {
+     "median": 3.9531367935780084,
+     "max": 19.21064256830265
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.2119174628938003,
+      1.3308290056880958
+     ],
+     "lowerarm_l>hand_l": [
+      4.461763739472777,
+      1.0634945352264553
+     ],
+     "upperarm_r>lowerarm_r": [
+      2.8262077208316336,
+      1.8016510105817036
+     ],
+     "lowerarm_r>hand_r": [
+      4.528937891508246,
+      2.7209543224661474
+     ]
+    },
+    "leg_deg": {
+     "median": 4.802987215483418,
+     "max": 9.182883586045545
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      4.772167471455715,
+      0.12974259358098514
+     ],
+     "calf_l>foot_l": [
+      4.846376617730206,
+      0.7541118809401278
+     ],
+     "thigh_r>calf_r": [
+      4.725979409798029,
+      0.7445477375110994
+     ],
+     "calf_r>foot_r": [
+      4.815399128680928,
+      0.7817116451591498
+     ]
+    },
+    "frame_rot_deg": 4.909372103467079,
+    "noalign": {
+     "hand_cm": {
+      "n": 1,
+      "median": 1.4680005426557425,
+      "max": 1.4680005426557425
+     },
+     "foot_cm": {
+      "n": 1,
+      "median": 3.3392349391736187e-05,
+      "max": 3.3392349391736187e-05
+     },
+     "arm_deg": {
+      "median": 2.207462937048615e-05,
+      "max": 23.834937809348624
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       1.7444922262446372e-05,
+       1.1104798258402212e-05
+      ],
+      "lowerarm_l>hand_l": [
+       1.7308040670971288e-05,
+       1.3210388006457144e-05
+      ],
+      "upperarm_r>lowerarm_r": [
+       1.985823454233685e-05,
+       1.4350397253784142
+      ],
+      "lowerarm_r>hand_r": [
+       4.678729377078157e-05,
+       4.300941037133443
+      ]
+     },
+     "leg_deg": {
+      "median": 1.845020455249102e-05,
+      "max": 4.322710041011061
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       1.3281487570660594e-05,
+       6.493094222161357e-06
+      ],
+      "calf_l>foot_l": [
+       2.2821481556362864e-05,
+       1.2805698952014278e-05
+      ],
+      "thigh_r>calf_r": [
+       1.2073578912643e-05,
+       0.6889461667234583
+      ],
+      "calf_r>foot_r": [
+       3.273211355319702e-05,
+       0.8386100529475705
+      ]
+     }
+    },
+    "readback_max_cm": 9.391798519728389e-05
+   }
+  },
+  "M_Neutral_Traversal_Vault_1_0_stand_F_Lfoot": {
+   "manny": {
+    "hand_cm": {
+     "n": 4,
+     "median": 10.959010976989582,
+     "max": 11.981632208087067
+    },
+    "foot_cm": {
+     "n": 9,
+     "median": 1.5134505221003982,
+     "max": 1.5406820713503613
+    },
+    "arm_deg": {
+     "median": 2.9739669984964303,
+     "max": 6.574855432979874
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      2.978730965981672,
+      1.3910887521027122
+     ],
+     "lowerarm_l>hand_l": [
+      2.9922343961579445,
+      1.2096672592445703
+     ],
+     "upperarm_r>lowerarm_r": [
+      2.91399497516616,
+      1.3931025540191582
+     ],
+     "lowerarm_r>hand_r": [
+      3.0681331336879065,
+      1.2940369079795986
+     ]
+    },
+    "leg_deg": {
+     "median": 13.78101004606362,
+     "max": 87.97282168050742
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      9.640760754659802,
+      12.847407265379104
+     ],
+     "calf_l>foot_l": [
+      22.99519142541491,
+      20.338706117681365
+     ],
+     "thigh_r>calf_r": [
+      9.796961864457575,
+      15.525409964252614
+     ],
+     "calf_r>foot_r": [
+      23.616072662925227,
+      19.075286403547413
+     ]
+    },
+    "frame_rot_deg": 1.747713838827156,
+    "noalign": {
+     "hand_cm": {
+      "n": 4,
+      "median": 7.869334544416237,
+      "max": 9.175335295699925
+     },
+     "foot_cm": {
+      "n": 9,
+      "median": 2.356917091397824,
+      "max": 2.453275323144419
+     },
+     "arm_deg": {
+      "median": 2.41475876791457,
+      "max": 6.031383825532342
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       2.2080829935246555,
+       1.3129665443377194
+      ],
+      "lowerarm_l>hand_l": [
+       2.7233240489161696,
+       1.4149960032114302
+      ],
+      "upperarm_r>lowerarm_r": [
+       2.146623860528526,
+       1.2665122987920814
+      ],
+      "lowerarm_r>hand_r": [
+       2.621956092965201,
+       1.393283988274723
+      ]
+     },
+     "leg_deg": {
+      "median": 12.377745391182597,
+      "max": 86.23667130890124
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       8.41977943490107,
+       13.667890785763888
+      ],
+      "calf_l>foot_l": [
+       21.331410937681582,
+       20.185927639101713
+      ],
+      "thigh_r>calf_r": [
+       8.16803179684391,
+       16.106480326772573
+      ],
+      "calf_r>foot_r": [
+       21.918438515758787,
+       18.923607120778904
+      ]
+     }
+    }
+   },
+   "manny_fk": {
+    "hand_cm": {
+     "n": 4,
+     "median": 12.143664607042998,
+     "max": 13.221880106044125
+    },
+    "foot_cm": {
+     "n": 9,
+     "median": 4.487137275909968,
+     "max": 5.554972787399972
+    },
+    "arm_deg": {
+     "median": 1.5368268838078922,
+     "max": 6.35871646439526
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      0.8752292781622313,
+      0.3821905185769069
+     ],
+     "lowerarm_l>hand_l": [
+      3.081525886401351,
+      1.3315636148653016
+     ],
+     "upperarm_r>lowerarm_r": [
+      0.8796837674579185,
+      0.4188613003059842
+     ],
+     "lowerarm_r>hand_r": [
+      3.0963483342351177,
+      1.3687663971734116
+     ]
+    },
+    "leg_deg": {
+     "median": 1.6974716717886176,
+     "max": 4.1484123071627526
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      1.6974716717886176,
+      0.037124303201551516
+     ],
+     "calf_l>foot_l": [
+      1.7402111129066045,
+      0.5560189148657273
+     ],
+     "thigh_r>calf_r": [
+      1.6690807601368605,
+      0.0377318221281532
+     ],
+     "calf_r>foot_r": [
+      1.8008538924156499,
+      0.47536589029459075
+     ]
+    },
+    "frame_rot_deg": 1.7593901806066523,
+    "noalign": {
+     "hand_cm": {
+      "n": 4,
+      "median": 8.93114948664199,
+      "max": 10.18000521401007
+     },
+     "foot_cm": {
+      "n": 9,
+      "median": 4.629521077628167,
+      "max": 6.437576093755578
+     },
+     "arm_deg": {
+      "median": 0.6624906237653176,
+      "max": 5.723209827400468
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       3.412846537627355e-05,
+       2.572501729274732e-05
+      ],
+      "lowerarm_l>hand_l": [
+       2.7571868870631246,
+       1.205757176092228
+      ],
+      "upperarm_r>lowerarm_r": [
+       3.1922425818378994e-05,
+       2.2145530965707012e-05
+      ],
+      "lowerarm_r>hand_r": [
+       2.680280885743813,
+       1.2225970110623403
+      ]
+     },
+     "leg_deg": {
+      "median": 0.10287249460073855,
+      "max": 2.4025676451284594
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       2.2230541090837997e-05,
+       2.2391305830954026e-05
+      ],
+      "calf_l>foot_l": [
+       0.6822633194355479,
+       0.4906693929791267
+      ],
+      "thigh_r>calf_r": [
+       1.957593487256497e-05,
+       2.0242579998978506e-05
+      ],
+      "calf_r>foot_r": [
+       0.6513294163559895,
+       0.31575466683198355
+      ]
+     }
+    }
+   },
+   "glob_1to1": {
+    "hand_cm": {
+     "n": 4,
+     "median": 30.79880028984494,
+     "max": 31.304816771510467
+    },
+    "foot_cm": {
+     "n": 9,
+     "median": 10.23314556337198,
+     "max": 12.103970901281555
+    },
+    "arm_deg": {
+     "median": 4.301178183744968,
+     "max": 7.801291092482529
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.4418546149487055,
+      1.4851874248368646
+     ],
+     "lowerarm_l>hand_l": [
+      5.403273022806626,
+      1.3450190908066535
+     ],
+     "upperarm_r>lowerarm_r": [
+      3.4024766614635817,
+      1.6270991772513241
+     ],
+     "lowerarm_r>hand_r": [
+      5.4163866052028204,
+      1.4342270738573968
+     ]
+    },
+    "leg_deg": {
+     "median": 6.796901489809434,
+     "max": 7.328991590271248
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      6.6056659469099355,
+      0.14072337683542213
+     ],
+     "calf_l>foot_l": [
+      7.000215920134718,
+      0.13704974093463
+     ],
+     "thigh_r>calf_r": [
+      6.475539063284007,
+      0.15110939136801643
+     ],
+     "calf_r>foot_r": [
+      7.019944897690989,
+      0.12168956331163854
+     ]
+    },
+    "frame_rot_deg": 6.838810051404408,
+    "noalign": {
+     "hand_cm": {
+      "n": 4,
+      "median": 19.82812070640938,
+      "max": 20.182825120682292
+     },
+     "foot_cm": {
+      "n": 9,
+      "median": 6.6348210118167215,
+      "max": 7.528847741488759
+     },
+     "arm_deg": {
+      "median": 0.8451682088868165,
+      "max": 1.6903622789884583
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       1.5614220370956465e-05,
+       9.2620905959312e-06
+      ],
+      "lowerarm_l>hand_l": [
+       1.6903118434782174,
+       1.592178603441135e-05
+      ],
+      "upperarm_r>lowerarm_r": [
+       1.5926940848252804e-05,
+       9.31431076896018e-06
+      ],
+      "lowerarm_r>hand_r": [
+       1.6903141999043787,
+       1.4814792745557096e-05
+      ]
+     },
+     "leg_deg": {
+      "median": 0.29771754707613673,
+      "max": 0.5958622506959632
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       1.7053900973898943e-05,
+       6.233491146975009e-06
+      ],
+      "calf_l>foot_l": [
+       0.5956782454139065,
+       4.7934005362156335e-05
+      ],
+      "thigh_r>calf_r": [
+       1.6209802704114116e-05,
+       6.929560069557851e-06
+      ],
+      "calf_r>foot_r": [
+       0.5956869027271212,
+       2.9619484586838398e-05
+      ]
+     }
+    }
+   },
+   "own_fk": {
+    "hand_cm": {
+     "n": 4,
+     "median": 27.870827381927523,
+     "max": 28.460753493653606
+    },
+    "foot_cm": {
+     "n": 9,
+     "median": 9.293352044832282,
+     "max": 10.88556367453495
+    },
+    "arm_deg": {
+     "median": 3.87828503808014,
+     "max": 6.034530052127615
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.0539291152234105,
+      1.3102473790187246
+     ],
+     "lowerarm_l>hand_l": [
+      5.592896535414259,
+      1.4945936533216548
+     ],
+     "upperarm_r>lowerarm_r": [
+      2.9959435486489205,
+      1.436197415248343
+     ],
+     "lowerarm_r>hand_r": [
+      5.3356069410461675,
+      1.4144521994875703
+     ]
+    },
+    "leg_deg": {
+     "median": 5.896528948582938,
+     "max": 6.034530160764294
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      5.82967918249758,
+      0.1235963116481095
+     ],
+     "calf_l>foot_l": [
+      5.9585454185638875,
+      0.0907789241388205
+     ],
+     "thigh_r>calf_r": [
+      5.712545271392026,
+      0.13485123155922263
+     ],
+     "calf_r>foot_r": [
+      5.945837631940337,
+      0.08386149151819777
+     ]
+    },
+    "frame_rot_deg": 6.0345300945491065,
+    "noalign": {
+     "hand_cm": {
+      "n": 4,
+      "median": 18.206183943740957,
+      "max": 18.636514019147278
+     },
+     "foot_cm": {
+      "n": 9,
+      "median": 6.164458727394258,
+      "max": 6.852232130651162
+     },
+     "arm_deg": {
+      "median": 3.769586546689477e-06,
+      "max": 4.5722747414704665e-05
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       0.0,
+       4.2766967058600724e-07
+      ],
+      "lowerarm_l>hand_l": [
+       0.0,
+       3.9560236878714897e-07
+      ],
+      "upperarm_r>lowerarm_r": [
+       6.445849674396954e-06,
+       5.434848825777056e-08
+      ],
+      "lowerarm_r>hand_r": [
+       4.5714775529470215e-05,
+       6.7154787010427435e-09
+      ]
+     },
+     "leg_deg": {
+      "median": 2.332552979722692e-06,
+      "max": 2.381401065692756e-05
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       8.537736462515939e-07,
+       5.184592570376731e-07
+      ],
+      "calf_l>foot_l": [
+       1.2074182697257333e-06,
+       4.768880062172058e-07
+      ],
+      "thigh_r>calf_r": [
+       3.1945284701301985e-06,
+       9.697911528220303e-08
+      ],
+      "calf_r>foot_r": [
+       2.3783381691639052e-05,
+       1.1295447961858593e-08
+      ]
+     }
+    }
+   },
+   "own": {
+    "hand_cm": {
+     "n": 4,
+     "median": 11.169007617113309,
+     "max": 11.24603300794662
+    },
+    "foot_cm": {
+     "n": 9,
+     "median": 5.160534187548521,
+     "max": 8.8736146028853
+    },
+    "arm_deg": {
+     "median": 3.91916557652319,
+     "max": 45.02877098899703
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.121793599278953,
+      7.486769087660004
+     ],
+     "lowerarm_l>hand_l": [
+      5.668494026579106,
+      9.694327719759102
+     ],
+     "upperarm_r>lowerarm_r": [
+      2.9959435486489205,
+      1.436197415248343
+     ],
+     "lowerarm_r>hand_r": [
+      5.3356069410461675,
+      1.4144521994875703
+     ]
+    },
+    "leg_deg": {
+     "median": 5.907199925094508,
+     "max": 12.690803823667549
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      5.821683245160755,
+      0.9749901069940925
+     ],
+     "calf_l>foot_l": [
+      5.973879357811224,
+      1.6902137306393112
+     ],
+     "thigh_r>calf_r": [
+      5.780354186047276,
+      1.2657090930272745
+     ],
+     "calf_r>foot_r": [
+      5.9444384268179284,
+      0.9107379455524981
+     ]
+    },
+    "frame_rot_deg": 6.0345300945491065,
+    "noalign": {
+     "hand_cm": {
+      "n": 4,
+      "median": 1.2098497110178208e-14,
+      "max": 1.888293221827313e-14
+     },
+     "foot_cm": {
+      "n": 9,
+      "median": 8.747542958250513e-15,
+      "max": 1.9539925233402755e-14
+     },
+     "arm_deg": {
+      "median": 6.3890569402603996e-06,
+      "max": 39.472251881637234
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       0.0,
+       8.5438538729645
+      ],
+      "lowerarm_l>hand_l": [
+       0.0,
+       9.314192987950873
+      ],
+      "upperarm_r>lowerarm_r": [
+       6.445849674396954e-06,
+       5.434848825777056e-08
+      ],
+      "lowerarm_r>hand_r": [
+       4.5714775529470215e-05,
+       6.7154787010427435e-09
+      ]
+     },
+     "leg_deg": {
+      "median": 3.1945284701301985e-06,
+      "max": 7.4243921454894535
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       8.537736462515939e-07,
+       0.9123473816124605
+      ],
+      "calf_l>foot_l": [
+       1.2074182697257333e-06,
+       1.8929357618794302
+      ],
+      "thigh_r>calf_r": [
+       3.1945284701301985e-06,
+       1.3728588719740555
+      ],
+      "calf_r>foot_r": [
+       2.3783381691639052e-05,
+       1.2969997627166645
+      ]
+     }
+    }
+   },
+   "own_clip": {
+    "hand_cm": {
+     "n": 4,
+     "median": 11.169029480007168,
+     "max": 11.246056997948823
+    },
+    "foot_cm": {
+     "n": 9,
+     "median": 5.160546871828445,
+     "max": 8.873621820357162
+    },
+    "arm_deg": {
+     "median": 3.919154669170028,
+     "max": 45.02875487031213
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.12179670872118,
+      7.486767948840555
+     ],
+     "lowerarm_l>hand_l": [
+      5.668495806702575,
+      9.694330373785045
+     ],
+     "upperarm_r>lowerarm_r": [
+      2.9959609898784647,
+      1.436200132431696
+     ],
+     "lowerarm_r>hand_r": [
+      5.335628722152515,
+      1.4144502524957083
+     ]
+    },
+    "leg_deg": {
+     "median": 5.907207987841563,
+     "max": 12.690784997037717
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      5.821705036108867,
+      0.974986912178709
+     ],
+     "calf_l>foot_l": [
+      5.97389138849389,
+      1.6902061636867716
+     ],
+     "thigh_r>calf_r": [
+      5.78036482870102,
+      1.2657096353133288
+     ],
+     "calf_r>foot_r": [
+      5.944461302265718,
+      0.9107362013893538
+     ]
+    },
+    "frame_rot_deg": 6.034535144270751,
+    "noalign": {
+     "hand_cm": {
+      "n": 4,
+      "median": 2.3375245742241794e-05,
+      "max": 3.2837542883027375e-05
+     },
+     "foot_cm": {
+      "n": 9,
+      "median": 1.790664819291107e-05,
+      "max": 2.7924786253490096e-05
+     },
+     "arm_deg": {
+      "median": 2.2345245911233105e-05,
+      "max": 39.472230179333344
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       1.4196092811298913e-05,
+       8.543849560912465
+      ],
+      "lowerarm_l>hand_l": [
+       1.8574988155772284e-05,
+       9.314188235486164
+      ],
+      "upperarm_r>lowerarm_r": [
+       1.849908029791745e-05,
+       8.971752993826249e-06
+      ],
+      "lowerarm_r>hand_r": [
+       4.598108113355431e-05,
+       1.4440700700256871e-05
+      ]
+     },
+     "leg_deg": {
+      "median": 1.9252546069430462e-05,
+      "max": 7.424361637533046
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       1.4065694004423731e-05,
+       0.9123433485251766
+      ],
+      "calf_l>foot_l": [
+       2.6677304704486193e-05,
+       1.8929221494301713
+      ],
+      "thigh_r>calf_r": [
+       1.245460748070085e-05,
+       1.372857680546761
+      ],
+      "calf_r>foot_r": [
+       3.279496027801774e-05,
+       1.2970012201300758
+      ]
+     }
+    },
+    "readback_max_cm": 9.392641381717601e-05
+   }
+  },
+  "M_Neutral_Traversal_Mantle_1_0_walk_F_Rfoot": {
+   "manny": {
+    "hand_cm": {
+     "n": 2,
+     "median": 12.072054449533523,
+     "max": 12.14877442184247
+    },
+    "foot_cm": {
+     "n": 76,
+     "median": 7.752800636658101,
+     "max": 18.963639178264952
+    },
+    "arm_deg": {
+     "median": 3.2850616892035305,
+     "max": 8.040240006617545
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.334214422233698,
+      0.9602491296628048
+     ],
+     "lowerarm_l>hand_l": [
+      3.390042641700662,
+      0.6449833797600065
+     ],
+     "upperarm_r>lowerarm_r": [
+      2.966264377123603,
+      1.0327574172883338
+     ],
+     "lowerarm_r>hand_r": [
+      3.233217978111803,
+      1.0089551344639367
+     ]
+    },
+    "leg_deg": {
+     "median": 6.668448343001728,
+     "max": 30.751302939752325
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      10.543993964509328,
+      6.987943333319125
+     ],
+     "calf_l>foot_l": [
+      5.125702552534338,
+      4.987777644084032
+     ],
+     "thigh_r>calf_r": [
+      10.975748310505603,
+      6.158174157491557
+     ],
+     "calf_r>foot_r": [
+      5.326205238461816,
+      6.119026015965018
+     ]
+    },
+    "frame_rot_deg": 1.9932232599459214,
+    "noalign": {
+     "hand_cm": {
+      "n": 2,
+      "median": 9.57490016317115,
+      "max": 9.808379247287215
+     },
+     "foot_cm": {
+      "n": 76,
+      "median": 2.40807708639906,
+      "max": 5.79420081148625
+     },
+     "arm_deg": {
+      "median": 1.565421397001434,
+      "max": 6.577125202828201
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       1.5453931465028667,
+       0.9620375671379721
+      ],
+      "lowerarm_l>hand_l": [
+       1.8503777687446883,
+       0.9739530866441766
+      ],
+      "upperarm_r>lowerarm_r": [
+       1.2222344407625494,
+       1.0462361750345766
+      ],
+      "lowerarm_r>hand_r": [
+       1.6055275948715046,
+       1.0387074983877918
+      ]
+     },
+     "leg_deg": {
+      "median": 6.6484195279285725,
+      "max": 28.77422922525976
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       8.654872396411834,
+       6.281179052639005
+      ],
+      "calf_l>foot_l": [
+       4.628235095841573,
+       4.79579167796305
+      ],
+      "thigh_r>calf_r": [
+       10.003952529288014,
+       5.555595801300041
+      ],
+      "calf_r>foot_r": [
+       3.8905482630410138,
+       5.82522769343367
+      ]
+     }
+    }
+   },
+   "manny_fk": {
+    "hand_cm": {
+     "n": 2,
+     "median": 13.025337150991533,
+     "max": 13.123077897181435
+    },
+    "foot_cm": {
+     "n": 76,
+     "median": 13.24440920290936,
+     "max": 27.422977009961805
+    },
+    "arm_deg": {
+     "median": 1.9885719010922647,
+     "max": 7.447987175789399
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      1.9457941435924913,
+      0.32518221936704056
+     ],
+     "lowerarm_l>hand_l": [
+      3.134114101289693,
+      0.9084103362590922
+     ],
+     "upperarm_r>lowerarm_r": [
+      1.8650858744318282,
+      0.11145784102491017
+     ],
+     "lowerarm_r>hand_r": [
+      2.8937282930549793,
+      1.1982052918671193
+     ]
+    },
+    "leg_deg": {
+     "median": 2.1150717556417558,
+     "max": 4.055090805809421
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      2.0510429395941947,
+      0.15028351626508285
+     ],
+     "calf_l>foot_l": [
+      2.2314838768758047,
+      0.649775018366764
+     ],
+     "thigh_r>calf_r": [
+      2.0506509445460352,
+      0.12129648289645999
+     ],
+     "calf_r>foot_r": [
+      2.3475483689077836,
+      0.6253344994786991
+     ]
+    },
+    "frame_rot_deg": 2.011192129574652,
+    "noalign": {
+     "hand_cm": {
+      "n": 2,
+      "median": 10.297218774579367,
+      "max": 10.561775671424087
+     },
+     "foot_cm": {
+      "n": 76,
+      "median": 8.579758662316639,
+      "max": 18.8983118179002
+     },
+     "arm_deg": {
+      "median": 0.671187202432126,
+      "max": 5.9998129511437375
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       3.752721247592524e-05,
+       2.2527343300533552e-05
+      ],
+      "lowerarm_l>hand_l": [
+       1.9873157078212715,
+       0.9110406082072745
+      ],
+      "upperarm_r>lowerarm_r": [
+       3.5181276092253e-05,
+       2.4440896484295242e-05
+      ],
+      "lowerarm_r>hand_r": [
+       1.6654700755705274,
+       1.0075905767748068
+      ]
+     },
+     "leg_deg": {
+      "median": 0.4225536965994676,
+      "max": 2.0719654081677614
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.042720346356960336,
+       0.1669954070303532
+      ],
+      "calf_l>foot_l": [
+       1.0083393119037891,
+       0.3840131338788537
+      ],
+      "thigh_r>calf_r": [
+       0.060695115932953916,
+       0.12816906973145384
+      ],
+      "calf_r>foot_r": [
+       1.0221636776977296,
+       0.36992063486085724
+      ]
+     }
+    }
+   },
+   "glob_1to1": {
+    "hand_cm": {
+     "n": 2,
+     "median": 31.065791174752682,
+     "max": 31.185877948993475
+    },
+    "foot_cm": {
+     "n": 76,
+     "median": 26.16519246744612,
+     "max": 59.1815459906087
+    },
+    "arm_deg": {
+     "median": 6.7991090808003865,
+     "max": 8.14270031207638
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      6.722577895648652,
+      1.0887534446672171
+     ],
+     "lowerarm_l>hand_l": [
+      7.444336793446951,
+      0.8983709428424648
+     ],
+     "upperarm_r>lowerarm_r": [
+      6.540374234625666,
+      0.35296579030273273
+     ],
+     "lowerarm_r>hand_r": [
+      7.3233825856140875,
+      0.519939318483666
+     ]
+    },
+    "leg_deg": {
+     "median": 7.134361571324606,
+     "max": 7.526491607511387
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      7.029275506330324,
+      0.12311082320880863
+     ],
+     "calf_l>foot_l": [
+      7.155393945815854,
+      0.056784807322513085
+     ],
+     "thigh_r>calf_r": [
+      6.999326572440199,
+      0.12038902661048781
+     ],
+     "calf_r>foot_r": [
+      7.236835573943749,
+      0.06427031799586928
+     ]
+    },
+    "frame_rot_deg": 6.991316563753869,
+    "noalign": {
+     "hand_cm": {
+      "n": 2,
+      "median": 18.454026835677574,
+      "max": 18.668139523664006
+     },
+     "foot_cm": {
+      "n": 76,
+      "median": 4.5616319769230556,
+      "max": 6.786083111238641
+     },
+     "arm_deg": {
+      "median": 0.845161542560764,
+      "max": 1.6903524005853159
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       3.70974228336114e-05,
+       1.2971423916378812e-05
+      ],
+      "lowerarm_l>hand_l": [
+       1.69029990386288,
+       1.6374055129276896e-05
+      ],
+      "upperarm_r>lowerarm_r": [
+       3.533632874344531e-05,
+       1.4562381221168796e-05
+      ],
+      "lowerarm_r>hand_r": [
+       1.690287998496307,
+       1.780298408317175e-05
+      ]
+     },
+     "leg_deg": {
+      "median": 0.5949562404694646,
+      "max": 0.5957864963008777
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.04273952292148123,
+       0.16699218028138532
+      ],
+      "calf_l>foot_l": [
+       0.5956837468686658,
+       1.9275879941788238e-05
+      ],
+      "thigh_r>calf_r": [
+       0.06070771252724806,
+       0.1281700946085139
+      ],
+      "calf_r>foot_r": [
+       0.5956850369741883,
+       1.2767891505461494e-05
+      ]
+     }
+    }
+   },
+   "own_fk": {
+    "hand_cm": {
+     "n": 2,
+     "median": 27.60064113699244,
+     "max": 27.802996653838736
+    },
+    "foot_cm": {
+     "n": 76,
+     "median": 23.96530821737924,
+     "max": 53.480653351530165
+    },
+    "arm_deg": {
+     "median": 6.033743204357398,
+     "max": 6.2158566724155255
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      5.963250641066549,
+      0.9582451303658552
+     ],
+     "lowerarm_l>hand_l": [
+      6.15052874318175,
+      0.4673681053825542
+     ],
+     "upperarm_r>lowerarm_r": [
+      5.8255694677107766,
+      0.3050064249288365
+     ],
+     "lowerarm_r>hand_r": [
+      6.1608284177768,
+      0.09701512526809813
+     ]
+    },
+    "leg_deg": {
+     "median": 6.21228410785865,
+     "max": 6.7645796546215955
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      6.25584608989861,
+      0.12248519928011074
+     ],
+     "calf_l>foot_l": [
+      6.18525474945593,
+      0.028901911894596788
+     ],
+     "thigh_r>calf_r": [
+      6.231993151071832,
+      0.1182729188999422
+     ],
+     "calf_r>foot_r": [
+      6.206762047602652,
+      0.015468785060431207
+     ]
+    },
+    "frame_rot_deg": 6.215813070181858,
+    "noalign": {
+     "hand_cm": {
+      "n": 2,
+      "median": 16.43988686976428,
+      "max": 16.732445447963308
+     },
+     "foot_cm": {
+      "n": 76,
+      "median": 3.978842355046718,
+      "max": 6.669354081175885
+     },
+     "arm_deg": {
+      "median": 3.90526707856216e-06,
+      "max": 4.5722747414704665e-05
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       0.0,
+       4.3549188242099934e-07
+      ],
+      "lowerarm_l>hand_l": [
+       0.0,
+       3.533494389062949e-07
+      ],
+      "upperarm_r>lowerarm_r": [
+       6.445849674396954e-06,
+       4.9946917242613576e-08
+      ],
+      "lowerarm_r>hand_r": [
+       4.570680225383105e-05,
+       6.905248638739913e-09
+      ]
+     },
+     "leg_deg": {
+      "median": 4.10831630820132e-05,
+      "max": 0.5942949059915948
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.04273242468974332,
+       0.166993509099188
+      ],
+      "calf_l>foot_l": [
+       2.091309789151873e-06,
+       1.503781948868386e-07
+      ],
+      "thigh_r>calf_r": [
+       0.060695309997237296,
+       0.12816915394161382
+      ],
+      "calf_r>foot_r": [
+       2.3859880382880394e-05,
+       1.3640926734738829e-08
+      ]
+     }
+    }
+   },
+   "own": {
+    "hand_cm": {
+     "n": 2,
+     "median": 11.387992835510676,
+     "max": 11.407153381665449
+    },
+    "foot_cm": {
+     "n": 76,
+     "median": 22.788982275777535,
+     "max": 53.24846586269017
+    },
+    "arm_deg": {
+     "median": 6.044082031593068,
+     "max": 36.24193919623375
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      5.963250641066549,
+      0.9582451303658552
+     ],
+     "lowerarm_l>hand_l": [
+      6.15052874318175,
+      0.4673681053825542
+     ],
+     "upperarm_r>lowerarm_r": [
+      5.847334977709579,
+      4.637934805558222
+     ],
+     "lowerarm_r>hand_r": [
+      6.1645818058589965,
+      4.5603766043549
+     ]
+    },
+    "leg_deg": {
+     "median": 6.2855340704784375,
+     "max": 18.02842390078341
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      7.846968553814784,
+      3.2814038017733203
+     ],
+     "calf_l>foot_l": [
+      6.198126358745447,
+      2.6704518456594237
+     ],
+     "thigh_r>calf_r": [
+      6.707567325163093,
+      2.742683207766297
+     ],
+     "calf_r>foot_r": [
+      6.203891962237131,
+      2.2463736308280384
+     ]
+    },
+    "frame_rot_deg": 6.215813070181858,
+    "noalign": {
+     "hand_cm": {
+      "n": 2,
+      "median": 4.28850477329429e-15,
+      "max": 5.0242958677880805e-15
+     },
+     "foot_cm": {
+      "n": 76,
+      "median": 2.227585471752043e-14,
+      "max": 1.5155329441225245
+     },
+     "arm_deg": {
+      "median": 3.90526707856216e-06,
+      "max": 30.974845388582175
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       0.0,
+       4.3549188242099934e-07
+      ],
+      "lowerarm_l>hand_l": [
+       0.0,
+       3.533494389062949e-07
+      ],
+      "upperarm_r>lowerarm_r": [
+       6.445849674396954e-06,
+       5.536801802390042
+      ],
+      "lowerarm_r>hand_r": [
+       4.570680225383105e-05,
+       4.740814809772714
+      ]
+     },
+     "leg_deg": {
+      "median": 1.5315363242098368,
+      "max": 12.24692050612072
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       1.6871475709890125,
+       3.2708366528359076
+      ],
+      "calf_l>foot_l": [
+       2.594717221119461,
+       2.7335376854419096
+      ],
+      "thigh_r>calf_r": [
+       0.5468074822213791,
+       2.8480872197150116
+      ],
+      "calf_r>foot_r": [
+       1.5312334070588205,
+       2.5269964142011037
+      ]
+     }
+    }
+   },
+   "own_clip": {
+    "hand_cm": {
+     "n": 2,
+     "median": 11.388010875908641,
+     "max": 11.40717309713619
+    },
+    "foot_cm": {
+     "n": 76,
+     "median": 22.788996820654294,
+     "max": 53.24850310794157
+    },
+    "arm_deg": {
+     "median": 6.044105436893338,
+     "max": 36.2419456065673
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      5.963277453656501,
+      0.9582494604687389
+     ],
+     "lowerarm_l>hand_l": [
+      6.150549101564278,
+      0.46736951301581026
+     ],
+     "upperarm_r>lowerarm_r": [
+      5.847362657943195,
+      4.637931419765911
+     ],
+     "lowerarm_r>hand_r": [
+      6.164607475727394,
+      4.560371081595588
+     ]
+    },
+    "leg_deg": {
+     "median": 6.285545213038828,
+     "max": 18.028435240978155
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      7.846982409466765,
+      3.281403689504927
+     ],
+     "calf_l>foot_l": [
+      6.198129758487394,
+      2.6704538392286254
+     ],
+     "thigh_r>calf_r": [
+      6.707578582314818,
+      2.7426816557358302
+     ],
+     "calf_r>foot_r": [
+      6.203901352720567,
+      2.246372892397308
+     ]
+    },
+    "frame_rot_deg": 6.215816823949586,
+    "noalign": {
+     "hand_cm": {
+      "n": 2,
+      "median": 3.1115209478088585e-05,
+      "max": 3.823842262746624e-05
+     },
+     "foot_cm": {
+      "n": 76,
+      "median": 1.944765207578068e-05,
+      "max": 1.515532633472062
+     },
+     "arm_deg": {
+      "median": 2.784925354712252e-05,
+      "max": 30.97485398159674
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       1.8070981951380476e-05,
+       9.701908207036217e-06
+      ],
+      "lowerarm_l>hand_l": [
+       2.2925054537412443e-05,
+       1.0586745550341786e-05
+      ],
+      "upperarm_r>lowerarm_r": [
+       2.5556227761041798e-05,
+       5.536800291740592
+      ],
+      "lowerarm_r>hand_r": [
+       6.922414414211563e-05,
+       4.740807490100678
+      ]
+     },
+     "leg_deg": {
+      "median": 1.5315312687706992,
+      "max": 12.246928103994419
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       1.6871521759972534,
+       3.2708368374797647
+      ],
+      "calf_l>foot_l": [
+       2.594709475926767,
+       2.733534640940678
+      ],
+      "thigh_r>calf_r": [
+       0.5468035603397722,
+       2.8480864979891485
+      ],
+      "calf_r>foot_r": [
+       1.5312392897534357,
+       2.526997724041407
+      ]
+     }
+    },
+    "readback_max_cm": 7.346055319618524e-05
+   }
+  },
+  "M_Neutral_Traversal_Mantle_1_0_stand_F_Lfoot": {
+   "manny": {
+    "hand_cm": {
+     "n": 25,
+     "median": 9.110480406816029,
+     "max": 11.090519638458785
+    },
+    "foot_cm": {
+     "n": 69,
+     "median": 4.394961658860784,
+     "max": 5.142896245998713
+    },
+    "arm_deg": {
+     "median": 3.1681435980788617,
+     "max": 9.60105147286099
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.1104319487895027,
+      1.6679446760622576
+     ],
+     "lowerarm_l>hand_l": [
+      2.993822225005327,
+      2.1162138164583117
+     ],
+     "upperarm_r>lowerarm_r": [
+      3.4616020050558247,
+      1.8169163800523103
+     ],
+     "lowerarm_r>hand_r": [
+      3.346203324277595,
+      2.266153993182163
+     ]
+    },
+    "leg_deg": {
+     "median": 6.124669560863835,
+     "max": 14.934975069300794
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      8.540011705455177,
+      3.6278095711433056
+     ],
+     "calf_l>foot_l": [
+      2.2368372343234912,
+      2.2905929088616195
+     ],
+     "thigh_r>calf_r": [
+      6.786238546824753,
+      2.1471563723806666
+     ],
+     "calf_r>foot_r": [
+      4.262604411742286,
+      2.208245888605472
+     ]
+    },
+    "frame_rot_deg": 1.726922948683543,
+    "noalign": {
+     "hand_cm": {
+      "n": 25,
+      "median": 6.963929642323059,
+      "max": 8.453699972678852
+     },
+     "foot_cm": {
+      "n": 69,
+      "median": 1.6391216615239292,
+      "max": 2.458099003367042
+     },
+     "arm_deg": {
+      "median": 1.9130497482349136,
+      "max": 10.291850877873367
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       1.637830772625966,
+       1.784330541696785
+      ],
+      "lowerarm_l>hand_l": [
+       2.07760543552562,
+       2.2968275314956372
+      ],
+      "upperarm_r>lowerarm_r": [
+       2.0858776868210205,
+       2.218576977761537
+      ],
+      "lowerarm_r>hand_r": [
+       2.376536670708086,
+       3.0687178920748175
+      ]
+     },
+     "leg_deg": {
+      "median": 5.100622964132979,
+      "max": 13.431223523389363
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       7.726303178360133,
+       2.7655681000671235
+      ],
+      "calf_l>foot_l": [
+       3.6357394300145596,
+       1.7680044863453714
+      ],
+      "thigh_r>calf_r": [
+       5.390303781347268,
+       2.3835113140818307
+      ],
+      "calf_r>foot_r": [
+       5.3516060917265476,
+       2.047366597692815
+      ]
+     }
+    }
+   },
+   "manny_fk": {
+    "hand_cm": {
+     "n": 25,
+     "median": 9.121609926620796,
+     "max": 10.78889278616704
+    },
+    "foot_cm": {
+     "n": 69,
+     "median": 6.803161312467671,
+     "max": 9.489681151327439
+    },
+    "arm_deg": {
+     "median": 1.5971108220513641,
+     "max": 7.344537408879337
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      1.406257210071975,
+      0.16432448159289056
+     ],
+     "lowerarm_l>hand_l": [
+      2.8300000735463784,
+      1.7049201220780195
+     ],
+     "upperarm_r>lowerarm_r": [
+      1.5274596473313942,
+      0.3692311260436196
+     ],
+     "lowerarm_r>hand_r": [
+      3.364125445233744,
+      1.4542797504418734
+     ]
+    },
+    "leg_deg": {
+     "median": 1.6188515867079247,
+     "max": 3.6407600016120965
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      1.5730361433790723,
+      0.15318972439024672
+     ],
+     "calf_l>foot_l": [
+      1.9114675617867585,
+      0.44967542064974314
+     ],
+     "thigh_r>calf_r": [
+      1.6227331834729521,
+      0.15893083026381186
+     ],
+     "calf_r>foot_r": [
+      1.435905888257832,
+      0.6039609165144377
+     ]
+    },
+    "frame_rot_deg": 1.618944425137775,
+    "noalign": {
+     "hand_cm": {
+      "n": 25,
+      "median": 7.034247097692296,
+      "max": 7.915110614381923
+     },
+     "foot_cm": {
+      "n": 69,
+      "median": 4.916816204346817,
+      "max": 6.991168410808497
+     },
+     "arm_deg": {
+      "median": 0.7858023855524965,
+      "max": 6.9171696506665565
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       3.919927623672646e-05,
+       0.004555016482719471
+      ],
+      "lowerarm_l>hand_l": [
+       1.9834576537430515,
+       1.5756981498841014
+      ],
+      "upperarm_r>lowerarm_r": [
+       4.213872463051385e-05,
+       0.011088023971760098
+      ],
+      "lowerarm_r>hand_r": [
+       2.507331451376467,
+       1.9526930073279267
+      ]
+     },
+     "leg_deg": {
+      "median": 0.385316894055169,
+      "max": 2.0907847240893993
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.04590098245791628,
+       0.1642037116749845
+      ],
+      "calf_l>foot_l": [
+       0.6133984273193785,
+       0.40207196813028273
+      ],
+      "thigh_r>calf_r": [
+       0.13816140871014967,
+       0.17881451439394755
+      ],
+      "calf_r>foot_r": [
+       0.44741483178168284,
+       0.6017611803502276
+      ]
+     }
+    }
+   },
+   "glob_1to1": {
+    "hand_cm": {
+     "n": 25,
+     "median": 32.0753536392716,
+     "max": 35.37565621571643
+    },
+    "foot_cm": {
+     "n": 69,
+     "median": 15.105730968876877,
+     "max": 18.57805726046789
+    },
+    "arm_deg": {
+     "median": 5.886978472952688,
+     "max": 7.266812757693979
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      5.738126726869736,
+      0.6303180844710827
+     ],
+     "lowerarm_l>hand_l": [
+      6.562083316572516,
+      0.5918047285323856
+     ],
+     "upperarm_r>lowerarm_r": [
+      5.939052935285525,
+      1.486203225731962
+     ],
+     "lowerarm_r>hand_r": [
+      6.255872948381105,
+      1.5350766070454405
+     ]
+    },
+    "leg_deg": {
+     "median": 6.475787234889667,
+     "max": 6.957023897603239
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      6.226891486897561,
+      0.19622629508512518
+     ],
+     "calf_l>foot_l": [
+      6.531187909966979,
+      0.16536765488001265
+     ],
+     "thigh_r>calf_r": [
+      6.388624400398276,
+      0.48538295930992315
+     ],
+     "calf_r>foot_r": [
+      6.8172892576275705,
+      0.19281576483459564
+     ]
+    },
+    "frame_rot_deg": 6.444312102595518,
+    "noalign": {
+     "hand_cm": {
+      "n": 25,
+      "median": 13.139168682588252,
+      "max": 18.411982672984564
+     },
+     "foot_cm": {
+      "n": 69,
+      "median": 5.154356464327446,
+      "max": 7.310133022931529
+     },
+     "arm_deg": {
+      "median": 0.8451733166304375,
+      "max": 1.6903653508988143
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       3.408685268281334e-05,
+       1.2320080444025484e-05
+      ],
+      "lowerarm_l>hand_l": [
+       1.6903018580664868,
+       1.5132001812386165e-05
+      ],
+      "upperarm_r>lowerarm_r": [
+       2.8814070018993315e-05,
+       1.639172439131257e-05
+      ],
+      "lowerarm_r>hand_r": [
+       1.6903022299201311,
+       2.1739914715586407e-05
+      ]
+     },
+     "leg_deg": {
+      "median": 0.5956472095066112,
+      "max": 0.6051139950400645
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.04592745431377634,
+       0.1642763981214004
+      ],
+      "calf_l>foot_l": [
+       0.5956932336699061,
+       1.6323111970889764e-05
+      ],
+      "thigh_r>calf_r": [
+       0.13817223783183757,
+       0.1778341127215877
+      ],
+      "calf_r>foot_r": [
+       0.595701579456255,
+       4.266501322860544e-05
+      ]
+     }
+    }
+   },
+   "own_fk": {
+    "hand_cm": {
+     "n": 25,
+     "median": 29.10274440961335,
+     "max": 31.957988579335325
+    },
+    "foot_cm": {
+     "n": 69,
+     "median": 13.848639519597757,
+     "max": 17.026924871842365
+    },
+    "arm_deg": {
+     "median": 5.282924200387073,
+     "max": 5.690463079485417
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      5.090259649750419,
+      0.5525646113761645
+     ],
+     "lowerarm_l>hand_l": [
+      5.614970709052545,
+      0.26907648858962224
+     ],
+     "upperarm_r>lowerarm_r": [
+      5.224711949753128,
+      1.3189870582272296
+     ],
+     "lowerarm_r>hand_r": [
+      5.608335361504201,
+      0.7305822491666398
+     ]
+    },
+    "leg_deg": {
+     "median": 5.620658538658215,
+     "max": 6.087621023392724
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      5.525946509273485,
+      0.17954053038689766
+     ],
+     "calf_l>foot_l": [
+      5.56976277848059,
+      0.10828361347885998
+     ],
+     "thigh_r>calf_r": [
+      5.633358432135654,
+      0.4387099912710025
+     ],
+     "calf_r>foot_r": [
+      5.687597509022633,
+      0.099506831408665
+     ]
+    },
+    "frame_rot_deg": 5.690463523793021,
+    "noalign": {
+     "hand_cm": {
+      "n": 25,
+      "median": 12.40114935588611,
+      "max": 16.093521271000377
+     },
+     "foot_cm": {
+      "n": 69,
+      "median": 4.826871410060058,
+      "max": 7.034058530380245
+     },
+     "arm_deg": {
+      "median": 3.769586546689477e-06,
+      "max": 4.573071791026155e-05
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       0.0,
+       4.3240074318454326e-07
+      ],
+      "lowerarm_l>hand_l": [
+       0.0,
+       4.0132431437768027e-07
+      ],
+      "upperarm_r>lowerarm_r": [
+       6.445849674396954e-06,
+       5.15456329760821e-08
+      ],
+      "lowerarm_r>hand_r": [
+       4.570680225383105e-05,
+       7.177711642681582e-09
+      ]
+     },
+     "leg_deg": {
+      "median": 0.0009532895354888067,
+      "max": 0.6051061483499555
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.04591171386532535,
+       0.1642751649879892
+      ],
+      "calf_l>foot_l": [
+       1.2074182697257333e-06,
+       3.6168179468122375e-07
+      ],
+      "thigh_r>calf_r": [
+       0.13816260313897485,
+       0.1778300870391959
+      ],
+      "calf_r>foot_r": [
+       2.3783381691639052e-05,
+       1.4451043156896717e-08
+      ]
+     }
+    }
+   },
+   "own": {
+    "hand_cm": {
+     "n": 25,
+     "median": 18.46993080787665,
+     "max": 18.86013269953081
+    },
+    "foot_cm": {
+     "n": 69,
+     "median": 10.162848104033317,
+     "max": 11.532649962299525
+    },
+    "arm_deg": {
+     "median": 5.505741853284027,
+     "max": 38.81423829120817
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      5.2227722075849305,
+      4.001733491633836
+     ],
+     "lowerarm_l>hand_l": [
+      5.6832945991005195,
+      11.228928636298232
+     ],
+     "upperarm_r>lowerarm_r": [
+      5.019040819298913,
+      2.2448678881758406
+     ],
+     "lowerarm_r>hand_r": [
+      5.609902518817814,
+      11.459225002192612
+     ]
+    },
+    "leg_deg": {
+     "median": 6.811271745533995,
+     "max": 14.471595358744011
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      5.611572216158166,
+      1.2332918919911637
+     ],
+     "calf_l>foot_l": [
+      9.245949463695407,
+      2.521585080150448
+     ],
+     "thigh_r>calf_r": [
+      7.245699539151969,
+      2.8936149835661324
+     ],
+     "calf_r>foot_r": [
+      7.591061813346852,
+      2.564409715022736
+     ]
+    },
+    "frame_rot_deg": 5.690463523793021,
+    "noalign": {
+     "hand_cm": {
+      "n": 25,
+      "median": 2.842170943040401e-14,
+      "max": 1.3385988645470974
+     },
+     "foot_cm": {
+      "n": 69,
+      "median": 1.507288760336424e-14,
+      "max": 0.008765996950546046
+     },
+     "arm_deg": {
+      "median": 4.570680225383105e-05,
+      "max": 34.36019276986046
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       0.0,
+       5.251286489205751
+      ],
+      "lowerarm_l>hand_l": [
+       0.0,
+       11.459506207056902
+      ],
+      "upperarm_r>lowerarm_r": [
+       6.502146373618258e-06,
+       4.412725923928997
+      ],
+      "lowerarm_r>hand_r": [
+       4.5722747414704665e-05,
+       11.071361352283969
+      ]
+     },
+     "leg_deg": {
+      "median": 2.210987697306411,
+      "max": 8.926910346495939
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.4136894516075533,
+       1.0697908975616979
+      ],
+      "calf_l>foot_l": [
+       5.5193686386432645,
+       2.980988001196184
+      ],
+      "thigh_r>calf_r": [
+       1.955019641228091,
+       2.8003820644756883
+      ],
+      "calf_r>foot_r": [
+       3.6949850666239015,
+       2.1596792751465355
+      ]
+     }
+    }
+   },
+   "own_clip": {
+    "hand_cm": {
+     "n": 25,
+     "median": 18.469945080333098,
+     "max": 18.86014861371309
+    },
+    "foot_cm": {
+     "n": 69,
+     "median": 10.162879860006793,
+     "max": 11.532664911314834
+    },
+    "arm_deg": {
+     "median": 5.505775176561181,
+     "max": 38.814248183600284
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      5.222787345648582,
+      4.001731893461419
+     ],
+     "lowerarm_l>hand_l": [
+      5.68331530020705,
+      11.228921085948386
+     ],
+     "upperarm_r>lowerarm_r": [
+      5.019055102007843,
+      2.244868182435478
+     ],
+     "lowerarm_r>hand_r": [
+      5.609914385862543,
+      11.459234659199492
+     ]
+    },
+    "leg_deg": {
+     "median": 6.811274179233097,
+     "max": 14.471593979704263
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      5.6115741976387605,
+      1.233290370227023
+     ],
+     "calf_l>foot_l": [
+      9.245935994312605,
+      2.5215817254865183
+     ],
+     "thigh_r>calf_r": [
+      7.245721021777996,
+      2.8936192691271327
+     ],
+     "calf_r>foot_r": [
+      7.591073188715459,
+      2.5644127695408367
+     ]
+    },
+    "frame_rot_deg": 5.6904708792018655,
+    "noalign": {
+     "hand_cm": {
+      "n": 25,
+      "median": 2.989467176072201e-05,
+      "max": 1.338596913442939
+     },
+     "foot_cm": {
+      "n": 69,
+      "median": 2.8016486949915185e-05,
+      "max": 0.008772677666938239
+     },
+     "arm_deg": {
+      "median": 4.6158760577459264e-05,
+      "max": 34.36020006211664
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       2.6917575343993236e-05,
+       5.251283466082619
+      ],
+      "lowerarm_l>hand_l": [
+       3.226315605981862e-05,
+       11.459495356436605
+      ],
+      "upperarm_r>lowerarm_r": [
+       3.889124047899568e-05,
+       4.412709741858765
+      ],
+      "lowerarm_r>hand_r": [
+       7.582740543562725e-05,
+       11.071365543564099
+      ]
+     },
+     "leg_deg": {
+      "median": 2.2109849302904023,
+      "max": 8.926900241945603
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.41369050300878846,
+       1.0697908282704525
+      ],
+      "calf_l>foot_l": [
+       5.519348692995625,
+       2.9809777596760028
+      ],
+      "thigh_r>calf_r": [
+       1.9549940899693035,
+       2.8003872832427934
+      ],
+      "calf_r>foot_r": [
+       3.6949496042030887,
+       2.1596777171660824
+      ]
+     }
+    },
+    "readback_max_cm": 7.409355542417341e-05
+   }
+  },
+  "M_Neutral_Traversal_Hurdle_1_0_walk_F_Rfoot": {
+   "manny": {
+    "hand_cm": {
+     "n": 2,
+     "median": 11.345168704092618,
+     "max": 11.454868721330769
+    },
+    "foot_cm": {
+     "n": 61,
+     "median": 9.658454705989337,
+     "max": 16.22142003614869
+    },
+    "arm_deg": {
+     "median": 3.2079600026225386,
+     "max": 7.596476362230397
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      3.112077068786531,
+      0.9287860779530741
+     ],
+     "lowerarm_l>hand_l": [
+      3.1610447127723242,
+      0.7870678853230162
+     ],
+     "upperarm_r>lowerarm_r": [
+      3.4403288002975385,
+      1.1086763142156018
+     ],
+     "lowerarm_r>hand_r": [
+      3.2283232128248858,
+      1.1760260941070804
+     ]
+    },
+    "leg_deg": {
+     "median": 7.540687052318689,
+     "max": 37.32766810956819
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      8.722560094800256,
+      5.494108812065627
+     ],
+     "calf_l>foot_l": [
+      6.968020158786689,
+      6.829114868482194
+     ],
+     "thigh_r>calf_r": [
+      7.7365371646273156,
+      5.755723842749753
+     ],
+     "calf_r>foot_r": [
+      5.824240876315871,
+      8.546532802770518
+     ]
+    },
+    "frame_rot_deg": 1.8165340020144538,
+    "noalign": {
+     "hand_cm": {
+      "n": 2,
+      "median": 8.137929855105263,
+      "max": 8.340290733734333
+     },
+     "foot_cm": {
+      "n": 61,
+      "median": 2.3582221562048034,
+      "max": 4.5476168473783005
+     },
+     "arm_deg": {
+      "median": 1.7644106951751783,
+      "max": 6.265717092358155
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       1.3978077526497363,
+       0.976823657144886
+      ],
+      "lowerarm_l>hand_l": [
+       1.6683909463809026,
+       1.0207627387676317
+      ],
+      "upperarm_r>lowerarm_r": [
+       1.8627768635870166,
+       1.1579458469726611
+      ],
+      "lowerarm_r>hand_r": [
+       2.2357538855963983,
+       1.2699900966790703
+      ]
+     },
+     "leg_deg": {
+      "median": 6.782286195616772,
+      "max": 35.518703942449264
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       8.289448333040001,
+       4.989499456903226
+      ],
+      "calf_l>foot_l": [
+       6.648518356201172,
+       6.361675360920653
+      ],
+      "thigh_r>calf_r": [
+       7.187032161873693,
+       5.402449747633221
+      ],
+      "calf_r>foot_r": [
+       5.249779195805052,
+       7.969908184063437
+      ]
+     }
+    }
+   },
+   "manny_fk": {
+    "hand_cm": {
+     "n": 2,
+     "median": 12.306120133895451,
+     "max": 12.466772354086686
+    },
+    "foot_cm": {
+     "n": 61,
+     "median": 15.753127933949507,
+     "max": 25.01164004562788
+    },
+    "arm_deg": {
+     "median": 1.7912817333303521,
+     "max": 7.164827655005617
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      1.7130118347395917,
+      0.13724722876496587
+     ],
+     "lowerarm_l>hand_l": [
+      2.944274371020727,
+      1.0817535368653126
+     ],
+     "upperarm_r>lowerarm_r": [
+      1.6600632482353852,
+      0.09202355454590753
+     ],
+     "lowerarm_r>hand_r": [
+      3.1378485707212587,
+      1.3732468920743757
+     ]
+    },
+    "leg_deg": {
+     "median": 1.9309919461926235,
+     "max": 4.315932664117859
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      1.8752441647337423,
+      0.17591059680043117
+     ],
+     "calf_l>foot_l": [
+      1.9986585419553005,
+      0.6257454544931245
+     ],
+     "thigh_r>calf_r": [
+      1.8596805452416914,
+      0.11784642266967449
+     ],
+     "calf_r>foot_r": [
+      2.2884025784885678,
+      0.688009297061098
+     ]
+    },
+    "frame_rot_deg": 1.830907651898309,
+    "noalign": {
+     "hand_cm": {
+      "n": 2,
+      "median": 8.998891229471486,
+      "max": 9.2298891279734
+     },
+     "foot_cm": {
+      "n": 61,
+      "median": 12.07838730277782,
+      "max": 18.50685249170536
+     },
+     "arm_deg": {
+      "median": 0.6636101003447937,
+      "max": 5.836155330328745
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       3.171628329212913e-05,
+       9.630184398953422e-05
+      ],
+      "lowerarm_l>hand_l": [
+       1.7892571602466103,
+       0.9486842446974012
+      ],
+      "upperarm_r>lowerarm_r": [
+       3.231958982003608e-05,
+       2.5127449583706765e-05
+      ],
+      "lowerarm_r>hand_r": [
+       2.2437581047740065,
+       1.2195462306576046
+      ]
+     },
+     "leg_deg": {
+      "median": 0.5384444360434795,
+      "max": 2.4970181874052644
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.047787085888908606,
+       0.20519321684509725
+      ],
+      "calf_l>foot_l": [
+       1.0527986254987074,
+       0.4426352578659493
+      ],
+      "thigh_r>calf_r": [
+       0.034534109331857986,
+       0.13110077116614044
+      ],
+      "calf_r>foot_r": [
+       1.1474988934189705,
+       0.45953751499668155
+      ]
+     }
+    }
+   },
+   "glob_1to1": {
+    "hand_cm": {
+     "n": 2,
+     "median": 30.81808136301811,
+     "max": 30.98080622663811
+    },
+    "foot_cm": {
+     "n": 61,
+     "median": 35.84286297771466,
+     "max": 53.7862864365081
+    },
+    "arm_deg": {
+     "median": 6.705757142891973,
+     "max": 8.043574628162093
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      6.537907108143327,
+      0.5063257185694755
+     ],
+     "lowerarm_l>hand_l": [
+      7.274199615585624,
+      0.5046770227575558
+     ],
+     "upperarm_r>lowerarm_r": [
+      6.227990579616818,
+      0.3608208455710972
+     ],
+     "lowerarm_r>hand_r": [
+      7.023842859548324,
+      0.39386628146110975
+     ]
+    },
+    "leg_deg": {
+     "median": 7.058439125106865,
+     "max": 7.494178388504937
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      6.96502340618392,
+      0.26437320922652213
+     ],
+     "calf_l>foot_l": [
+      7.133755205109229,
+      0.0850266874596819
+     ],
+     "thigh_r>calf_r": [
+      6.952561483798115,
+      0.09768523426282093
+     ],
+     "calf_r>foot_r": [
+      7.163919740399775,
+      0.10399788428774795
+     ]
+    },
+    "frame_rot_deg": 6.938356935186191,
+    "noalign": {
+     "hand_cm": {
+      "n": 2,
+      "median": 19.40410397029289,
+      "max": 19.464904976575777
+     },
+     "foot_cm": {
+      "n": 61,
+      "median": 4.550800535760072,
+      "max": 6.603043111613404
+     },
+     "arm_deg": {
+      "median": 0.8451569985052649,
+      "max": 1.6903677299465785
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       3.822961581369483e-05,
+       1.2682769792921059e-05
+      ],
+      "lowerarm_l>hand_l": [
+       1.690306317250326,
+       1.685524086087245e-05
+      ],
+      "upperarm_r>lowerarm_r": [
+       3.2409679443765716e-05,
+       1.3038117610048253e-05
+      ],
+      "lowerarm_r>hand_r": [
+       1.690292363723444,
+       2.0358097969340655e-05
+      ]
+     },
+     "leg_deg": {
+      "median": 0.5956550966982963,
+      "max": 0.6120343497415714
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.04777698731202881,
+       0.2051897358161242
+      ],
+      "calf_l>foot_l": [
+       0.5956839409149656,
+       1.3111970342358114e-05
+      ],
+      "thigh_r>calf_r": [
+       0.034538428357390294,
+       0.13110071820735103
+      ],
+      "calf_r>foot_r": [
+       0.5956796207830672,
+       1.3404564020751001e-05
+      ]
+     }
+    }
+   },
+   "own_fk": {
+    "hand_cm": {
+     "n": 2,
+     "median": 28.16788870788668,
+     "max": 28.410036443842866
+    },
+    "foot_cm": {
+     "n": 61,
+     "median": 31.93078504852984,
+     "max": 47.59208002971728
+    },
+    "arm_deg": {
+     "median": 5.951618889743148,
+     "max": 6.13421833588922
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      5.790926771438656,
+      0.4443222325005209
+     ],
+     "lowerarm_l>hand_l": [
+      6.068127062977946,
+      0.11872232688459529
+     ],
+     "upperarm_r>lowerarm_r": [
+      5.491457613266341,
+      0.3217671273910655
+     ],
+     "lowerarm_r>hand_r": [
+      6.038249897836707,
+      0.24398061167400703
+     ]
+    },
+    "leg_deg": {
+     "median": 6.129118630444272,
+     "max": 6.691955583305928
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      6.1638268356779,
+      0.23853127555024778
+     ],
+     "calf_l>foot_l": [
+      6.101146097577772,
+      0.09484711498765916
+     ],
+     "thigh_r>calf_r": [
+      6.150059410727499,
+      0.10124150502191291
+     ],
+     "calf_r>foot_r": [
+      6.099784677854118,
+      0.0727563562691196
+     ]
+    },
+    "frame_rot_deg": 6.134179630724897,
+    "noalign": {
+     "hand_cm": {
+      "n": 2,
+      "median": 18.07546604425032,
+      "max": 18.24418745830215
+     },
+     "foot_cm": {
+      "n": 61,
+      "median": 3.9796481497335474,
+      "max": 5.889569375278646
+     },
+     "arm_deg": {
+      "median": 3.7406738185906773e-06,
+      "max": 4.5722747414704665e-05
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       0.0,
+       4.3013405245232447e-07
+      ],
+      "lowerarm_l>hand_l": [
+       0.0,
+       4.2466095983000004e-07
+      ],
+      "upperarm_r>lowerarm_r": [
+       6.445849674396954e-06,
+       5.2372710344117626e-08
+      ],
+      "lowerarm_r>hand_r": [
+       4.5714775529470215e-05,
+       5.962429182517138e-09
+      ]
+     },
+     "leg_deg": {
+      "median": 9.792231679216794e-05,
+      "max": 0.6120251574303046
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.04776773801700588,
+       0.2051901555127939
+      ],
+      "calf_l>foot_l": [
+       2.831646840510158e-06,
+       1.1809238579100234e-07
+      ],
+      "thigh_r>calf_r": [
+       0.03453090499798775,
+       0.13110105774219574
+      ],
+      "calf_r>foot_r": [
+       2.3783381691639052e-05,
+       1.5246458789077024e-08
+      ]
+     }
+    }
+   },
+   "own": {
+    "hand_cm": {
+     "n": 2,
+     "median": 11.709194968371246,
+     "max": 11.84373586843067
+    },
+    "foot_cm": {
+     "n": 61,
+     "median": 30.2182050869629,
+     "max": 48.04574081977073
+    },
+    "arm_deg": {
+     "median": 5.97236156072014,
+     "max": 46.33303322128192
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      5.8386892982075524,
+      3.998850385467977
+     ],
+     "lowerarm_l>hand_l": [
+      6.074540825406669,
+      4.603419670771798
+     ],
+     "upperarm_r>lowerarm_r": [
+      5.543351036919986,
+      4.047774907548465
+     ],
+     "lowerarm_r>hand_r": [
+      6.0416128746275035,
+      5.083696528738028
+     ]
+    },
+    "leg_deg": {
+     "median": 6.133395589661494,
+     "max": 17.901130844618894
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      6.560522852065074,
+      3.0620724430327004
+     ],
+     "calf_l>foot_l": [
+      6.097627154949042,
+      1.7625450881931914
+     ],
+     "thigh_r>calf_r": [
+      6.447684845507882,
+      3.4700294680163606
+     ],
+     "calf_r>foot_r": [
+      6.064316640670629,
+      1.984069053102415
+     ]
+    },
+    "frame_rot_deg": 6.134179630724897,
+    "noalign": {
+     "hand_cm": {
+      "n": 2,
+      "median": 1.3250964569565538e-14,
+      "max": 2.0097183471152322e-14
+     },
+     "foot_cm": {
+      "n": 61,
+      "median": 2.1390168887322673e-14,
+      "max": 1.5161713460200212
+     },
+     "arm_deg": {
+      "median": 6.3890569402603996e-06,
+      "max": 41.32688486573016
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       0.0,
+       4.646242227646109
+      ],
+      "lowerarm_l>hand_l": [
+       0.0,
+       4.919744419038639
+      ],
+      "upperarm_r>lowerarm_r": [
+       6.445849674396954e-06,
+       4.670538121851642
+      ],
+      "lowerarm_r>hand_r": [
+       4.5714775529470215e-05,
+       5.28565306796719
+      ]
+     },
+     "leg_deg": {
+      "median": 0.3622554188517011,
+      "max": 12.568758103854998
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.5397249559989862,
+       3.105466675637852
+      ],
+      "calf_l>foot_l": [
+       2.9575586669421963e-06,
+       2.426744719296016
+      ],
+      "thigh_r>calf_r": [
+       0.47302150751610517,
+       3.6760364815194624
+      ],
+      "calf_r>foot_r": [
+       2.3798701101724553e-05,
+       3.0286089699396044
+      ]
+     }
+    }
+   },
+   "own_clip": {
+    "hand_cm": {
+     "n": 2,
+     "median": 11.70920324646225,
+     "max": 11.843736195562984
+    },
+    "foot_cm": {
+     "n": 61,
+     "median": 30.21822593174965,
+     "max": 48.04577328629909
+    },
+    "arm_deg": {
+     "median": 5.972358089469793,
+     "max": 46.33303958407254
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      5.8387049880218775,
+      3.998853470336169
+     ],
+     "lowerarm_l>hand_l": [
+      6.074554697884413,
+      4.603420173016485
+     ],
+     "upperarm_r>lowerarm_r": [
+      5.543357580158918,
+      4.04777327941364
+     ],
+     "lowerarm_r>hand_r": [
+      6.0416115832139194,
+      5.083697034374352
+     ]
+    },
+    "leg_deg": {
+     "median": 6.133420908126082,
+     "max": 17.901125636998998
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      6.560537475243411,
+      3.0620720344168952
+     ],
+     "calf_l>foot_l": [
+      6.097623268633896,
+      1.762546145444074
+     ],
+     "thigh_r>calf_r": [
+      6.447687504016569,
+      3.4700273345533326
+     ],
+     "calf_r>foot_r": [
+      6.064324799485256,
+      1.98407050527116
+     ]
+    },
+    "frame_rot_deg": 6.134184147878249,
+    "noalign": {
+     "hand_cm": {
+      "n": 2,
+      "median": 1.4023914899656141e-05,
+      "max": 1.7257418243084793e-05
+     },
+     "foot_cm": {
+      "n": 61,
+      "median": 2.4987448858645046e-05,
+      "max": 1.5161754791124276
+     },
+     "arm_deg": {
+      "median": 2.7467107044607688e-05,
+      "max": 41.326885682058936
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       2.0383566426149207e-05,
+       4.64624270495483
+      ],
+      "lowerarm_l>hand_l": [
+       2.4042484171852243e-05,
+       4.919742283425082
+      ],
+      "upperarm_r>lowerarm_r": [
+       2.4012146640308904e-05,
+       4.67053436896617
+      ],
+      "lowerarm_r>hand_r": [
+       6.397607990628126e-05,
+       5.285653029015134
+      ]
+     },
+     "leg_deg": {
+      "median": 0.3622621231882279,
+      "max": 12.568748589309543
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.5397054455228171,
+       3.105467032391333
+      ],
+      "calf_l>foot_l": [
+       3.227445070608088e-05,
+       2.426738762917504
+      ],
+      "thigh_r>calf_r": [
+       0.47302120187460606,
+       3.676035308809936
+      ],
+      "calf_r>foot_r": [
+       4.619854323992166e-05,
+       3.0286094802227717
+      ]
+     }
+    },
+    "readback_max_cm": 0.00011127859728169599
+   }
+  },
+  "M_Neutral_Traversal_Climb_Start_2_5_stand_F_Lfoot": {
+   "manny": {
+    "hand_cm": {
+     "n": 81,
+     "median": 15.823131567683914,
+     "max": 20.149562239552903
+    },
+    "foot_cm": {
+     "n": 112,
+     "median": 8.497317634032736,
+     "max": 10.22520467795311
+    },
+    "arm_deg": {
+     "median": 2.9889743899948336,
+     "max": 9.301929629613406
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      2.7395706476800368,
+      1.355889079215791
+     ],
+     "lowerarm_l>hand_l": [
+      2.8251665438040323,
+      1.6734435092426514
+     ],
+     "upperarm_r>lowerarm_r": [
+      3.2785063460184554,
+      1.185115527046024
+     ],
+     "lowerarm_r>hand_r": [
+      3.1701250052107226,
+      1.1723392364165022
+     ]
+    },
+    "leg_deg": {
+     "median": 7.380819994912832,
+     "max": 25.765989131164634
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      13.162928639595028,
+      5.051399491802966
+     ],
+     "calf_l>foot_l": [
+      4.200742397048913,
+      2.56460028958105
+     ],
+     "thigh_r>calf_r": [
+      8.571831325575982,
+      5.370316435366657
+     ],
+     "calf_r>foot_r": [
+      5.272596531928485,
+      3.6740749963265515
+     ]
+    },
+    "frame_rot_deg": 1.6619919501706328,
+    "noalign": {
+     "hand_cm": {
+      "n": 81,
+      "median": 11.836284483831854,
+      "max": 17.11638586662656
+     },
+     "foot_cm": {
+      "n": 112,
+      "median": 3.8473085775590987,
+      "max": 5.374065479544547
+     },
+     "arm_deg": {
+      "median": 1.6483341743519349,
+      "max": 9.508713796449303
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       1.30501812148559,
+       1.5259436011786198
+      ],
+      "lowerarm_l>hand_l": [
+       1.7459977563867601,
+       1.9291849273472037
+      ],
+      "upperarm_r>lowerarm_r": [
+       1.7544161196578554,
+       1.3945787060794963
+      ],
+      "lowerarm_r>hand_r": [
+       2.2380527210771772,
+       1.6430219056444173
+      ]
+     },
+     "leg_deg": {
+      "median": 6.774604998571248,
+      "max": 24.402471885087323
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       11.626392762609337,
+       4.326014996214682
+      ],
+      "calf_l>foot_l": [
+       5.732807546225824,
+       2.6879731697712224
+      ],
+      "thigh_r>calf_r": [
+       7.00701491753097,
+       5.111335134007394
+      ],
+      "calf_r>foot_r": [
+       6.615757535187219,
+       3.5919003229382924
+      ]
+     }
+    }
+   },
+   "manny_fk": {
+    "hand_cm": {
+     "n": 81,
+     "median": 16.530435039819917,
+     "max": 20.789176513734354
+    },
+    "foot_cm": {
+     "n": 112,
+     "median": 12.52889573304793,
+     "max": 16.710134738156214
+    },
+    "arm_deg": {
+     "median": 1.6385299486450577,
+     "max": 6.9117412143597114
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      1.5139668598733715,
+      0.18742216918479712
+     ],
+     "lowerarm_l>hand_l": [
+      2.5669146048820037,
+      1.4538659219055297
+     ],
+     "upperarm_r>lowerarm_r": [
+      1.6143945440401013,
+      0.2972164010662623
+     ],
+     "lowerarm_r>hand_r": [
+      3.1342916047321574,
+      1.125896486310963
+     ]
+    },
+    "leg_deg": {
+     "median": 1.6508871254268684,
+     "max": 4.757818546230376
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      1.5980369802877172,
+      0.14975666770233773
+     ],
+     "calf_l>foot_l": [
+      2.0456698058525684,
+      0.5602860233045421
+     ],
+     "thigh_r>calf_r": [
+      1.6569606279034301,
+      0.1815273469459295
+     ],
+     "calf_r>foot_r": [
+      1.509406889304729,
+      0.7908387690031912
+     ]
+    },
+    "frame_rot_deg": 1.6490989915946577,
+    "noalign": {
+     "hand_cm": {
+      "n": 81,
+      "median": 12.296491813440172,
+      "max": 17.985112880567787
+     },
+     "foot_cm": {
+      "n": 112,
+      "median": 7.847665638524282,
+      "max": 12.442723306899143
+     },
+     "arm_deg": {
+      "median": 0.6923426416060997,
+      "max": 6.1436091219951665
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       3.0245767406157296e-05,
+       1.8361656992423185e-05
+      ],
+      "lowerarm_l>hand_l": [
+       1.802963201385551,
+       1.4294002864876258
+      ],
+      "upperarm_r>lowerarm_r": [
+       3.4076158767983004e-05,
+       1.9554431735316825e-05
+      ],
+      "lowerarm_r>hand_r": [
+       2.129008402763248,
+       1.2997736847736325
+      ]
+     },
+     "leg_deg": {
+      "median": 0.38855258903355044,
+      "max": 3.1159503071946455
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.024299573984687114,
+       0.15518986590168185
+      ],
+      "calf_l>foot_l": [
+       0.7678694999964321,
+       0.4435645131695343
+      ],
+      "thigh_r>calf_r": [
+       0.0842453922018705,
+       0.19977708905948266
+      ],
+      "calf_r>foot_r": [
+       1.0862592600997159,
+       0.6250969628821615
+      ]
+     }
+    }
+   },
+   "glob_1to1": {
+    "hand_cm": {
+     "n": 81,
+     "median": 48.03539578057481,
+     "max": 51.788852581871694
+    },
+    "foot_cm": {
+     "n": 112,
+     "median": 32.62347001480985,
+     "max": 35.58686883214336
+    },
+    "arm_deg": {
+     "median": 6.091163706950749,
+     "max": 7.577723021854238
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      5.971869491474455,
+      0.7465123802437427
+     ],
+     "lowerarm_l>hand_l": [
+      6.7292587846672935,
+      0.8978592089804092
+     ],
+     "upperarm_r>lowerarm_r": [
+      6.401135868568476,
+      1.1618922340711146
+     ],
+     "lowerarm_r>hand_r": [
+      6.572605803388336,
+      1.0062428004403898
+     ]
+    },
+    "leg_deg": {
+     "median": 6.595822456579916,
+     "max": 7.1101413396891635
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      6.259774586170184,
+      0.1847912479150422
+     ],
+     "calf_l>foot_l": [
+      6.601225839420648,
+      0.13419662658841683
+     ],
+     "thigh_r>calf_r": [
+      6.467264423224196,
+      0.5976327558581256
+     ],
+     "calf_r>foot_r": [
+      6.87050310786899,
+      0.12802906467611788
+     ]
+    },
+    "frame_rot_deg": 6.52365997427161,
+    "noalign": {
+     "hand_cm": {
+      "n": 81,
+      "median": 12.234695033490405,
+      "max": 18.806465044387696
+     },
+     "foot_cm": {
+      "n": 112,
+      "median": 4.9634299699967475,
+      "max": 7.622803099227521
+     },
+     "arm_deg": {
+      "median": 0.8451657526875429,
+      "max": 1.6903778737635362
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       3.2229248371985175e-05,
+       1.3707772100273542e-05
+      ],
+      "lowerarm_l>hand_l": [
+       1.6903002301562515,
+       2.1189593441677557e-05
+      ],
+      "upperarm_r>lowerarm_r": [
+       3.0830569058971685e-05,
+       1.6425437567764414e-05
+      ],
+      "lowerarm_r>hand_r": [
+       1.6902994714456927,
+       2.2730300734843896e-05
+      ]
+     },
+     "leg_deg": {
+      "median": 0.5742405973814902,
+      "max": 0.5957324616074858
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.024312273039892442,
+       0.15518471923114688
+      ],
+      "calf_l>foot_l": [
+       0.5956922327762281,
+       1.457415061225978e-05
+      ],
+      "thigh_r>calf_r": [
+       0.08425405029745199,
+       0.1997775172565476
+      ],
+      "calf_r>foot_r": [
+       0.5956993342958894,
+       2.683053937771116e-05
+      ]
+     }
+    }
+   },
+   "own_fk": {
+    "hand_cm": {
+     "n": 81,
+     "median": 43.223839603028,
+     "max": 46.6899561556577
+    },
+    "foot_cm": {
+     "n": 112,
+     "median": 29.625716671098388,
+     "max": 32.323213795260884
+    },
+    "arm_deg": {
+     "median": 5.549359402118289,
+     "max": 5.761861745725153
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      5.268165927130124,
+      0.6608879770298737
+     ],
+     "lowerarm_l>hand_l": [
+      5.605237605773914,
+      0.46982636265332417
+     ],
+     "upperarm_r>lowerarm_r": [
+      5.650043942430849,
+      1.0214957678199268
+     ],
+     "lowerarm_r>hand_r": [
+      5.718727508198837,
+      0.3750473496587259
+     ]
+    },
+    "leg_deg": {
+     "median": 5.696317228351742,
+     "max": 6.216286475569968
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      5.533539000361187,
+      0.17783966398672288
+     ],
+     "calf_l>foot_l": [
+      5.620204701754429,
+      0.07405140818437574
+     ],
+     "thigh_r>calf_r": [
+      5.715183703912897,
+      0.5282226169943044
+     ],
+     "calf_r>foot_r": [
+      5.751102211501934,
+      0.06266551981499409
+     ]
+    },
+    "frame_rot_deg": 5.761928590894513,
+    "noalign": {
+     "hand_cm": {
+      "n": 81,
+      "median": 11.797445199943423,
+      "max": 17.438940329531523
+     },
+     "foot_cm": {
+      "n": 112,
+      "median": 4.845834138937035,
+      "max": 7.532627409496692
+     },
+     "arm_deg": {
+      "median": 3.7406738185906773e-06,
+      "max": 4.5722747414704665e-05
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       0.0,
+       3.916317808690505e-07
+      ],
+      "lowerarm_l>hand_l": [
+       0.0,
+       3.2371037178545116e-07
+      ],
+      "upperarm_r>lowerarm_r": [
+       6.445849674396954e-06,
+       5.624361802942411e-08
+      ],
+      "lowerarm_r>hand_r": [
+       4.5714775529470215e-05,
+       7.235021964534501e-09
+      ]
+     },
+     "leg_deg": {
+      "median": 0.002004269946919335,
+      "max": 0.5529444786872892
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       0.02431198868937435,
+       0.15518190621641348
+      ],
+      "calf_l>foot_l": [
+       1.2074182697257333e-06,
+       4.4705235500201577e-07
+      ],
+      "thigh_r>calf_r": [
+       0.08424408372810306,
+       0.1997766137434712
+      ],
+      "calf_r>foot_r": [
+       2.3783381691639052e-05,
+       1.4769377824525296e-08
+      ]
+     }
+    }
+   },
+   "own": {
+    "hand_cm": {
+     "n": 81,
+     "median": 33.63263616218347,
+     "max": 34.533518145525335
+    },
+    "foot_cm": {
+     "n": 112,
+     "median": 25.585544195454304,
+     "max": 26.646403599414747
+    },
+    "arm_deg": {
+     "median": 5.760450852153895,
+     "max": 41.081335328594825
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      5.45539765490444,
+      8.048194411335116
+     ],
+     "lowerarm_l>hand_l": [
+      21.558003488159162,
+      11.364794477776833
+     ],
+     "upperarm_r>lowerarm_r": [
+      5.660762289856193,
+      6.508396979822893
+     ],
+     "lowerarm_r>hand_r": [
+      8.45960314481596,
+      10.75282751502295
+     ]
+    },
+    "leg_deg": {
+     "median": 5.799444028250347,
+     "max": 18.662757268655064
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      5.456142854365415,
+      1.7986105241765675
+     ],
+     "calf_l>foot_l": [
+      10.283259998813897,
+      3.961581607106127
+     ],
+     "thigh_r>calf_r": [
+      5.654335926595993,
+      3.231816999804381
+     ],
+     "calf_r>foot_r": [
+      11.394156840068879,
+      3.7440135532606056
+     ]
+    },
+    "frame_rot_deg": 5.761928590894513,
+    "noalign": {
+     "hand_cm": {
+      "n": 81,
+      "median": 5.695433295429594e-14,
+      "max": 0.27401635121254225
+     },
+     "foot_cm": {
+      "n": 112,
+      "median": 2.864289338439558e-14,
+      "max": 8.673279421411239e-14
+     },
+     "arm_deg": {
+      "median": 1.4514787178080213,
+      "max": 38.957637370410424
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       1.0507083666328643,
+       8.75602651834974
+      ],
+      "lowerarm_l>hand_l": [
+       17.743105515760455,
+       11.383241863068971
+      ],
+      "upperarm_r>lowerarm_r": [
+       0.4577234657953411,
+       7.235731614471102
+      ],
+      "lowerarm_r>hand_r": [
+       4.768187707593354,
+       10.929202887558114
+      ]
+     },
+     "leg_deg": {
+      "median": 2.514426299609083,
+      "max": 13.54663575963323
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       1.8159033342440214,
+       1.6444261100953506
+      ],
+      "calf_l>foot_l": [
+       6.2759041912619615,
+       4.415148329367397
+      ],
+      "thigh_r>calf_r": [
+       2.051210210737283,
+       2.5724089360321902
+      ],
+      "calf_r>foot_r": [
+       7.172536643620628,
+       3.951337266197981
+      ]
+     }
+    }
+   },
+   "own_clip": {
+    "hand_cm": {
+     "n": 81,
+     "median": 33.632646039943374,
+     "max": 34.533522934341505
+    },
+    "foot_cm": {
+     "n": 112,
+     "median": 25.58556337271118,
+     "max": 26.646415341901427
+    },
+    "arm_deg": {
+     "median": 5.760469703817218,
+     "max": 41.081359944731425
+    },
+    "arm_deg_seg": {
+     "upperarm_l>lowerarm_l": [
+      5.455386615345613,
+      8.048193132545913
+     ],
+     "lowerarm_l>hand_l": [
+      21.55799323149708,
+      11.364797934636826
+     ],
+     "upperarm_r>lowerarm_r": [
+      5.6607734682550594,
+      6.508397023285327
+     ],
+     "lowerarm_r>hand_r": [
+      8.459589475522566,
+      10.7528344585937
+     ]
+    },
+    "leg_deg": {
+     "median": 5.7994496874534605,
+     "max": 18.662758601802935
+    },
+    "leg_deg_seg": {
+     "thigh_l>calf_l": [
+      5.456156328309949,
+      1.798609246484213
+     ],
+     "calf_l>foot_l": [
+      10.283267641583205,
+      3.9615765308537787
+     ],
+     "thigh_r>calf_r": [
+      5.654319941538274,
+      3.2318101706403968
+     ],
+     "calf_r>foot_r": [
+      11.394158033016842,
+      3.744008150827608
+     ]
+    },
+    "frame_rot_deg": 5.761931556771106,
+    "noalign": {
+     "hand_cm": {
+      "n": 81,
+      "median": 3.2922047249828976e-05,
+      "max": 0.2740171189514316
+     },
+     "foot_cm": {
+      "n": 112,
+      "median": 2.477703459711062e-05,
+      "max": 5.8449982168531864e-05
+     },
+     "arm_deg": {
+      "median": 1.45149528847552,
+      "max": 38.95765632376927
+     },
+     "arm_deg_seg": {
+      "upperarm_l>lowerarm_l": [
+       1.0507277798495143,
+       8.756022079005826
+      ],
+      "lowerarm_l>hand_l": [
+       17.74308750688022,
+       11.383240302438113
+      ],
+      "upperarm_r>lowerarm_r": [
+       0.45769487043601426,
+       7.235725661214607
+      ],
+      "lowerarm_r>hand_r": [
+       4.7681637679264055,
+       10.929205737270886
+      ]
+     },
+     "leg_deg": {
+      "median": 2.514440851815488,
+      "max": 13.546633843507422
+     },
+     "leg_deg_seg": {
+      "thigh_l>calf_l": [
+       1.8159112402210131,
+       1.6444257036827197
+      ],
+      "calf_l>foot_l": [
+       6.275922166767852,
+       4.41513414251563
+      ],
+      "thigh_r>calf_r": [
+       2.051225536469164,
+       2.57240498935795
+      ],
+      "calf_r>foot_r": [
+       7.172523958898026,
+       3.95133138364646
+      ]
+     }
+    },
+    "readback_max_cm": 8.714914755234418e-05
+   }
+  }
+ },
+ "summary": {
+  "manny": {
+   "hand_cm": 20.149562239552903,
+   "foot_cm": 18.963639178264952,
+   "arm_deg": 9.744117474782579,
+   "leg_deg": 87.97282168050742,
+   "noalign": {
+    "hand_cm": 17.11638586662656,
+    "foot_cm": 5.79420081148625,
+    "arm_deg": 10.291850877873367,
+    "leg_deg": 86.23667130890124
+   }
+  },
+  "manny_fk": {
+   "hand_cm": 20.789176513734354,
+   "foot_cm": 27.422977009961805,
+   "arm_deg": 7.631452931658993,
+   "leg_deg": 4.757818546230376,
+   "noalign": {
+    "hand_cm": 17.985112880567787,
+    "foot_cm": 18.8983118179002,
+    "arm_deg": 6.9171696506665565,
+    "leg_deg": 3.1159503071946455
+   }
+  },
+  "glob_1to1": {
+   "hand_cm": 51.788852581871694,
+   "foot_cm": 59.1815459906087,
+   "arm_deg": 8.14270031207638,
+   "leg_deg": 7.526491607511387,
+   "noalign": {
+    "hand_cm": 20.182825120682292,
+    "foot_cm": 7.622803099227521,
+    "arm_deg": 1.6903778737635362,
+    "leg_deg": 0.6120343497415714
+   }
+  },
+  "own_fk": {
+   "hand_cm": 46.6899561556577,
+   "foot_cm": 53.480653351530165,
+   "arm_deg": 6.28333636334545,
+   "leg_deg": 6.7645796546215955,
+   "noalign": {
+    "hand_cm": 18.636514019147278,
+    "foot_cm": 7.532627409496692,
+    "arm_deg": 4.573071791026155e-05,
+    "leg_deg": 0.6120251574303046
+   }
+  },
+  "own": {
+   "hand_cm": 34.533518145525335,
+   "foot_cm": 53.24846586269017,
+   "arm_deg": 46.33303322128192,
+   "leg_deg": 19.25602779382385,
+   "noalign": {
+    "hand_cm": 1.468009238823594,
+    "foot_cm": 1.5161713460200212,
+    "arm_deg": 41.32688486573016,
+    "leg_deg": 13.54663575963323
+   }
+  },
+  "own_clip": {
+   "hand_cm": 34.533522934341505,
+   "foot_cm": 53.24850310794157,
+   "arm_deg": 46.33303958407254,
+   "leg_deg": 19.256036258268352,
+   "noalign": {
+    "hand_cm": 1.4680005426557425,
+    "foot_cm": 1.5161754791124276,
+    "arm_deg": 41.326885682058936,
+    "leg_deg": 13.546633843507422
+   }
+  }
+ }
+}

@@ -1,0 +1,1100 @@
+{
+ "snapshot": {
+  "phase": "snapshot",
+  "label": "loose",
+  "written": "2026-11-23 14:14:24",
+  "pass": 10,
+  "fail": 0,
+  "rows": [
+   {
+    "check": "2 loose: leader carries no value",
+    "status": "PASS",
+    "detail": "leader stored (None, {})"
+   },
+   {
+    "check": "2 loose: paler_1 has pace + START delay + every STOP delay",
+    "status": "PASS",
+    "detail": "pace -0.5, delays {'m001': 0.32, 'm010': 0.5}"
+   },
+   {
+    "check": "2 loose: Bro_1 has pace + START delay + every STOP delay",
+    "status": "PASS",
+    "detail": "pace -3.9, delays {'m001': 0.49, 'm009': 0.33}"
+   },
+   {
+    "check": "2 loose: trailer_1 has pace + START delay + every STOP delay",
+    "status": "PASS",
+    "detail": "pace 3.1, delays {'m001': 0.11, 'm005': 0.09}"
+   },
+   {
+    "check": "2 loose: paler_1 values == plan_route_loosen(loosen)",
+    "status": "PASS",
+    "detail": ""
+   },
+   {
+    "check": "2 loose: Bro_1 values == plan_route_loosen(loosen)",
+    "status": "PASS",
+    "detail": ""
+   },
+   {
+    "check": "2 loose: trailer_1 values == plan_route_loosen(loosen)",
+    "status": "PASS",
+    "detail": ""
+   },
+   {
+    "check": "2 loose: plan gives the leader nothing",
+    "status": "PASS",
+    "detail": "{'pace_percent': None, 'depart_delays': {}}"
+   },
+   {
+    "check": "2 loose: START delays pairwise >= 1 frame apart, all >= 1 frame after the leader (0)",
+    "status": "PASS",
+    "detail": "delays [('scaler_1', 0.0), ('trailer_1', 0.11), ('paler_1', 0.32), ('Bro_1', 0.49)]"
+   },
+   {
+    "check": "2 loose: STOP delays pairwise >= 1 frame apart, all >= 1 frame after the leader (0)",
+    "status": "PASS",
+    "detail": "delays [('scaler_1', 0.0), ('trailer_1', 0.09), ('Bro_1', 0.33), ('paler_1', 0.5)]"
+   }
+  ],
+  "data": {
+   "members": [
+    {
+     "name": "scaler_1",
+     "prim_path": "/world/sc_02/chr/scaler_1",
+     "take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+     "start": [
+      224.973,
+      450.197,
+      15.0
+     ],
+     "take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c"
+    },
+    {
+     "name": "paler_1",
+     "prim_path": "/world/sc_02/chr/paler_1",
+     "take_path": "/world/sc_02/takes/paler_1_77fc2c32/rt_feed0367",
+     "start": [
+      224.973,
+      550.197,
+      15.0
+     ],
+     "take_id": "feed0367-a1e3-4d54-9381-ba21cc20bce3"
+    },
+    {
+     "name": "Bro_1",
+     "prim_path": "/world/sc_02/chr/Bro_1",
+     "take_path": "/world/sc_02/takes/Bro_1_8eb7fba8/rt_93e702ae",
+     "start": [
+      224.973,
+      650.197,
+      15.0
+     ],
+     "take_id": "93e702ae-2455-41b6-9f2e-7fe5a2e5b2e8"
+    },
+    {
+     "name": "trailer_1",
+     "prim_path": "/world/sc_02/chr/trailer_1",
+     "take_path": "/world/sc_02/takes/trailer_1_f81dfc7c/rt_fc238bb2",
+     "start": [
+      224.973,
+      750.197,
+      15.0
+     ],
+     "take_id": "fc238bb2-98b8-44ae-953e-0cb03f1f022c"
+    }
+   ],
+   "snapshots": {
+    "scaler_1": {
+     "take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+     "state": "FRESH",
+     "is_active": true,
+     "input_hash": "sha256:f050edb6e943a8c94fc2d65f10f5f03126499150a87609ca5b30b6b0d3a0b682",
+     "pace_percent": null,
+     "cap_seconds": null,
+     "depart_delays": {},
+     "marks": {
+      "m001": {
+       "kind": "START",
+       "depart_delay_seconds": null,
+       "sync": null
+      },
+      "m009": {
+       "kind": "STOP",
+       "depart_delay_seconds": null,
+       "sync": null
+      },
+      "m011": {
+       "kind": "GOAL",
+       "depart_delay_seconds": null,
+       "sync": null
+      }
+     }
+    },
+    "paler_1": {
+     "take_id": "feed0367-a1e3-4d54-9381-ba21cc20bce3",
+     "state": "STALE",
+     "is_active": true,
+     "input_hash": "sha256:3fc7f50014868b31d7ac8e0ae1e91f8d524ca993d13cef75afe26112bed41ae8",
+     "pace_percent": -0.5,
+     "cap_seconds": 0.55,
+     "depart_delays": {
+      "m001": 0.32,
+      "m010": 0.5
+     },
+     "marks": {
+      "m001": {
+       "kind": "START",
+       "depart_delay_seconds": 0.32,
+       "sync": null
+      },
+      "m010": {
+       "kind": "STOP",
+       "depart_delay_seconds": 0.5,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m009",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "FRESH",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": 9.333333333333332,
+        "problems": []
+       }
+      },
+      "m012": {
+       "kind": "GOAL",
+       "depart_delay_seconds": null,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m011",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "FRESH",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": 20.666666666666664,
+        "problems": []
+       }
+      }
+     }
+    },
+    "Bro_1": {
+     "take_id": "93e702ae-2455-41b6-9f2e-7fe5a2e5b2e8",
+     "state": "STALE",
+     "is_active": true,
+     "input_hash": "sha256:5d115810efdbe9fcd3b860b986510bb51479d2c4e46f3aff27d74496860ce26f",
+     "pace_percent": -3.9,
+     "cap_seconds": 0.88,
+     "depart_delays": {
+      "m001": 0.49,
+      "m009": 0.33
+     },
+     "marks": {
+      "m001": {
+       "kind": "START",
+       "depart_delay_seconds": 0.49,
+       "sync": null
+      },
+      "m009": {
+       "kind": "STOP",
+       "depart_delay_seconds": 0.33,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m009",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "FRESH",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": 9.333333333333332,
+        "problems": []
+       }
+      },
+      "m011": {
+       "kind": "GOAL",
+       "depart_delay_seconds": null,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m011",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "FRESH",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": 20.666666666666664,
+        "problems": []
+       }
+      }
+     }
+    },
+    "trailer_1": {
+     "take_id": "fc238bb2-98b8-44ae-953e-0cb03f1f022c",
+     "state": "STALE",
+     "is_active": true,
+     "input_hash": "sha256:1afe3475da3f4285f6965b50925b3512ad198fdaf471606f4514794e66c2c3ed",
+     "pace_percent": 3.1,
+     "cap_seconds": 0.42,
+     "depart_delays": {
+      "m001": 0.11,
+      "m005": 0.09
+     },
+     "marks": {
+      "m001": {
+       "kind": "START",
+       "depart_delay_seconds": 0.11,
+       "sync": null
+      },
+      "m005": {
+       "kind": "STOP",
+       "depart_delay_seconds": 0.09,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m009",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "FRESH",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": 9.333333333333332,
+        "problems": []
+       }
+      },
+      "m007": {
+       "kind": "GOAL",
+       "depart_delay_seconds": null,
+       "sync": {
+        "leader_take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+        "leader_mark": "m011",
+        "offset_seconds": 0.0,
+        "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+        "leader_prim_path": "/world/sc_02/chr/scaler_1",
+        "leader_character": "scaler_1",
+        "leader_display_name": "",
+        "leader_state": "FRESH",
+        "leader_playing": true,
+        "leader_recorded_arrive_seconds": 20.666666666666664,
+        "problems": []
+       }
+      }
+     }
+    }
+   },
+   "leader": "scaler_1",
+   "plan_raw": {
+    "action": "loosen",
+    "leader_take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+    "changed": false,
+    "takes": [
+     {
+      "take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+      "take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c",
+      "is_leader": true,
+      "pace_percent": null,
+      "depart_delays": {},
+      "pace_changed": false,
+      "changed_marks": [],
+      "changed": false,
+      "set_route_loose": {
+       "pace_percent": null,
+       "depart_delays": {}
+      },
+      "removed_stale": []
+     },
+     {
+      "take_path": "/world/sc_02/takes/paler_1_77fc2c32/rt_feed0367",
+      "take_id": "feed0367-a1e3-4d54-9381-ba21cc20bce3",
+      "is_leader": false,
+      "pace_percent": -0.5,
+      "depart_delays": {
+       "m001": 0.32,
+       "m010": 0.5
+      },
+      "pace_changed": false,
+      "changed_marks": [],
+      "changed": false,
+      "set_route_loose": {
+       "pace_percent": null,
+       "depart_delays": {}
+      },
+      "removed_stale": []
+     },
+     {
+      "take_path": "/world/sc_02/takes/Bro_1_8eb7fba8/rt_93e702ae",
+      "take_id": "93e702ae-2455-41b6-9f2e-7fe5a2e5b2e8",
+      "is_leader": false,
+      "pace_percent": -3.9,
+      "depart_delays": {
+       "m001": 0.49,
+       "m009": 0.33
+      },
+      "pace_changed": false,
+      "changed_marks": [],
+      "changed": false,
+      "set_route_loose": {
+       "pace_percent": null,
+       "depart_delays": {}
+      },
+      "removed_stale": []
+     },
+     {
+      "take_path": "/world/sc_02/takes/trailer_1_f81dfc7c/rt_fc238bb2",
+      "take_id": "fc238bb2-98b8-44ae-953e-0cb03f1f022c",
+      "is_leader": false,
+      "pace_percent": 3.1,
+      "depart_delays": {
+       "m001": 0.11,
+       "m005": 0.09
+      },
+      "pace_changed": false,
+      "changed_marks": [],
+      "changed": false,
+      "set_route_loose": {
+       "pace_percent": null,
+       "depart_delays": {}
+      },
+      "removed_stale": []
+     }
+    ],
+    "removed_stale": []
+   }
+  }
+ },
+ "measure": {
+  "phase": "measure",
+  "label": "loose",
+  "written": "2026-11-23 14:17:06",
+  "pass": 37,
+  "fail": 15,
+  "rows": [
+   {
+    "check": "scaler_1 sync numbers source",
+    "status": "INFO",
+    "detail": "querylib.preview_route_take_solve marks[].sync"
+   },
+   {
+    "check": "scaler_1 FRESH and active after Record",
+    "status": "PASS",
+    "detail": "state FRESH active True "
+   },
+   {
+    "check": "paler_1 sync numbers source",
+    "status": "INFO",
+    "detail": "querylib.preview_route_take_solve marks[].sync"
+   },
+   {
+    "check": "paler_1 FRESH and active after Record",
+    "status": "PASS",
+    "detail": "state FRESH active True "
+   },
+   {
+    "check": "Bro_1 sync numbers source",
+    "status": "INFO",
+    "detail": "querylib.preview_route_take_solve marks[].sync"
+   },
+   {
+    "check": "Bro_1 FRESH and active after Record",
+    "status": "PASS",
+    "detail": "state FRESH active True "
+   },
+   {
+    "check": "trailer_1 sync numbers source",
+    "status": "INFO",
+    "detail": "querylib.preview_route_take_solve marks[].sync"
+   },
+   {
+    "check": "trailer_1 FRESH and active after Record",
+    "status": "PASS",
+    "detail": "state FRESH active True "
+   },
+   {
+    "check": "all 4 departure frames differ at START",
+    "status": "PASS",
+    "detail": "{'scaler_1': 1009, 'paler_1': 1018, 'Bro_1': 1021, 'trailer_1': 1011}"
+   },
+   {
+    "check": "all 4 departure frames differ at STOP",
+    "status": "PASS",
+    "detail": "{'scaler_1': 1275, 'paler_1': 1288, 'Bro_1': 1300, 'trailer_1': 1228}"
+   },
+   {
+    "check": "scaler_1 leg1 numbers",
+    "status": "INFO",
+    "detail": "cruise 201.4 cm/s, cadence 2.41 steps/s, slide 2.9 cm/s, left plants 12, window [1009, 1208]"
+   },
+   {
+    "check": "paler_1 leg1 numbers",
+    "status": "INFO",
+    "detail": "cruise 200.0 cm/s, cadence 2.39 steps/s, slide 3.3 cm/s, left plants 13, window [1018, 1219]"
+   },
+   {
+    "check": "Bro_1 leg1 numbers",
+    "status": "INFO",
+    "detail": "cruise 193.0 cm/s, cadence 2.30 steps/s, slide 2.8 cm/s, left plants 13, window [1021, 1230]"
+   },
+   {
+    "check": "trailer_1 leg1 numbers",
+    "status": "INFO",
+    "detail": "cruise 207.7 cm/s, cadence 2.49 steps/s, slide 3.3 cm/s, left plants 11, window [1011, 1204]"
+   },
+   {
+    "check": "scaler_1 leg2 numbers",
+    "status": "INFO",
+    "detail": "cruise 201.1 cm/s, cadence 2.35 steps/s, slide 3.3 cm/s, left plants 12, window [1288, 1482]"
+   },
+   {
+    "check": "paler_1 leg2 numbers",
+    "status": "INFO",
+    "detail": "cruise 207.6 cm/s, cadence 2.35 steps/s, slide 3.3 cm/s, left plants 13, window [1311, 1495]"
+   },
+   {
+    "check": "Bro_1 leg2 numbers",
+    "status": "INFO",
+    "detail": "cruise 207.2 cm/s, cadence 2.34 steps/s, slide 3.2 cm/s, left plants 12, window [1318, 1503]"
+   },
+   {
+    "check": "trailer_1 leg2 numbers",
+    "status": "INFO",
+    "detail": "cruise None cm/s, cadence None steps/s, slide None cm/s, left plants 1, window None"
+   },
+   {
+    "check": "stride drift scaler_1|paler_1",
+    "status": "INFO",
+    "detail": "leg1 0.004 cycles over 9.5 cycles; leg2 0.227 cycles over 8.6 cycles"
+   },
+   {
+    "check": "stride drift scaler_1|Bro_1",
+    "status": "INFO",
+    "detail": "leg1 0.210 cycles over 9.2 cycles; leg2 0.218 cycles over 8.2 cycles"
+   },
+   {
+    "check": "stride drift scaler_1|trailer_1",
+    "status": "INFO",
+    "detail": "leg1 0.193 cycles over 9.9 cycles; leg2 n/a - no cruise window"
+   },
+   {
+    "check": "stride drift paler_1|Bro_1",
+    "status": "INFO",
+    "detail": "leg1 0.209 cycles over 9.7 cycles; leg2 0.002 cycles over 9.0 cycles"
+   },
+   {
+    "check": "stride drift paler_1|trailer_1",
+    "status": "INFO",
+    "detail": "leg1 0.166 cycles over 9.4 cycles; leg2 n/a - no cruise window"
+   },
+   {
+    "check": "stride drift Bro_1|trailer_1",
+    "status": "INFO",
+    "detail": "leg1 0.358 cycles over 9.1 cycles; leg2 n/a - no cruise window"
+   },
+   {
+    "check": "scaler_1/Bro_1 leg1 cruise differs >= 2% in the pace direction",
+    "status": "PASS",
+    "detail": "scaler_1 201.4 cm/s (pace +0.0) vs Bro_1 193.0 (pace -3.9): 4.4%"
+   },
+   {
+    "check": "scaler_1/Bro_1 leg2 cruise differs >= 2% in the pace direction",
+    "status": "FAIL",
+    "detail": "scaler_1 201.1 cm/s (pace +0.0) vs Bro_1 207.2 (pace -3.9): 3.1% WRONG WAY"
+   },
+   {
+    "check": "scaler_1/Bro_1 leg1 stride drift >= 0.15 cycle",
+    "status": "PASS",
+    "detail": "0.210 cycles over 9.2 shared cycles"
+   },
+   {
+    "check": "scaler_1/Bro_1 leg2 stride drift >= 0.15 cycle",
+    "status": "PASS",
+    "detail": "0.218 cycles over 8.2 shared cycles"
+   },
+   {
+    "check": "scaler_1/trailer_1 leg1 cruise differs >= 2% in the pace direction",
+    "status": "PASS",
+    "detail": "scaler_1 201.4 cm/s (pace +0.0) vs trailer_1 207.7 (pace +3.1): 3.1%"
+   },
+   {
+    "check": "scaler_1/trailer_1 leg2 cruise differs >= 2% in the pace direction",
+    "status": "FAIL",
+    "detail": "no cruise window found"
+   },
+   {
+    "check": "scaler_1/trailer_1 leg1 stride drift >= 0.15 cycle",
+    "status": "PASS",
+    "detail": "0.193 cycles over 9.9 shared cycles"
+   },
+   {
+    "check": "scaler_1/trailer_1 leg2 stride drift",
+    "status": "INFO",
+    "detail": "n/a - no cruise window"
+   },
+   {
+    "check": "paler_1/Bro_1 leg1 cruise differs >= 2% in the pace direction",
+    "status": "PASS",
+    "detail": "paler_1 200.0 cm/s (pace -0.5) vs Bro_1 193.0 (pace -3.9): 3.7%"
+   },
+   {
+    "check": "paler_1/Bro_1 leg2 cruise differs >= 2% in the pace direction",
+    "status": "FAIL",
+    "detail": "paler_1 207.6 cm/s (pace -0.5) vs Bro_1 207.2 (pace -3.9): 0.2%"
+   },
+   {
+    "check": "paler_1/Bro_1 leg1 stride drift >= 0.15 cycle",
+    "status": "PASS",
+    "detail": "0.209 cycles over 9.7 shared cycles"
+   },
+   {
+    "check": "paler_1/Bro_1 leg2 stride drift >= 0.15 cycle",
+    "status": "FAIL",
+    "detail": "0.002 cycles over 9.0 shared cycles"
+   },
+   {
+    "check": "paler_1/trailer_1 leg1 cruise differs >= 2% in the pace direction",
+    "status": "PASS",
+    "detail": "paler_1 200.0 cm/s (pace -0.5) vs trailer_1 207.7 (pace +3.1): 3.8%"
+   },
+   {
+    "check": "paler_1/trailer_1 leg2 cruise differs >= 2% in the pace direction",
+    "status": "FAIL",
+    "detail": "no cruise window found"
+   },
+   {
+    "check": "paler_1/trailer_1 leg1 stride drift >= 0.15 cycle",
+    "status": "PASS",
+    "detail": "0.166 cycles over 9.4 shared cycles"
+   },
+   {
+    "check": "paler_1/trailer_1 leg2 stride drift",
+    "status": "INFO",
+    "detail": "n/a - no cruise window"
+   },
+   {
+    "check": "Bro_1/trailer_1 leg1 cruise differs >= 2% in the pace direction",
+    "status": "PASS",
+    "detail": "Bro_1 193.0 cm/s (pace -3.9) vs trailer_1 207.7 (pace +3.1): 7.6%"
+   },
+   {
+    "check": "Bro_1/trailer_1 leg2 cruise differs >= 2% in the pace direction",
+    "status": "FAIL",
+    "detail": "no cruise window found"
+   },
+   {
+    "check": "Bro_1/trailer_1 leg1 stride drift >= 0.15 cycle",
+    "status": "PASS",
+    "detail": "0.358 cycles over 9.1 shared cycles"
+   },
+   {
+    "check": "Bro_1/trailer_1 leg2 stride drift",
+    "status": "INFO",
+    "detail": "n/a - no cruise window"
+   },
+   {
+    "check": "scaler_1 leg1 cruise within 1.5% of stock x (1 + p) = 200.0",
+    "status": "PASS",
+    "detail": "measured 201.4 cm/s (+0.69%); no sync block, assumed no re-time"
+   },
+   {
+    "check": "scaler_1 leg2 cruise within 1.5% of stock x (1 + p) = 200.0",
+    "status": "PASS",
+    "detail": "measured 201.1 cm/s (+0.55%); no sync block, assumed no re-time"
+   },
+   {
+    "check": "paler_1 leg1 cruise within 1.5% of stock x (1 + p) = 199.0",
+    "status": "PASS",
+    "detail": "measured 200.0 cm/s (+0.53%)"
+   },
+   {
+    "check": "paler_1 leg2 cruise == stock x (1 + p)",
+    "status": "INFO",
+    "detail": "skipped: leg re-timed by the sync (status met, capped True); cruise 207.6"
+   },
+   {
+    "check": "Bro_1 leg1 cruise within 1.5% of stock x (1 + p) = 192.2",
+    "status": "PASS",
+    "detail": "measured 193.0 cm/s (+0.40%)"
+   },
+   {
+    "check": "Bro_1 leg2 cruise == stock x (1 + p)",
+    "status": "INFO",
+    "detail": "skipped: leg re-timed by the sync (status met, capped True); cruise 207.2"
+   },
+   {
+    "check": "trailer_1 leg1 cruise within 1.5% of stock x (1 + p) = 206.2",
+    "status": "PASS",
+    "detail": "measured 207.7 cm/s (+0.70%)"
+   },
+   {
+    "check": "trailer_1 leg2 cruise == stock x (1 + p)",
+    "status": "FAIL",
+    "detail": "no cruise window"
+   },
+   {
+    "check": "scaler_1 leg1 slide <= baseline + 5 cm/s",
+    "status": "PASS",
+    "detail": "2.9 vs baseline 2.9"
+   },
+   {
+    "check": "scaler_1 leg2 slide <= baseline + 5 cm/s",
+    "status": "PASS",
+    "detail": "3.3 vs baseline 3.3"
+   },
+   {
+    "check": "paler_1 leg1 slide <= baseline + 5 cm/s",
+    "status": "PASS",
+    "detail": "3.3 vs baseline 2.9"
+   },
+   {
+    "check": "paler_1 leg2 slide <= baseline + 5 cm/s",
+    "status": "PASS",
+    "detail": "3.3 vs baseline 3.3"
+   },
+   {
+    "check": "Bro_1 leg1 slide <= baseline + 5 cm/s",
+    "status": "PASS",
+    "detail": "2.8 vs baseline 2.9"
+   },
+   {
+    "check": "Bro_1 leg2 slide <= baseline + 5 cm/s",
+    "status": "PASS",
+    "detail": "3.2 vs baseline 3.3"
+   },
+   {
+    "check": "trailer_1 leg1 slide <= baseline + 5 cm/s",
+    "status": "PASS",
+    "detail": "3.3 vs baseline 3.3"
+   },
+   {
+    "check": "trailer_1 leg2 slide <= baseline + 5",
+    "status": "FAIL",
+    "detail": "slide missing (loose None, baseline None)"
+   },
+   {
+    "check": "control scaler_1|Bro_1 baseline drift < 0.05",
+    "status": "PASS",
+    "detail": "leg1 0.000, leg2 0.000"
+   },
+   {
+    "check": "control scaler_1|trailer_1 baseline drift < 0.05",
+    "status": "FAIL",
+    "detail": "leg1 0.127 (above the 0.08 noise ceiling)"
+   },
+   {
+    "check": "control paler_1|Bro_1 baseline drift < 0.05",
+    "status": "PASS",
+    "detail": "leg1 0.000, leg2 0.000"
+   },
+   {
+    "check": "control paler_1|trailer_1 baseline drift < 0.05",
+    "status": "FAIL",
+    "detail": "leg1 0.127 (above the 0.08 noise ceiling)"
+   },
+   {
+    "check": "control Bro_1|trailer_1 baseline drift < 0.05",
+    "status": "FAIL",
+    "detail": "leg1 0.127 (above the 0.08 noise ceiling)"
+   },
+   {
+    "check": "paler_1 m010 arrival == leader m009 + offset + loose allowance",
+    "status": "PASS",
+    "detail": "recorded 9.708 s, target 9.697 s (allowance 0.364), off +0.27 frames; status met capped False; joints rest onset: follower 1266 leader 1243"
+   },
+   {
+    "check": "paler_1 m012 arrival == leader m011 + offset + loose allowance (AMBER, flagged by the preview)",
+    "status": "PASS",
+    "detail": "recorded 21.278 s, target 21.217 s (allowance 0.550), off +1.47 frames; status met capped True; joints rest onset: follower None leader None; card: keeps up with scaler_1, 0.55 s behind (loose, capped at 0.55 s): arrives 21.22 s"
+   },
+   {
+    "check": "Bro_1 m009 arrival == leader m009 + offset + loose allowance",
+    "status": "PASS",
+    "detail": "recorded 10.181 s, target 10.177 s (allowance 0.843), off +0.10 frames; status met capped False; joints rest onset: follower 1277 leader 1243"
+   },
+   {
+    "check": "Bro_1 m011 arrival == leader m011 + offset + loose allowance (AMBER, flagged by the preview)",
+    "status": "PASS",
+    "detail": "recorded 21.597 s, target 21.547 s (allowance 0.880), off +1.21 frames; status met capped True; joints rest onset: follower None leader None; card: keeps up with scaler_1, 0.88 s behind (loose, capped at 0.88 s): arrives 21.55 s"
+   },
+   {
+    "check": "trailer_1 m005 arrival == leader m009 + offset + loose allowance",
+    "status": "PASS",
+    "detail": "recorded 9.181 s, target 9.182 s (allowance -0.151), off -0.04 frames; status met capped False; joints rest onset: follower 1225 leader 1243"
+   },
+   {
+    "check": "trailer_1 m007 arrival == leader m011 + offset + loose allowance",
+    "status": "PASS",
+    "detail": "recorded 20.347 s, target 20.344 s (allowance -0.322), off +0.07 frames; status early capped False; joints rest onset: follower 1239 leader None"
+   },
+   {
+    "check": "reuse log key (grep the Record log for it)",
+    "status": "INFO",
+    "detail": "'Route.Batch: reused Play result for'  (one line per member, inside the last '=== Route.Batch BEGIN RECORD' ... '=== Route.Batch END RECORD' block)"
+   },
+   {
+    "check": "scaler_1: Record reused Play's result",
+    "status": "FAIL",
+    "detail": "no 'Route.Batch: reused Play result for' line with this take in the last Record batch (Play must run first and nothing may change between)"
+   },
+   {
+    "check": "paler_1: Record reused Play's result",
+    "status": "FAIL",
+    "detail": "no 'Route.Batch: reused Play result for' line with this take in the last Record batch (Play must run first and nothing may change between)"
+   },
+   {
+    "check": "Bro_1: Record reused Play's result",
+    "status": "FAIL",
+    "detail": "no 'Route.Batch: reused Play result for' line with this take in the last Record batch (Play must run first and nothing may change between)"
+   },
+   {
+    "check": "trailer_1: Record reused Play's result",
+    "status": "FAIL",
+    "detail": "no 'Route.Batch: reused Play result for' line with this take in the last Record batch (Play must run first and nothing may change between)"
+   }
+  ],
+  "data": {
+   "sync_source": {
+    "scaler_1": "preview",
+    "paler_1": "preview",
+    "Bro_1": "preview",
+    "trailer_1": "preview"
+   },
+   "units": "UE cm, Z-up (usd_loc_to_ue); speeds cm/s = cm per frame x fps",
+   "joints": [
+    "pelvis",
+    "foot_l",
+    "foot_r",
+    "ball_l",
+    "ball_r"
+   ],
+   "members": [
+    {
+     "name": "scaler_1",
+     "prim_path": "/world/sc_02/chr/scaler_1",
+     "take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+     "start": [
+      224.973,
+      450.197,
+      15.0
+     ],
+     "take_id": "cdff1530-f620-4b08-b27d-eacb60eff66c"
+    },
+    {
+     "name": "paler_1",
+     "prim_path": "/world/sc_02/chr/paler_1",
+     "take_path": "/world/sc_02/takes/paler_1_77fc2c32/rt_feed0367",
+     "start": [
+      224.973,
+      550.197,
+      15.0
+     ],
+     "take_id": "feed0367-a1e3-4d54-9381-ba21cc20bce3"
+    },
+    {
+     "name": "Bro_1",
+     "prim_path": "/world/sc_02/chr/Bro_1",
+     "take_path": "/world/sc_02/takes/Bro_1_8eb7fba8/rt_93e702ae",
+     "start": [
+      224.973,
+      650.197,
+      15.0
+     ],
+     "take_id": "93e702ae-2455-41b6-9f2e-7fe5a2e5b2e8"
+    },
+    {
+     "name": "trailer_1",
+     "prim_path": "/world/sc_02/chr/trailer_1",
+     "take_path": "/world/sc_02/takes/trailer_1_f81dfc7c/rt_fc238bb2",
+     "start": [
+      224.973,
+      750.197,
+      15.0
+     ],
+     "take_id": "fc238bb2-98b8-44ae-953e-0cb03f1f022c"
+    }
+   ],
+   "leader": "scaler_1",
+   "paces": {
+    "scaler_1": 0.0,
+    "paler_1": -0.5,
+    "Bro_1": -3.9,
+    "trailer_1": 3.1
+   },
+   "pairs_with_pace_diff": [
+    "scaler_1|Bro_1",
+    "scaler_1|trailer_1",
+    "paler_1|Bro_1",
+    "paler_1|trailer_1",
+    "Bro_1|trailer_1"
+   ],
+   "drifts": {
+    "scaler_1|paler_1": {
+     "leg1": {
+      "status": "ok",
+      "drift": 0.0038199958274428014,
+      "cycles": 9.470404984423675,
+      "early_dphi": 0.48369645876844264,
+      "late_dphi": 0.48751645459588544
+     },
+     "leg2": {
+      "status": "ok",
+      "drift": 0.2268422253217044,
+      "cycles": 8.569127516778524,
+      "early_dphi": 0.0032819901112815216,
+      "late_dphi": 0.7764397647895771
+     }
+    },
+    "scaler_1|Bro_1": {
+     "leg1": {
+      "status": "ok",
+      "drift": 0.20964557405911544,
+      "cycles": 9.177914110429448,
+      "early_dphi": 0.7421757949869416,
+      "late_dphi": 0.9518213690460571
+     },
+     "leg2": {
+      "status": "ok",
+      "drift": 0.21816120303319533,
+      "cycles": 8.229390681003583,
+      "early_dphi": 0.3787656275810753,
+      "late_dphi": 0.16060442454787996
+     }
+    },
+    "scaler_1|trailer_1": {
+     "leg1": {
+      "status": "ok",
+      "drift": 0.1933734179466179,
+      "cycles": 9.869318181818182,
+      "early_dphi": 0.8559797542869755,
+      "late_dphi": 0.6626063363403576
+     },
+     "leg2": {
+      "status": "n/a",
+      "reason": "n/a - no cruise window"
+     }
+    },
+    "paler_1|Bro_1": {
+     "leg1": {
+      "status": "ok",
+      "drift": 0.20868060835757102,
+      "cycles": 9.71117166212534,
+      "early_dphi": 0.2649424512613085,
+      "late_dphi": 0.4736230596188795
+     },
+     "leg2": {
+      "status": "ok",
+      "drift": 0.0017128672499203135,
+      "cycles": 9.019108280254777,
+      "early_dphi": 0.3846717130944675,
+      "late_dphi": 0.38638458034438783
+     }
+    },
+    "paler_1|trailer_1": {
+     "leg1": {
+      "status": "ok",
+      "drift": 0.16555382148262915,
+      "cycles": 9.417721518987342,
+      "early_dphi": 0.3354557974383985,
+      "late_dphi": 0.16990197595576934
+     },
+     "leg2": {
+      "status": "n/a",
+      "reason": "n/a - no cruise window"
+     }
+    },
+    "Bro_1|trailer_1": {
+     "leg1": {
+      "status": "ok",
+      "drift": 0.3576976997703911,
+      "cycles": 9.121495327102803,
+      "early_dphi": 0.06851889821477106,
+      "late_dphi": 0.71082119844438
+     },
+     "leg2": {
+      "status": "n/a",
+      "reason": "n/a - no cruise window"
+     }
+    }
+   },
+   "per_member": {
+    "scaler_1": {
+     "pelvis_speed_peak": 245.9079632310552,
+     "legs": {
+      "leg1": {
+       "a": 8,
+       "b": 242,
+       "cruise": 201.3728511501232,
+       "window": [
+        8,
+        207
+       ],
+       "cadence": 2.412060301507538,
+       "slide": 2.89371097506234,
+       "left_plants_n": 12,
+       "window_frames": [
+        1009,
+        1208
+       ]
+      },
+      "leg2": {
+       "a": 274,
+       "b": 508,
+       "cruise": 201.09062227515219,
+       "window": [
+        287,
+        481
+       ],
+       "cadence": 2.3505154639175254,
+       "slide": 3.2530976580585316,
+       "left_plants_n": 12,
+       "window_frames": [
+        1288,
+        1482
+       ]
+      }
+     },
+     "depart_start_frame": 1009,
+     "measured_arrive_stop_frame": 1243,
+     "depart_stop_frame": 1275,
+     "measured_arrive_goal_frame": null,
+     "fps": 24.0,
+     "f0": 1001,
+     "f1": 1509
+    },
+    "paler_1": {
+     "pelvis_speed_peak": 253.69217563674135,
+     "legs": {
+      "leg1": {
+       "a": 17,
+       "b": 265,
+       "cruise": 200.04795395041546,
+       "window": [
+        17,
+        218
+       ],
+       "cadence": 2.388059701492537,
+       "slide": 3.3298973198751334,
+       "left_plants_n": 13,
+       "window_frames": [
+        1018,
+        1219
+       ]
+      },
+      "leg2": {
+       "a": 287,
+       "b": 523,
+       "cruise": 207.64730003146263,
+       "window": [
+        310,
+        494
+       ],
+       "cadence": 2.3478260869565215,
+       "slide": 3.312586879099943,
+       "left_plants_n": 13,
+       "window_frames": [
+        1311,
+        1495
+       ]
+      }
+     },
+     "depart_start_frame": 1018,
+     "measured_arrive_stop_frame": 1266,
+     "depart_stop_frame": 1288,
+     "measured_arrive_goal_frame": null,
+     "fps": 24.0,
+     "f0": 1001,
+     "f1": 1524
+    },
+    "Bro_1": {
+     "pelvis_speed_peak": 250.7367175870528,
+     "legs": {
+      "leg1": {
+       "a": 20,
+       "b": 276,
+       "cruise": 192.966973009428,
+       "window": [
+        20,
+        229
+       ],
+       "cadence": 2.2966507177033493,
+       "slide": 2.770173519218086,
+       "left_plants_n": 13,
+       "window_frames": [
+        1021,
+        1230
+       ]
+      },
+      "leg2": {
+       "a": 299,
+       "b": 530,
+       "cruise": 207.24211975412538,
+       "window": [
+        317,
+        502
+       ],
+       "cadence": 2.3351351351351353,
+       "slide": 3.205763465344631,
+       "left_plants_n": 12,
+       "window_frames": [
+        1318,
+        1503
+       ]
+      }
+     },
+     "depart_start_frame": 1021,
+     "measured_arrive_stop_frame": 1277,
+     "depart_stop_frame": 1300,
+     "measured_arrive_goal_frame": null,
+     "fps": 24.0,
+     "f0": 1001,
+     "f1": 1531
+    },
+    "trailer_1": {
+     "pelvis_speed_peak": 261.4481859766088,
+     "legs": {
+      "leg1": {
+       "a": 10,
+       "b": 224,
+       "cruise": 207.65356475504106,
+       "window": [
+        10,
+        203
+       ],
+       "cadence": 2.4870466321243527,
+       "slide": 3.288955359628255,
+       "left_plants_n": 11,
+       "window_frames": [
+        1011,
+        1204
+       ]
+      },
+      "leg2": {
+       "a": 227,
+       "b": 238,
+       "cruise": null,
+       "window": null,
+       "cadence": null,
+       "slide": null,
+       "left_plants_n": 1,
+       "window_frames": null
+      }
+     },
+     "depart_start_frame": 1011,
+     "measured_arrive_stop_frame": 1225,
+     "depart_stop_frame": 1228,
+     "measured_arrive_goal_frame": 1239,
+     "fps": 24.0,
+     "f0": 1001,
+     "f1": 1501
+    }
+   }
+  }
+ }
+}

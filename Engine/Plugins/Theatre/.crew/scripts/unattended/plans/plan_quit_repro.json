@@ -1,0 +1,39 @@
+{
+  "timeout_s": 2400,
+  "quit": true,
+  "steps": [
+    {
+      "settle_s": 45,
+      "timeout_s": 900,
+      "wait_stage": true
+    },
+    {
+      "wait_log_ever": "mounted mode switch overlay",
+      "timeout_s": 600
+    },
+    {
+      "sleep_s": 3
+    },
+    {
+      "cmd": "Theatre.Shell.ShotDesign"
+    },
+    {
+      "wait_log_ever": "docked bottom drawer via bus",
+      "timeout_s": 60
+    },
+    {
+      "sleep_s": 5
+    },
+    {
+      "cmd": "Theatre.Shot.Load sh003"
+    },
+    {
+      "settle_s": 30,
+      "wait_shot": "sh003",
+      "timeout_s": 900
+    },
+    {
+      "sleep_s": 5
+    }
+  ]
+}

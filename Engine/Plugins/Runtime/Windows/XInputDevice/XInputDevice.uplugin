@@ -10,7 +10,7 @@
 	"EnabledByDefault": true,
 	"IsBetaVersion": false,
 	"CanContainContent": false,
-    "SupportedPrograms": ["LiveLinkHub"],
+    "SupportedPrograms": ["LiveLinkHub", "TheatreEditor"],
 	"SupportedTargetPlatforms":
 	[
 		"Win64"
@@ -20,7 +20,7 @@
 		{
 			"Name": "XInputDevice",
 			"Type": "Runtime",
-            "ProgramAllowList": ["LiveLinkHub"],
+            "ProgramAllowList": ["LiveLinkHub", "TheatreEditor"],
 			"PlatformAllowList":
 			[
 				"Win64"

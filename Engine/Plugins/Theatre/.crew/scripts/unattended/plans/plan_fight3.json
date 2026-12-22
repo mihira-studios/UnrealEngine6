@@ -1,0 +1,161 @@
+{
+  "timeout_s": 5400,
+  "quit": true,
+  "steps": [
+    {
+      "settle_s": 45,
+      "timeout_s": 900,
+      "wait_stage": true
+    },
+    {
+      "wait_log_ever": "mounted mode switch overlay",
+      "timeout_s": 600
+    },
+    {
+      "sleep_s": 3
+    },
+    {
+      "cmd": "Theatre.Shell.ShotDesign"
+    },
+    {
+      "wait_log_ever": "docked bottom drawer via bus",
+      "timeout_s": 60
+    },
+    {
+      "sleep_s": 5
+    },
+    {
+      "cmd": "Automation RunTests Theatre.Fight+Theatre.Route+Theatre.Blocking+Theatre.GenAnim.Solver+Theatre.ShotSim.CompareFingerprints"
+    },
+    {
+      "timeout_s": 1500,
+      "wait_log": "Automation Test Queue Empty"
+    },
+    {
+      "cmd": "Theatre.Shot.Load sh001"
+    },
+    {
+      "wait_shot": "sh001",
+      "settle_s": 30,
+      "timeout_s": 900
+    },
+    {
+      "cmds": [
+        "Theatre.GenAnim.JumpSpike.Cancel",
+        "Theatre.GenAnim.RagdollSpike.Cancel",
+        "Theatre.GenAnim.MontageSpike.Cancel",
+        "Theatre.GenAnim.Settings.Reapply",
+        "Theatre.Nav.GroundProbeDiag 0",
+        "Theatre.Nav.DriverSpeedCmS -1",
+        "Theatre.Nav.DriverAccelCmS2 -1",
+        "Theatre.Nav.Group.MarkApproachDecelCmS2 -1",
+        "Theatre.Nav.AgentRadiusCm 34",
+        "Theatre.Nav.AgentHeightCm 180",
+        "Theatre.GenAnim.Bake.StopHeightDiagOffsetCm 0",
+        "Theatre.GenAnim.Bake.VerifyRootDeterminism 1",
+        "a.ParallelAnimUpdate 1",
+        "DDCVar.ThreadSafeAnimationUpdate.Enable 1",
+        "a.MotionWarping.Disable 0",
+        "a.MotionWarping.Debug 0",
+        "a.MotionWarping.Debug.Target 0",
+        "a.animnode.offsetrootbone.enable 1",
+        "a.ParallelBlendPhysics 1",
+        "Theatre.GenAnim.Bake.LegacyRange 1",
+        "Theatre.GenAnim.Take.List",
+        "Theatre.GenAnim.Bake /world/sc_02/takes/scaler_1/genAnim_9d16accf verify"
+      ]
+    },
+    {
+      "wait_log": "=== GenAnim\\.Bake END",
+      "timeout_s": 2400
+    },
+    {
+      "sleep_s": 5
+    },
+    {
+      "cmd": "py \"C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/ru_gate_diff.py\""
+    },
+    {
+      "cmd": "Theatre.Shot.Load sh003"
+    },
+    {
+      "settle_s": 30,
+      "wait_shot": "sh003",
+      "timeout_s": 900
+    },
+    {
+      "cmds": [
+        "Theatre.Stage.ApplyComplexAsSimple",
+        "Theatre.GenAnim.Settings.Reapply",
+        "Theatre.Nav.GroundProbeDiag 0",
+        "Theatre.Nav.DriverSpeedCmS -1",
+        "Theatre.Nav.DriverAccelCmS2 -1",
+        "Theatre.Nav.Group.MarkApproachDecelCmS2 -1",
+        "Theatre.Nav.AgentRadiusCm 34",
+        "Theatre.Nav.AgentHeightCm 180",
+        "Theatre.GenAnim.Bake.StopHeightDiagOffsetCm 0",
+        "Theatre.GenAnim.Bake.LegacyRange 0",
+        "Theatre.GenAnim.Bake.VerifyRootDeterminism 0",
+        "a.ParallelAnimUpdate 1",
+        "DDCVar.ThreadSafeAnimationUpdate.Enable 1",
+        "a.MotionWarping.Disable 0",
+        "a.animnode.offsetrootbone.enable 1",
+        "a.ParallelBlendPhysics 1"
+      ]
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/c4a_victim_bake.py"
+    },
+    {
+      "wait_log": "=== Route\\.Bake (END|REFUSED)",
+      "timeout_s": 900
+    },
+    {
+      "sleep_s": 8
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/c4a_victim_check.py"
+    },
+    {
+      "sleep_s": 5
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/c4a_victim_bake.py"
+    },
+    {
+      "wait_log": "=== Route\\.Bake (END|REFUSED)",
+      "timeout_s": 900
+    },
+    {
+      "sleep_s": 8
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/c4a_victim_check.py"
+    },
+    {
+      "sleep_s": 5
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c4b_prep.py"
+    },
+    {
+      "sleep_s": 5
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c4b_bake_wrap.py"
+    },
+    {
+      "wait_log": "=== Route\\.Bake (END|REFUSED)",
+      "timeout_s": 900
+    },
+    {
+      "sleep_s": 8
+    },
+    {
+      "py": "C:/dev/UnrealEngine/Engine/Plugins/Theatre/.crew/scripts/unattended/e2e/c4b_check_wrap.py"
+    },
+    {
+      "sleep_s": 10
+    }
+  ]
+}

@@ -221,9 +221,13 @@
 			<!-- Same for UnrealCanvasApp. -->
 			<QueryTargets ProjectFile="Engine/Source/Programs/UnrealCanvasApp/UnrealCanvasApp.uproject" Tag="#UnrealEditor Win64"/>
 			
+
+			<!-- Same reason as LiveLinkHub: generates TheatreEditor's TargetInfo.json for the -project-less UBT invocation below. -->
+			<QueryTargets ProjectFile="Engine/Source/Programs/TheatreEditor/TheatreEditor.uproject" Tag="#UnrealEditor Win64"/>
+
 			<Compile Target="UnrealEditor" Platform="Win64" Configuration="DebugGame" Tag="#UnrealEditor Win64" Arguments="-precompile -allmodules $(ExtraCompileArgs) $(Win64NoPCHArg) $(VS2022Arg)"/>
 			<Compile Target="UnrealEditor" Platform="Win64" Configuration="Development" Tag="#UnrealEditor Win64" Arguments="-precompile -allmodules $(ExtraCompileArgs) $(Win64NoPCHArg) $(VS2022Arg)"/>
-			
+
 			<!-- Note: We compile LiveLinkHub here because we share a modular build environment with the editor. This drastically reduces its build time and prevents having duplicate files in the MakeInstalledBuild step. -->
 			<Compile Target="LiveLinkHub" Configuration="Development" Platform="Win64" Tag="#UnrealEditor Win64" Arguments="-precompile $(ExtraCompileArgs) $(Win64NoPCHArg) $(VS2022Arg)" />
 
@@ -233,6 +237,10 @@
 			<!-- Keep the Tags below every Compile. Any other task ends the batch, and a target built in a separate UBT call can stamp a new BuildId on only the manifests it owns, leaving the rest stale (UE-418855). -->
 			<Tag Files="Engine/Source/Programs/LiveLinkHub/Binaries/Win64/LiveLinkHub.target" With="#UnrealEditor Win64"/>
 			<Tag Files="Engine/Source/Programs/UnrealCanvasApp/Binaries/Win64/UnrealCanvasApp.target" With="#UnrealEditor Win64"/>
+
+			<!-- TheatreEditor: standalone Theatre.exe program (Engine/Source/Programs/TheatreEditor), Windows-only. Same modular-build-environment reasoning as LiveLinkHub above. -->
+			<Compile Target="TheatreEditor" Configuration="Development" Platform="Win64" Tag="#UnrealEditor Win64" Arguments="-precompile $(ExtraCompileArgs) $(Win64NoPCHArg) $(VS2022Arg)" />
+			<Tag Files="Engine/Source/Programs/TheatreEditor/Binaries/Win64/TheatreEditor.target" With="#UnrealEditor Win64"/>
 
 			<Do If="$(EmbedSrcSrvInfo)">
 				<!-- Embed source info into the PDB files. Should be done from this machine to ensure that paths are correct. -->

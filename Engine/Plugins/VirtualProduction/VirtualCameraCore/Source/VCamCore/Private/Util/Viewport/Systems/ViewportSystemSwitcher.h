@@ -10,6 +10,7 @@
 #include "Util/Viewport/Interfaces/IViewportGetter.h"
 #include "Util/Viewport/Interfaces/IViewportLocker.h"
 #include "Util/Viewport/Interfaces/IViewportResolutionChanger.h"
+#include "Util/Viewport/VCamViewportSystemRegistry.h"
 
 namespace UE::VCamCore
 {
@@ -44,7 +45,7 @@ namespace UE::VCamCore
 		virtual TSharedPtr<FSceneViewport> GetSceneViewport(EVCamTargetViewportID ViewportID) const override { return GetViewportGetter().GetSceneViewport(ViewportID); }
 		virtual TWeakPtr<SWindow> GetInputWindow(EVCamTargetViewportID ViewportID) const override { return GetViewportGetter().GetInputWindow(ViewportID); }
 #if WITH_EDITOR
-		virtual FLevelEditorViewportClient* GetEditorViewportClient(EVCamTargetViewportID ViewportID) const override { return GetViewportGetter().GetEditorViewportClient(ViewportID); }
+		virtual FEditorViewportClient* GetEditorViewportClient(EVCamTargetViewportID ViewportID) const override { return GetViewportGetter().GetEditorViewportClient(ViewportID); }
 #endif
 		//~ End IViewportLocker Interface
 
@@ -77,13 +78,26 @@ namespace UE::VCamCore
 			{
 				return GameSystem;
 			}
-			
+
 			bool bIsGameWorld = Algo::AnyOf(GEngine->GetWorldContexts(), [](const FWorldContext& Context)
 			{
 				return Context.WorldType == EWorldType::Game || Context.WorldType == EWorldType::PIE || Context.WorldType == EWorldType::GamePreview;
 			});
-		
-			return bIsGameWorld ? static_cast<T&>(GameSystem) : EditorSystem;
+			if (bIsGameWorld)
+			{
+				return static_cast<T&>(GameSystem);
+			}
+
+			// A host that is not the Level Editor (a standalone editor-shell Program owning its own
+			// SEditorViewport/FEditorViewportClient) may supply its own system. It substitutes for the
+			// EDITOR system only - the game/PIE branch above always wins, because a host viewport is not
+			// a player viewport. Hosts publish one as the IVCamViewportSystem modular feature.
+			if (IVCamViewportSystem* ExternalSystem = GetExternalViewportSystem())
+			{
+				return static_cast<T&>(*ExternalSystem);
+			}
+
+			return EditorSystem;
 #else
 			return GameSystem;
 #endif

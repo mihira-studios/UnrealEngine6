@@ -1,0 +1,39 @@
+Ghost-look spike - numbers (run 2026-11-30 13:00 IST, Theatre.exe, cor sc_02, viewport 3732x2324, scene rendered at 1836x1144 + upscale)
+Source: ghost_look_spike_result.json (per camera / look: RHI draw calls, RHI primitives, GPU frame ms, 90-frame medians) and
+profilegpu_city_block.txt (one ProfileGPU frame per look on the city_block camera, inclusive ms per pass).
+
+Ghost sets
+  interior : 15 items = 26 engine-cube components (UE-side transient actors), 1,248 tris, 0 Nanite
+  ext_row  : 6 buildings = 30 storey slots = 30 components (session-sublayer copies), 1,332,792 tris LOD0, 23 Nanite, 1,699 material slots
+  city     : 8 buildings = 32 components (existing master placements), 1,413,632 tris LOD0, 24 Nanite, 1,803 material slots
+  Every previz storey slot (~85 USD parts) arrives in UE as ONE collapsed static-mesh component (257/257 slots).
+
+GPU pass cost, city_block camera, one frame (ms)        off    A      B      C
+  Translucency                                         0.007  0.556  0.012  0.007
+  CustomDepth                                          0.000  0.000  0.299  0.391
+  PostProcessMaterial (outline)                        0.000  0.000  0.113  0.113
+  Scene total                                          2.357  3.307  2.419  2.586
+  GPU frame time (profiled frame)                      8.32   9.48   8.57   9.14
+
+90-frame medians (whole editor frame, Slate included: deltas only are meaningful; small deltas are noise)
+  camera          look  draws   RHI prims   GPU ms
+  city_block      off    6789   2,741,403   8.35
+  city_block      A      6656   3,487,379   8.36
+  city_block      B      8005   3,671,257   9.40
+  city_block      C      8140   3,739,359   9.70
+  ext_row_front   off    6966   2,218,103   8.23
+  ext_row_front   A      8998   3,451,871   7.68
+  ext_row_front   B     10499   4,136,693   7.90
+  ext_row_front   C      9402   4,163,445   8.06
+  interior_eye    off     260      11,399   7.72
+  interior_eye    A       259       9,515   8.56
+  interior_eye    B       240      74,448   7.75
+  interior_eye    C       267      85,352   7.96
+
+Overdraw (quadoverdraw / shadercomplexity PNGs): A on buildings shows quad overdraw 8-10+ over the ghost buildings (every
+collapsed interior floor slab / wall layer is drawn and blended) and shader complexity in the red-pink band; B and C show the
+same building pixels at opaque cost (custom depth adds a pass, not per-pixel blending). Interior boxes: no meaningful difference.
+
+Translucent sorting: UE sorts translucency per primitive (= per storey slot here). In A, overlapping ghost buildings blend
+into one cyan mass (ext_row_along, city_block); a front/back ORDER error was not observed in the still frames, and popping
+while the camera moves was NOT measured (stills only) - unverified.

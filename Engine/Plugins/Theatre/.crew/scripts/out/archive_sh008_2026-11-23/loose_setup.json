@@ -1,0 +1,161 @@
+{
+ "phase": "setup",
+ "label": null,
+ "written": "2026-11-23 14:09:53",
+ "pass": 20,
+ "fail": 0,
+ "rows": [
+  {
+   "check": "shot entered",
+   "status": "PASS",
+   "detail": "sh008"
+  },
+  {
+   "check": "4 characters in the cast",
+   "status": "PASS",
+   "detail": "scaler_1, paler_1, Bro_1, trailer_1 (first = leader)"
+  },
+  {
+   "check": "scaler_1 marks START, STOP, GOAL",
+   "status": "PASS",
+   "detail": "['START', 'STOP', 'GOAL']"
+  },
+  {
+   "check": "scaler_1 STOP has one 2.0 s idle beat, START none",
+   "status": "PASS",
+   "detail": "stop beats [('idle', 2.0)], start beats 0"
+  },
+  {
+   "check": "scaler_1 legs 1800 cm along +X",
+   "status": "PASS",
+   "detail": "dx [1800.0, 1800.0]"
+  },
+  {
+   "check": "scaler_1 no syncs, no loose values",
+   "status": "PASS",
+   "detail": ""
+  },
+  {
+   "check": "paler_1 marks START, STOP, GOAL",
+   "status": "PASS",
+   "detail": "['START', 'STOP', 'GOAL']"
+  },
+  {
+   "check": "paler_1 STOP has one 2.0 s idle beat, START none",
+   "status": "PASS",
+   "detail": "stop beats [('idle', 2.0)], start beats 0"
+  },
+  {
+   "check": "paler_1 legs 1800 cm along +X",
+   "status": "PASS",
+   "detail": "dx [1800.0, 1800.0]"
+  },
+  {
+   "check": "paler_1 no syncs, no loose values",
+   "status": "PASS",
+   "detail": ""
+  },
+  {
+   "check": "Bro_1 marks START, STOP, GOAL",
+   "status": "PASS",
+   "detail": "['START', 'STOP', 'GOAL']"
+  },
+  {
+   "check": "Bro_1 STOP has one 2.0 s idle beat, START none",
+   "status": "PASS",
+   "detail": "stop beats [('idle', 2.0)], start beats 0"
+  },
+  {
+   "check": "Bro_1 legs 1800 cm along +X",
+   "status": "PASS",
+   "detail": "dx [1800.0, 1800.0]"
+  },
+  {
+   "check": "Bro_1 no syncs, no loose values",
+   "status": "PASS",
+   "detail": ""
+  },
+  {
+   "check": "trailer_1 marks START, STOP, GOAL",
+   "status": "PASS",
+   "detail": "['START', 'STOP', 'GOAL']"
+  },
+  {
+   "check": "trailer_1 STOP has one 2.0 s idle beat, START none",
+   "status": "PASS",
+   "detail": "stop beats [('idle', 2.0)], start beats 0"
+  },
+  {
+   "check": "trailer_1 legs 1800 cm along +X",
+   "status": "PASS",
+   "detail": "dx [1800.0, 1800.0]"
+  },
+  {
+   "check": "trailer_1 no syncs, no loose values",
+   "status": "PASS",
+   "detail": ""
+  },
+  {
+   "check": "START 100 cm apart along Y",
+   "status": "PASS",
+   "detail": "[450.197, 550.197, 650.197, 750.197]"
+  },
+  {
+   "check": "4 actors selected for the cast",
+   "status": "PASS",
+   "detail": "takes 4, actors 4"
+  }
+ ],
+ "data": {
+  "stage": "C:/projects/cor/publish/sequences/sc_02/sc_02_scene.usda",
+  "shot": "sh008",
+  "origin": [
+   224.973,
+   450.197,
+   15.0
+  ],
+  "layout": "START side by side along +Y from the leader's own location (the leader keeps its place, so re-runs do not drift); legs run along +X",
+  "members": [
+   {
+    "name": "scaler_1",
+    "prim_path": "/world/sc_02/chr/scaler_1",
+    "take_path": "/world/sc_02/takes/scaler_1_89f8c9e3/rt_cdff1530",
+    "start": [
+     224.973,
+     450.197,
+     15.0
+    ]
+   },
+   {
+    "name": "paler_1",
+    "prim_path": "/world/sc_02/chr/paler_1",
+    "take_path": "/world/sc_02/takes/paler_1_77fc2c32/rt_feed0367",
+    "start": [
+     224.973,
+     550.197,
+     15.0
+    ]
+   },
+   {
+    "name": "Bro_1",
+    "prim_path": "/world/sc_02/chr/Bro_1",
+    "take_path": "/world/sc_02/takes/Bro_1_8eb7fba8/rt_93e702ae",
+    "start": [
+     224.973,
+     650.197,
+     15.0
+    ]
+   },
+   {
+    "name": "trailer_1",
+    "prim_path": "/world/sc_02/chr/trailer_1",
+    "take_path": "/world/sc_02/takes/trailer_1_f81dfc7c/rt_fc238bb2",
+    "start": [
+     224.973,
+     750.197,
+     15.0
+    ]
+   }
+  ]
+ }
+}

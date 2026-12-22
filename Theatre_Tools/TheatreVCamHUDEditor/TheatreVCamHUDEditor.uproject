@@ -1,0 +1,24 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "",
+	"Category": "",
+	"Description": "Content-only host for editing Theatre's VCam assets (MvlVCamHUD, MvlVCamActor, MvlTakeRecorderModifier) in the full Unreal Editor. Theatre.exe has no asset editors.",
+	"Plugins": [
+		{
+			"Name": "Theatre",
+			"Enabled": true
+		},
+		{
+			"Name": "VirtualCamera",
+			"Enabled": true
+		},
+		{
+			"Name": "VirtualCameraCore",
+			"Enabled": true
+		},
+		{
+			"Name": "PythonScriptPlugin",
+			"Enabled": true
+		}
+	]
+}

@@ -1,0 +1,14 @@
+[2026.11.03-16.30.25:921][584]LogPython: [e2e] PASS  G5H6 hero_1 is in the cast  | ['hero_1']
+[2026.11.03-16.30.26:740][584]LogPython: [e2e] console: Theatre.Route.Take.Refresh
+[2026.11.03-16.30.27:411][584]LogPython: [e2e] G5H6 SETUP DONE vehicle /world/sc_05/takes/vehicle_1_fe9f573b/rt_ee2bdee7 start (-24831, 6332, 4911) travel 7.00 s per leg
+[2026.11.03-16.31.05:528][861]LogPython: [e2e] console: Theatre.Route.FollowGround 1
+[2026.11.03-16.31.05:808][861]LogPython: [e2e] console: Theatre.Route.PlaceMark -15141.2 3861.0 2217.6
+[2026.11.03-16.31.05:808][861]LogPython: [e2e] console: Theatre.Route.PlaceMark -5451.3 1390.1 2779.0
+[2026.11.03-16.31.05:899][861]LogPython: [e2e] FAIL  G5H6 3 marks, every one follows the ground (toggle + 2 placed marks)  | [('m001', None)]
+[2026.11.03-16.31.05:994][861]LogPython: [e2e] FAIL  G5H6 vehicle take bakeable  | a bake needs a START and at least one more mark
+[2026.11.03-16.31.06:080][861]LogPython: [e2e] FAIL  G5H6 preview follows the ground  | reason a bake needs a START and at least one more mark; max pitch None, max roll None, max penetration None cm
+[2026.11.03-16.31.06:080][861]LogPython: [e2e] G5H6 tray should show: vehicle_1 tab 'Follow ground: on' (highlighted), 3 cards; viewport: a violet path draped over the dunes, rings on the sand under each mark with a dashed drop line from each handle
+[2026.11.03-16.31.06:080][861]LogPython: [e2e] G5H6 DRIVE DONE
+[2026.11.03-16.31.18:231][590]LogPython: [e2e] screenshot requested: shot_01
+[2026.11.03-16.31.30:287][313]LogPython: [e2e] screenshot requested: shot_02
+[2026.11.03-16.31.42:355][ 14]LogPython: [e2e] screenshot requested: shot_03

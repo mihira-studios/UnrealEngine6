@@ -1,0 +1,22 @@
+{
+  "name": "dunia",
+  "llm": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "api_key_source": "file:.theatre_api_key",
+    "temperature": 0.0,
+    "max_tokens": 4096
+  },
+  "allow": [
+    "stagelib.*",
+    "primlib.add_asset",
+    "primlib.delete_prim",
+    "primlib.duplicate_prim",
+    "primlib.set_prim_transform",
+    "primlib.get_prim_transform",
+    "primlib.set_prim_lookat",
+    "querylib.*"
+  ],
+  "can_ask_user": false,
+  "confidence_threshold": 0.5
+}

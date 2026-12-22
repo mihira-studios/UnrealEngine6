@@ -1,0 +1,15 @@
+BasePass                                                     L0: 0.698  L1: 0.565  L2: 0.615  L3: 0.676
+BasePassParallel                                             L0: 0.522  L1: 0.391  L2: 0.446  L3: 0.504
+CustomDepth                                                  L0: 0.000  L1: 0.000  L2: 0.299  L3: 0.391
+Nanite::BasePass                                             L0: 0.131  L1: 0.116  L2: 0.127  L3: 0.130
+PostProcessMaterial 3732x2324 Material=M_GhostSpike_Outline_ L0: 0.000  L1: 0.000  L2: 0.113  L3: 0.113
+PostProcessing                                               L0: 0.228  L1: 0.291  L2: 0.221  L3: 0.230
+RenderTranslucency                                           L0: 0.006  L1: 0.552  L2: 0.010  L3: 0.005
+Scene                                                        L0: 2.357  L1: 3.307  L2: 2.419  L3: 2.586
+SceneCulling_ComputeExplicitChunkBounds                      L0: 0.008  L1: 0.008  L2: 0.008  L3: 0.008
+SceneRender - ViewFamilies                                   L0: 2.359  L1: 3.309  L2: 2.422  L3: 2.590
+Tonemap 3732x2324 (PS GammaOnly=0)                           L0: 0.139  L1: 0.149  L2: 0.140  L3: 0.137
+Translucency                                                 L0: 0.007  L1: 0.556  L2: 0.012  L3: 0.007
+Translucency(AfterDOF Parallel) 1836x1144                    L0: 0.000  L1: 0.544  L2: 0.000  L3: 0.000
+TranslucencyLightingVolume                                   L0: 0.018  L1: 0.084  L2: 0.024  L3: 0.026
+TranslucencyVolumeLighting                                   L0: 0.191  L1: 0.242  L2: 0.254  L3: 0.260

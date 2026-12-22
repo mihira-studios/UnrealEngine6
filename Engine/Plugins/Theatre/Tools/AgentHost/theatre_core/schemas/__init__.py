@@ -1,0 +1,1 @@
+# Scene schema package.
