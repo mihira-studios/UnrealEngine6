@@ -2958,7 +2958,7 @@ FString STheatreViewportAgentChat::GetBusyDisplayText() const
 	if (bHeartbeatSeen)
 	{
 		return FString::Printf(TEXT("Still working (%ds)"),
-			FMath::FloorToInt(FPlatformTime::Seconds() - BusyStartSeconds));
+			FMath::FloorToInt32(FPlatformTime::Seconds() - BusyStartSeconds));
 	}
 	return TEXT("Thinking...");
 }

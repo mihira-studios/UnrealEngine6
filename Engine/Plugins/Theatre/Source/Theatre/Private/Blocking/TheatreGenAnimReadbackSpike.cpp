@@ -699,7 +699,7 @@ namespace TheatreGenAnimReadbackSpike
 			{
 				UE_LOG(LogTheatreReadbackSpike, Warning, TEXT("  %d frame(s) run past the stage endTimeCode %.1f. Verify reaches them by setting the stage actor's time directly; "
 					"the Theatre timeline / level sequence will NOT play them. Kept on purpose so a >=20 m walk fits."),
-					FMath::RoundToInt(S.StartTimeCode + S.NumFrames - 1 - EndTimeCode), EndTimeCode);
+					FMath::RoundToInt32(S.StartTimeCode + S.NumFrames - 1 - EndTimeCode), EndTimeCode);
 			}
 		}
 
@@ -948,7 +948,7 @@ namespace TheatreGenAnimReadbackSpike
 		if (P.State.StartTimeCode + P.State.NumFrames - 1 > P.EndTimeCode)
 		{
 			UE_LOG(LogTheatreReadbackSpike, Warning, TEXT("  %d frame(s) run past the stage endTimeCode %.1f. The verify reaches them by setting the stage actor's time directly; "
-				"the Theatre timeline / level sequence will NOT play them."), FMath::RoundToInt(P.State.StartTimeCode + P.State.NumFrames - 1 - P.EndTimeCode), P.EndTimeCode);
+				"the Theatre timeline / level sequence will NOT play them."), FMath::RoundToInt32(P.State.StartTimeCode + P.State.NumFrames - 1 - P.EndTimeCode), P.EndTimeCode);
 		}
 		if (!WriteAndActivate(P))
 		{

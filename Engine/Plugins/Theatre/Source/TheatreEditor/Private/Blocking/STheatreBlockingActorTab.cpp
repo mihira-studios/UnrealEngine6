@@ -1811,7 +1811,7 @@ namespace
 	FString TabAutoSentence(const FTheatreRouteTraversalPreview& Auto)
 	{
 		const FString Verb = !Auto.ClassName.IsEmpty() ? Auto.ClassName : (!Auto.Kind.IsEmpty() ? Auto.Kind : FString(TEXT("climb / mantle")));
-		const FString Rise = Auto.RiseCm.IsSet() ? FString::Printf(TEXT("~%d cm "), FMath::RoundToInt(Auto.RiseCm.GetValue())) : FString();
+		const FString Rise = Auto.RiseCm.IsSet() ? FString::Printf(TEXT("~%d cm "), FMath::RoundToInt32(Auto.RiseCm.GetValue())) : FString();
 		return FString::Printf(TEXT("Arrive by: %s (auto, %sonto %s)"), *Verb, *Rise, *TabObstacleName(Auto.ObstaclePath));
 	}
 
@@ -1830,11 +1830,11 @@ namespace
 		FString Sentence;
 		if (T.JumpClass == TEXT("drop"))
 		{
-			Sentence = FString::Printf(TEXT("Leave by: drop (%s, %d cm down)"), *How, T.JumpDropCm.IsSet() ? FMath::RoundToInt(T.JumpDropCm.GetValue()) : 0);
+			Sentence = FString::Printf(TEXT("Leave by: drop (%s, %d cm down)"), *How, T.JumpDropCm.IsSet() ? FMath::RoundToInt32(T.JumpDropCm.GetValue()) : 0);
 		}
 		else if (T.JumpClass == TEXT("jump"))
 		{
-			Sentence = FString::Printf(TEXT("Leave by: jump (%s, %d cm gap)"), *How, T.JumpGapCm.IsSet() ? FMath::RoundToInt(T.JumpGapCm.GetValue()) : 0);
+			Sentence = FString::Printf(TEXT("Leave by: jump (%s, %d cm gap)"), *How, T.JumpGapCm.IsSet() ? FMath::RoundToInt32(T.JumpGapCm.GetValue()) : 0);
 		}
 		else
 		{

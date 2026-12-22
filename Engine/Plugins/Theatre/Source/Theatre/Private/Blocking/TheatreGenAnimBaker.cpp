@@ -2444,7 +2444,7 @@ bool UTheatreGenAnimBaker::StartBake(const FString& TakePrimPath, const FTheatre
 	const TheatreGenAnim::FSolverDrift BeginDrift = R->SnapshotState == TEXT("FRESH")
 		? TheatreGenAnim::CompareSolverFingerprints(R->SnapshotBakeFingerprint, R->Fingerprint) : TheatreGenAnim::FSolverDrift();
 	UE_LOG(LogTheatreGenAnimBake, Log, TEXT("=== GenAnim.Bake BEGIN %s | character %s | %d marks | shot %s start %d @ %.0f fps | fixed dt %.6fs (%d Hz, k=%d) | state %s | %s ==="),
-		*R->TakePath, *R->CharacterPath, R->Marks.Num(), *R->ShotId, R->ShotStartFrame, R->Fps, R->Dt, FMath::RoundToInt(1.0 / R->Dt), GSubsteps,
+		*R->TakePath, *R->CharacterPath, R->Marks.Num(), *R->ShotId, R->ShotStartFrame, R->Fps, R->Dt, FMath::RoundToInt32(1.0 / R->Dt), GSubsteps,
 		BeginDrift.bDrift ? TEXT("SOLVER_DRIFT") : *R->SnapshotState, *R->InputHash);
 	if (BeginDrift.bDrift)
 	{
@@ -4711,7 +4711,7 @@ bool UTheatreGenAnimBaker::StartRouteBake(const FString& TakePath, const FTheatr
 	const TheatreGenAnim::FSolverDrift BeginDrift = R->SnapshotState == TEXT("FRESH")
 		? TheatreGenAnim::CompareSolverFingerprints(R->SnapshotBakeFingerprint, R->Fingerprint) : TheatreGenAnim::FSolverDrift();
 	UE_LOG(LogTheatreGenAnimBake, Log, TEXT("=== Route.Bake BEGIN %s | character %s | %d marks | shot %s %d..%d @ %.0f fps | fixed dt %.6fs (%d Hz, k=%d) | state %s | %s | island %s ==="),
-		*R->TakePath, *R->CharacterPath, R->Marks.Num(), *R->ShotId, R->ShotStartFrame, R->ShotEndFrame, R->Fps, R->Dt, FMath::RoundToInt(1.0 / R->Dt), GSubsteps,
+		*R->TakePath, *R->CharacterPath, R->Marks.Num(), *R->ShotId, R->ShotStartFrame, R->ShotEndFrame, R->Fps, R->Dt, FMath::RoundToInt32(1.0 / R->Dt), GSubsteps,
 		BeginDrift.bDrift ? TEXT("SOLVER_DRIFT") : *R->SnapshotState, *R->InputHash, *R->IslandHash);
 	if (BeginDrift.bDrift)
 	{
@@ -5681,7 +5681,7 @@ namespace TheatreGenAnimBakerPrivate
 				UE_LOG(LogTheatreGenAnimBake, Log, TEXT("    t=%.3fs PAIR DEPARTURE %s: leaving on step %d (planned t=%.3fs, %+.2f frames) - from here the plan is ready on step %d vs the target step %d (%d before %s's play step %d); the last leg's trim takes up to %d step(s) -> %s"),
 					RecordStep * R.Dt, *R.Marks[MarkIndex].Name, RecordStep, P.PlannedLeaveSeconds, (RecordStep * R.Dt - P.PlannedLeaveSeconds) * R.Fps,
 					PredictedReady, P.TargetReadyStep, TheatreFight::GArrivalTargetMarginSteps, *P.LeaderName, P.LeaderPlayStep,
-					FMath::FloorToInt(P.TrimCapacitySeconds / R.Dt + 1e-9),
+					FMath::FloorToInt32(P.TrimCapacitySeconds / R.Dt + 1e-9),
 					Hold > 0 ? *FString::Printf(TEXT("stands %d more step(s) (%.3fs) here, before the walk"), Hold, Hold * R.Dt) : TEXT("no hold"));
 			}
 			if (Hold <= 0 || !Driver)
@@ -7330,7 +7330,7 @@ bool UTheatreGenAnimBaker::SimStep(int32 RunIndex, int32 Step, float /*DeltaSeco
 		if (R.PairPlays.Num() > 0 && S.bCaptureFrames)
 		{
 			UE_LOG(LogTheatreGenAnimBake, Log, TEXT("  PAIR STEP0 take=%s: record step 0 = shot frame %d (t=0.000s), dt %.9fs (%d Hz), %d pre-roll steps (%d stored = cache frame %d), shot %d..%d @ %.0f fps"),
-				*R.TakePath, R.ShotStartFrame, R.Dt, FMath::RoundToInt(1.0 / R.Dt), R.PreRollSteps, R.StoredPreRollSteps, R.CacheStartFrame,
+				*R.TakePath, R.ShotStartFrame, R.Dt, FMath::RoundToInt32(1.0 / R.Dt), R.PreRollSteps, R.StoredPreRollSteps, R.CacheStartFrame,
 				R.ShotStartFrame, R.ShotEndFrame, R.Fps);
 		}
 		if (R.bStandingTake)

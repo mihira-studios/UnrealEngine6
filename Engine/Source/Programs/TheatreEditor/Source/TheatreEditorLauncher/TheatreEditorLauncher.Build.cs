@@ -21,6 +21,9 @@ public class TheatreEditorLauncher : ModuleRules
 			new string[] {
 				"ApplicationCore",
 				"AssetRegistry",
+				// UE 5.9: FEngineLoop::AppInit calls BuildSettings::GetLatestBuildSettingsVersion (stock Launch and
+				// LiveLinkHubLauncher gained the same dependency in 5.9).
+				"BuildSettings",
 				"CinematicCamera",
 				"Core",
 				"CoreUObject",

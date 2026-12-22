@@ -974,8 +974,8 @@ namespace
 				*FString::Join(T.Warnings, TEXT(";")), T.bSuggested ? 1 : 0, *T.SuggestionObstaclePath, DetourCm);
 			// Doc 91: what the "Leave by" pill and its lines show.
 			Sig += FString::Printf(TEXT("|%d|%s|%d|%d|%d|%s|%d|%s\n"), T.bJump ? 1 : 0, *T.JumpClass,
-				T.JumpGapCm.IsSet() ? FMath::RoundToInt(T.JumpGapCm.GetValue()) : -1, T.JumpDropCm.IsSet() ? FMath::RoundToInt(T.JumpDropCm.GetValue()) : -1,
-				T.JumpApexCm.IsSet() ? FMath::RoundToInt(T.JumpApexCm.GetValue()) : -1, *FString::Join(T.JumpWarnings, TEXT(";")), T.bStraightOnTop ? 1 : 0,
+				T.JumpGapCm.IsSet() ? FMath::RoundToInt32(T.JumpGapCm.GetValue()) : -1, T.JumpDropCm.IsSet() ? FMath::RoundToInt32(T.JumpDropCm.GetValue()) : -1,
+				T.JumpApexCm.IsSet() ? FMath::RoundToInt32(T.JumpApexCm.GetValue()) : -1, *FString::Join(T.JumpWarnings, TEXT(";")), T.bStraightOnTop ? 1 : 0,
 				*T.LandingNote); // doc 94 S7: the amber "lands N m past" line is built into the card
 			// Doc 94 S4: the "Arrive with" status line (whether the tray builds or binds it, a changed status asks for a rebuild).
 			Sig += FString::Printf(TEXT("|%s|%s\n"), *M.Sync.Status, *M.Sync.Message);

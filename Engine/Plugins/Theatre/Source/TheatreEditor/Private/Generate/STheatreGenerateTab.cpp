@@ -141,7 +141,7 @@ namespace TheatreGenerateLook
 	FString SizeLine(const FTheatreGenerateVersion& Row)
 	{
 		return FString::Printf(TEXT("W %d \u00B7 D %d \u00B7 H %d cm"),
-			FMath::RoundToInt(Row.BoundsCm.X), FMath::RoundToInt(Row.BoundsCm.Y), FMath::RoundToInt(Row.BoundsCm.Z));
+			FMath::RoundToInt32(Row.BoundsCm.X), FMath::RoundToInt32(Row.BoundsCm.Y), FMath::RoundToInt32(Row.BoundsCm.Z));
 	}
 
 }
@@ -1010,7 +1010,7 @@ FText STheatreGenerateTab::GetSizeText() const
 		return LOCTEXT("SizeUnknown", "Size: measured when the version is ready");
 	}
 	return FText::FromString(FString::Printf(TEXT("W %d cm    D %d cm    H %d cm"),
-		FMath::RoundToInt(Row->BoundsCm.X), FMath::RoundToInt(Row->BoundsCm.Y), FMath::RoundToInt(Row->BoundsCm.Z)));
+		FMath::RoundToInt32(Row->BoundsCm.X), FMath::RoundToInt32(Row->BoundsCm.Y), FMath::RoundToInt32(Row->BoundsCm.Z)));
 }
 
 FText STheatreGenerateTab::GetPublishLineText() const

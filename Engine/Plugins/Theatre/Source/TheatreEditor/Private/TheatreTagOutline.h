@@ -50,6 +50,8 @@ private:
 		uint8 ColourIndex = 0;
 	};
 	TArray<FAppliedPrimitive> Applied;
+	/** r.Viewport.EnableSelectionOutlineColors has been switched on (Theatre.exe only, on the first refresh there). */
+	bool bSpareColoursEnabled = false;
 
 	FDelegateHandle SelectionChangedHandle;
 	FDelegateHandle SelectObjectHandle;

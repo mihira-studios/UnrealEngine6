@@ -2,6 +2,7 @@
 
 #include "TheatreTagOutline.h"
 
+#include "ITheatreViewportService.h"
 #include "TheatreTagPalette.h"
 #include "TheatreTagRegistry.h"
 #include "TheatreUsdOutlinerViewModels.h"
@@ -27,6 +28,16 @@ static bool GTheatreTagOutlineDebug = false;
 static FAutoConsoleVariableRef CVarTheatreTagOutlineDebug(
 	TEXT("Theatre.TagOutline.Debug"), GTheatreTagOutlineDebug,
 	TEXT("Log what the colour-tag selection outline finds on every refresh."));
+
+/**
+ * True only inside Theatre.exe. The launcher publishes its viewport service there and nowhere else, so inside the stock
+ * UnrealEditor this stays false and the editor keeps its own selection colours and its own per-component selection flags.
+ * Asked on every use, never cached at startup: this module can load before the launcher has published the service.
+ */
+static bool IsTheatreShell()
+{
+	return GetTheatreViewportService() != nullptr;
+}
 
 /** Writes the six spare outline colours and the purple base colour into every view (game thread). */
 class FTheatreTagOutlineViewExtension : public FSceneViewExtensionBase
@@ -55,6 +66,10 @@ public:
 	virtual void BeginRenderViewFamily(FSceneViewFamily& InViewFamily) override {}
 	virtual void SetupView(FSceneViewFamily& InViewFamily, FSceneView& InView) override
 	{
+		if (!IsTheatreShell())
+		{
+			return;	// stock UnrealEditor: Editor Preferences colours, untouched
+		}
 		InView.SelectionOutlineColor = BaseColour;
 		InView.SubduedSelectionOutlineColor = SubduedColour;
 		for (int32 Index = 0; Index < InView.AdditionalSelectionOutlineColors.Num() && Index < Spares.Num(); ++Index)
@@ -172,12 +187,6 @@ void FTheatreTagOutline::Shutdown()
 
 FTheatreTagOutline::FTheatreTagOutline()
 {
-	// The spare colours are ignored (all drawn in the selection colour) unless this is on.
-	if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Viewport.EnableSelectionOutlineColors")))
-	{
-		CVar->Set(1, ECVF_SetByCode);
-	}
-
 	ViewExtension = FSceneViewExtensions::NewExtension<FTheatreTagOutlineViewExtension>();
 	KeepAlive = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FTheatreTagOutline::TickKeepAlive), 0.25f);
 
@@ -268,6 +277,21 @@ void FTheatreTagOutline::Refresh()
 	}
 
 	ResetApplied();
+
+	if (!IsTheatreShell())
+	{
+		return;	// stock UnrealEditor: the engine's own outline, nothing re-flagged
+	}
+	if (!bSpareColoursEnabled)
+	{
+		// The spare colours are ignored (all drawn in the selection colour) unless this is on. Set here, not at startup,
+		// so the stock editor's value is never changed.
+		if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Viewport.EnableSelectionOutlineColors")))
+		{
+			CVar->Set(1, ECVF_SetByCode);
+		}
+		bSpareColoursEnabled = true;
+	}
 
 	// Selected slots: every selected component inside a chr/prp/env slot of a stage actor. The
 	// Outliner selects the slot's generated component; a viewport click selects a mesh inside it.
